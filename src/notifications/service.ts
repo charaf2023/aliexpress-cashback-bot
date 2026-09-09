@@ -1,0 +1,212 @@
+import { eq, or, sql } from 'drizzle-orm'
+import { createDatabase, type DatabaseEnv } from '../db/client'
+import {
+  cashbackClaims,
+  cashbackItems,
+  customerNotificationOutbox,
+  fundingBatchItems,
+  users,
+} from '../db/schema'
+import { createTelegramClient, type TelegramEnv } from '../telegram/client'
+import { renderNotification, type CustomerNotification } from './render'
+
+export type NotificationEnv = DatabaseEnv & TelegramEnv
+
+export async function enqueueCustomerNotification(
+  input: {
+    userId: number
+    eventType: string
+    dedupeKey: string
+    payload: CustomerNotification
+  },
+  env: DatabaseEnv,
+): Promise<boolean> {
+  const db = createDatabase(env)
+  const inserted = await db.insert(customerNotificationOutbox).values({
+    userId: input.userId,
+    eventType: input.eventType,
+    dedupeKey: input.dedupeKey,
+    payload: JSON.stringify(input.payload),
+  }).onConflictDoNothing({ target: customerNotificationOutbox.dedupeKey }).returning({ id: customerNotificationOutbox.id })
+  return inserted.length > 0
+}
+
+export async function enqueueNotificationForTelegramUser(
+  telegramUserId: string,
+  input: Omit<Parameters<typeof enqueueCustomerNotification>[0], 'userId'>,
+  env: DatabaseEnv,
+): Promise<boolean> {
+  const db = createDatabase(env)
+  const [user] = await db.select({ id: users.id }).from(users).where(eq(users.telegramUserId, telegramUserId)).limit(1)
+  return user ? enqueueCustomerNotification({ ...input, userId: user.id }, env) : false
+}
+
+function orderSuffix(orderId: string): string {
+  return orderId.slice(-4)
+}
+
+async function claimNotificationContext(claimId: number, env: DatabaseEnv) {
+  const db = createDatabase(env)
+  const [claim] = await db
+    .select({
+      claimId: cashbackClaims.id,
+      userId: cashbackClaims.userId,
+      orderId: cashbackClaims.orderId,
+    })
+    .from(cashbackClaims)
+    .where(eq(cashbackClaims.id, claimId))
+    .limit(1)
+  return claim ?? null
+}
+
+export async function enqueueOrderDetectedNotification(
+  claimId: number,
+  env: DatabaseEnv,
+): Promise<boolean> {
+  const claim = await claimNotificationContext(claimId, env)
+  if (!claim) return false
+  const db = createDatabase(env)
+  const [pending] = await db
+    .select({ amount: sql<string>`coalesce(sum(${cashbackItems.cashbackAmount}), 0)::text` })
+    .from(cashbackItems)
+    .where(eq(cashbackItems.claimId, claimId))
+  const amount = pending?.amount && pending.amount !== '0' ? pending.amount : undefined
+  return enqueueCustomerNotification({
+    userId: claim.userId,
+    eventType: 'order_detected',
+    dedupeKey: `order_detected:${claimId}`,
+    payload: { kind: 'order_detected', orderSuffix: orderSuffix(claim.orderId), ...(amount ? { amount } : {}) },
+  }, env)
+}
+
+export async function enqueueOrderSettlementNotification(
+  claimId: number,
+  env: DatabaseEnv,
+): Promise<boolean> {
+  const claim = await claimNotificationContext(claimId, env)
+  if (!claim) return false
+  const db = createDatabase(env)
+  const [row] = await db
+    .select({
+      amount: sql<string>`coalesce(sum(${cashbackItems.cashbackAmount}) filter (where ${cashbackItems.state} = 'settled_waiting_withdrawal'), 0)::text`,
+      count: sql<number>`count(*)::int`,
+      pending: sql<number>`count(*) filter (where ${cashbackItems.state} = 'pending')::int`,
+    })
+    .from(cashbackItems)
+    .where(eq(cashbackItems.claimId, claimId))
+  if (!row || row.count < 1 || row.amount === '0' || row.pending > 0) return false
+  return enqueueCustomerNotification({
+    userId: claim.userId,
+    eventType: 'order_settled',
+    dedupeKey: `order_settled:${claimId}`,
+    payload: { kind: 'settled', orderSuffix: orderSuffix(claim.orderId), amount: row.amount },
+  }, env)
+}
+
+export async function enqueueOrderAvailableNotification(
+  claimId: number,
+  fundingBatchId: number,
+  env: DatabaseEnv,
+): Promise<boolean> {
+  const claim = await claimNotificationContext(claimId, env)
+  if (!claim) return false
+  const db = createDatabase(env)
+  const [row] = await db
+    .select({
+      amount: sql<string>`coalesce(sum(${cashbackItems.cashbackAmount}), 0)::text`,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(cashbackItems)
+    .innerJoin(fundingBatchItems, eq(fundingBatchItems.cashbackItemId, cashbackItems.id))
+    .where(sql`${cashbackItems.claimId} = ${claimId} and ${fundingBatchItems.fundingBatchId} = ${fundingBatchId}`)
+  if (!row || row.count < 1 || row.amount === '0') return false
+  const [remaining] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(cashbackItems)
+    .where(sql`${cashbackItems.claimId} = ${claimId} and ${cashbackItems.state} in ('pending','settled_waiting_withdrawal')`)
+  return enqueueCustomerNotification({
+    userId: claim.userId,
+    eventType: 'cashback_available',
+    dedupeKey: `cashback_available:${claimId}:${fundingBatchId}`,
+    payload: { kind: 'available', orderSuffix: orderSuffix(claim.orderId), amount: row.amount, partial: (remaining?.count ?? 0) > 0 },
+  }, env)
+}
+
+export async function enqueueOrderExpiredNotification(
+  claimId: number,
+  env: DatabaseEnv,
+): Promise<boolean> {
+  const claim = await claimNotificationContext(claimId, env)
+  if (!claim) return false
+  return enqueueCustomerNotification({
+    userId: claim.userId,
+    eventType: 'order_expired',
+    dedupeKey: `order_expired:${claimId}`,
+    payload: { kind: 'expired', orderSuffix: orderSuffix(claim.orderId) },
+  }, env)
+}
+
+export async function enqueueOrderInvalidNotification(
+  claimId: number,
+  env: DatabaseEnv,
+): Promise<boolean> {
+  const claim = await claimNotificationContext(claimId, env)
+  if (!claim) return false
+  const db = createDatabase(env)
+  const [row] = await db.select({
+    total: sql<number>`count(*)::int`,
+    invalid: sql<number>`count(*) filter (where ${cashbackItems.state} in ('cancelled','reversed'))::int`,
+  }).from(cashbackItems).where(eq(cashbackItems.claimId, claimId))
+  if (!row || row.total === 0 || row.total !== row.invalid) return false
+  return enqueueCustomerNotification({
+    userId: claim.userId,
+    eventType: 'order_invalid',
+    dedupeKey: `order_invalid:${claimId}`,
+    payload: { kind: 'invalid', orderSuffix: orderSuffix(claim.orderId) },
+  }, env)
+}
+
+export async function deliverCustomerNotifications(
+  env: NotificationEnv,
+  limit = 10,
+): Promise<{ sent: number; pending: number }> {
+  const db = createDatabase(env)
+  const claimed = await db.execute<{ id: number; telegram_user_id: string; payload: string; attempt_count: number }>(sql`
+    with candidates as (
+      select id from customer_notification_outbox
+      where (status = 'pending' and available_at <= now())
+         or (status = 'sending' and locked_at < now() - interval '10 minutes')
+      order by id
+      limit ${Math.min(Math.max(limit, 1), 25)}
+      for update skip locked
+    ), updated as (
+      update customer_notification_outbox n
+      set status = 'sending', locked_at = now(), attempt_count = n.attempt_count + 1
+      from candidates c
+      where n.id = c.id
+      returning n.id, n.user_id, n.payload, n.attempt_count
+    )
+    select updated.id, u.telegram_user_id, updated.payload
+    from updated inner join users u on u.id = updated.user_id
+  `)
+  const transport = createTelegramClient(env)
+  let sent = 0
+  for (const row of claimed.rows) {
+    try {
+      const payload = JSON.parse(row.payload) as CustomerNotification
+      const rendered = renderNotification(payload)
+      await transport.sendMessage(row.telegram_user_id, rendered.text, { replyMarkup: rendered.replyMarkup })
+      await db.update(customerNotificationOutbox).set({ status: 'sent', sentAt: new Date(), lockedAt: null }).where(eq(customerNotificationOutbox.id, row.id))
+      sent += 1
+    } catch {
+      await db.update(customerNotificationOutbox).set({
+        status: row.attempt_count >= 8 ? 'failed' : 'pending',
+        lockedAt: null,
+        availableAt: new Date(Date.now() + 60_000),
+        lastError: 'delivery_failed',
+      }).where(eq(customerNotificationOutbox.id, row.id))
+    }
+  }
+  const [pending] = await db.select({ count: sql<number>`count(*)::int` }).from(customerNotificationOutbox).where(or(eq(customerNotificationOutbox.status, 'pending'), eq(customerNotificationOutbox.status, 'sending')))
+  return { sent, pending: pending?.count ?? 0 }
+}

@@ -1,0 +1,385 @@
+import { sql } from 'drizzle-orm'
+import {
+  index,
+  integer,
+  numeric,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core'
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  telegramUserId: text('telegram_user_id').notNull().unique(),
+  telegramUsername: text('telegram_username'),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+})
+
+export const cashbackClaims = pgTable(
+  'cashback_claims',
+  {
+    id: serial('id').primaryKey(),
+    orderId: text('order_id').notNull().unique(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    status: text('status').default('awaiting_order').notNull(),
+    verificationExpiresAt: timestamp('verification_expires_at', {
+      withTimezone: true,
+    })
+      .default(sql`now() + interval '72 hours'`)
+      .notNull(),
+    lastCheckedAt: timestamp('last_checked_at', {
+      withTimezone: true,
+    }),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    claimedAt: timestamp('claimed_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('cashback_claims_status_expiry_idx').on(
+      table.status,
+      table.verificationExpiresAt,
+    ),
+  ],
+)
+
+export const affiliateOrders = pgTable(
+  'affiliate_orders',
+  {
+    subOrderId: text('sub_order_id').primaryKey().notNull(),
+    orderId: text('order_id').notNull(),
+    trackingId: text('tracking_id'),
+    orderPlatform: text('order_platform'),
+    shipToCountry: text('ship_to_country'),
+    orderStatus: text('order_status').notNull(),
+    productId: text('product_id'),
+    productTitle: text('product_title'),
+    productCount: integer('product_count'),
+    settledCurrency: text('settled_currency'),
+    paidAmount: numeric('paid_amount', { mode: 'string' }),
+    commissionRate: text('commission_rate'),
+    estimatedPaidCommission: numeric('estimated_paid_commission', {
+      mode: 'string',
+    }),
+    estimatedFinishedCommission: numeric(
+      'estimated_finished_commission',
+      { mode: 'string' },
+    ),
+    finishedAmount: numeric('finished_amount', { mode: 'string' }),
+    paidTime: text('paid_time'),
+    finishedTime: text('finished_time'),
+    completedSettlementTime: text('completed_settlement_time'),
+    createdTime: text('created_time'),
+    firstSeenAt: timestamp('first_seen_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('affiliate_orders_order_id_idx').on(table.orderId),
+    index('affiliate_orders_tracking_id_idx').on(table.trackingId),
+    index('affiliate_orders_order_status_idx').on(table.orderStatus),
+  ],
+)
+
+export const cashbackItems = pgTable(
+  'cashback_items',
+  {
+    id: serial('id').primaryKey(),
+    claimId: integer('claim_id')
+      .notNull()
+      .references(() => cashbackClaims.id),
+    subOrderId: text('sub_order_id')
+      .notNull()
+      .unique()
+      .references(() => affiliateOrders.subOrderId),
+    state: text('state').default('pending').notNull(),
+    customerShareBps: integer('customer_share_bps').notNull(),
+    sourceCurrency: text('source_currency'),
+    sourceCommission: numeric('source_commission', {
+      mode: 'string',
+    }),
+    commissionBasisField: text('commission_basis_field'),
+    cashbackAmount: numeric('cashback_amount', { mode: 'string' }),
+    settledAt: timestamp('settled_at', { withTimezone: true }),
+    fundedAt: timestamp('funded_at', { withTimezone: true }),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    reversedAt: timestamp('reversed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('cashback_items_claim_id_idx').on(table.claimId),
+    index('cashback_items_state_idx').on(table.state),
+  ],
+)
+
+export const fundingBatches = pgTable(
+  'funding_batches',
+  {
+    id: serial('id').primaryKey(),
+    status: text('status').default('draft').notNull(),
+    source: text('source').default('aliexpress').notNull(),
+    currency: text('currency').notNull(),
+    grossWithdrawalAmount: numeric('gross_withdrawal_amount', {
+      mode: 'string',
+    }),
+    withdrawalFee: numeric('withdrawal_fee', { mode: 'string' }),
+    netReceivedAmount: numeric('net_received_amount', {
+      mode: 'string',
+    }),
+    receivedAt: timestamp('received_at', { withTimezone: true }),
+    eligibilityCutoffAt: timestamp('eligibility_cutoff_at', {
+      withTimezone: true,
+    }).notNull(),
+    fundedCashbackTotal: numeric('funded_cashback_total', {
+      mode: 'string',
+    }),
+    itemCount: integer('item_count').default(0).notNull(),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('funding_batches_status_idx').on(table.status),
+    index('funding_batches_eligibility_cutoff_idx').on(
+      table.eligibilityCutoffAt,
+    ),
+  ],
+)
+
+export const fundingBatchItems = pgTable(
+  'funding_batch_items',
+  {
+    id: serial('id').primaryKey(),
+    fundingBatchId: integer('funding_batch_id')
+      .notNull()
+      .references(() => fundingBatches.id),
+    cashbackItemId: integer('cashback_item_id')
+      .notNull()
+      .unique()
+      .references(() => cashbackItems.id),
+    cashbackAmount: numeric('cashback_amount', {
+      mode: 'string',
+    }).notNull(),
+    currency: text('currency').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('funding_batch_items_batch_id_idx').on(
+      table.fundingBatchId,
+    ),
+  ],
+)
+
+export const withdrawalRequests = pgTable(
+  'withdrawal_requests',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id),
+    status: text('status').default('requested').notNull(),
+    requestedAmountUsd: numeric('requested_amount_usd', {
+      mode: 'string',
+    }).notNull(),
+    payoutMethod: text('payout_method').notNull(),
+    walletAddress: text('wallet_address'),
+    walletNetwork: text('wallet_network'),
+    phoneNumber: text('phone_number'),
+    mobileOperator: text('mobile_operator'),
+    requestedAt: timestamp('requested_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    processingAt: timestamp('processing_at', { withTimezone: true }),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    rejectedAt: timestamp('rejected_at', { withTimezone: true }),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    failedAt: timestamp('failed_at', { withTimezone: true }),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    adminNote: text('admin_note'),
+  },
+  (table) => [
+    uniqueIndex('withdrawal_requests_active_user_unique')
+      .on(table.userId)
+      .where(
+        sql`${table.status} in ('requested', 'processing')`,
+      ),
+    index('withdrawal_requests_user_id_idx').on(table.userId),
+    index('withdrawal_requests_status_idx').on(table.status),
+    index('withdrawal_requests_requested_at_idx').on(
+      table.requestedAt,
+    ),
+  ],
+)
+
+export const withdrawalDrafts = pgTable(
+  'withdrawal_drafts',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .unique()
+      .references(() => users.id),
+    stage: text('stage').notNull(),
+    payoutMethod: text('payout_method'),
+    walletNetwork: text('wallet_network'),
+    walletAddress: text('wallet_address'),
+    phoneNumber: text('phone_number'),
+    mobileOperator: text('mobile_operator'),
+    expectedAmountUsd: numeric('expected_amount_usd', {
+      mode: 'string',
+    }),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('withdrawal_drafts_expires_at_idx').on(table.expiresAt),
+  ],
+)
+
+export const withdrawalRequestItems = pgTable(
+  'withdrawal_request_items',
+  {
+    id: serial('id').primaryKey(),
+    withdrawalRequestId: integer('withdrawal_request_id')
+      .notNull()
+      .references(() => withdrawalRequests.id),
+    cashbackItemId: integer('cashback_item_id')
+      .notNull()
+      .references(() => cashbackItems.id),
+    cashbackAmountUsd: numeric('cashback_amount_usd', {
+      mode: 'string',
+    }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex('withdrawal_request_items_request_item_unique').on(
+      table.withdrawalRequestId,
+      table.cashbackItemId,
+    ),
+    index('withdrawal_request_items_request_id_idx').on(
+      table.withdrawalRequestId,
+    ),
+    index('withdrawal_request_items_cashback_item_id_idx').on(
+      table.cashbackItemId,
+    ),
+  ],
+)
+
+export const withdrawalPayouts = pgTable(
+  'withdrawal_payouts',
+  {
+    id: serial('id').primaryKey(),
+    withdrawalRequestId: integer('withdrawal_request_id')
+      .notNull()
+      .unique()
+      .references(() => withdrawalRequests.id),
+    payoutMethod: text('payout_method').notNull(),
+    accountingAmountUsd: numeric('accounting_amount_usd', {
+      mode: 'string',
+    }).notNull(),
+    actualPayoutCurrency: text('actual_payout_currency').notNull(),
+    actualPayoutAmount: numeric('actual_payout_amount', {
+      mode: 'string',
+    }).notNull(),
+    exchangeRateUsdToPayoutCurrency: numeric(
+      'exchange_rate_usd_to_payout_currency',
+      { mode: 'string' },
+    ),
+    externalReference: text('external_reference'),
+    adminNote: text('admin_note'),
+    processedByAdminTelegramUserId: text(
+      'processed_by_admin_telegram_user_id',
+    ).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    paidAt: timestamp('paid_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index('withdrawal_payouts_paid_at_idx').on(table.paidAt),
+    index('withdrawal_payouts_processed_by_admin_idx').on(
+      table.processedByAdminTelegramUserId,
+    ),
+  ],
+)
+
+export const customerNotificationOutbox = pgTable(
+  'customer_notification_outbox',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id').notNull().references(() => users.id),
+    eventType: text('event_type').notNull(),
+    dedupeKey: text('dedupe_key').notNull().unique(),
+    payload: text('payload').notNull(),
+    status: text('status').default('pending').notNull(),
+    attemptCount: integer('attempt_count').default(0).notNull(),
+    availableAt: timestamp('available_at', { withTimezone: true }).defaultNow().notNull(),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('customer_notification_outbox_status_available_idx').on(table.status, table.availableAt),
+    index('customer_notification_outbox_user_id_idx').on(table.userId),
+  ],
+)
+
+export type AffiliateOrder = typeof affiliateOrders.$inferSelect
+export type NewAffiliateOrder = typeof affiliateOrders.$inferInsert
+export type User = typeof users.$inferSelect
+export type NewUser = typeof users.$inferInsert
+export type CashbackClaim = typeof cashbackClaims.$inferSelect
+export type NewCashbackClaim = typeof cashbackClaims.$inferInsert
+export type CashbackItem = typeof cashbackItems.$inferSelect
+export type NewCashbackItem = typeof cashbackItems.$inferInsert
+export type FundingBatch = typeof fundingBatches.$inferSelect
+export type NewFundingBatch = typeof fundingBatches.$inferInsert
+export type FundingBatchItem = typeof fundingBatchItems.$inferSelect
+export type NewFundingBatchItem = typeof fundingBatchItems.$inferInsert
+export type WithdrawalRequest = typeof withdrawalRequests.$inferSelect
+export type NewWithdrawalRequest = typeof withdrawalRequests.$inferInsert
+export type WithdrawalRequestItem =
+  typeof withdrawalRequestItems.$inferSelect
+export type NewWithdrawalRequestItem =
+  typeof withdrawalRequestItems.$inferInsert
+export type WithdrawalDraft = typeof withdrawalDrafts.$inferSelect
+export type NewWithdrawalDraft = typeof withdrawalDrafts.$inferInsert
+export type WithdrawalPayout = typeof withdrawalPayouts.$inferSelect
+export type NewWithdrawalPayout = typeof withdrawalPayouts.$inferInsert
+export type CustomerNotificationOutbox = typeof customerNotificationOutbox.$inferSelect
+export type NewCustomerNotificationOutbox = typeof customerNotificationOutbox.$inferInsert

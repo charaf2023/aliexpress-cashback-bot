@@ -1,0 +1,1 @@
+ALTER TABLE "affiliate_orders" ADD COLUMN "finished_amount" numeric;

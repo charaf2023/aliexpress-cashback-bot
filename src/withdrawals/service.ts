@@ -1,0 +1,592 @@
+import { eq, sql } from 'drizzle-orm'
+import {
+  getCashbackBusinessConfig,
+  type CashbackBusinessEnv,
+} from '../cashback/config'
+import { getUserUsdCashbackBalance } from '../cashback/balance'
+import { createDatabase, type DatabaseEnv } from '../db/client'
+import { withdrawalRequests } from '../db/schema'
+
+export type WithdrawalPayoutMethod = 'usdt_wallet' | 'mobile_topup'
+export type WithdrawalRequestStatus =
+  | 'requested'
+  | 'processing'
+  | 'paid'
+  | 'rejected'
+  | 'cancelled'
+  | 'failed'
+export type WithdrawalReleaseStatus = 'rejected' | 'cancelled'
+
+export type WithdrawalEnv = DatabaseEnv & CashbackBusinessEnv
+
+interface UsdtWalletDestination {
+  payoutMethod: 'usdt_wallet'
+  walletAddress: string
+  walletNetwork: string
+}
+
+interface MobileTopupDestination {
+  payoutMethod: 'mobile_topup'
+  phoneNumber: string
+  mobileOperator?: string | null
+}
+
+export type WithdrawalDestination =
+  | UsdtWalletDestination
+  | MobileTopupDestination
+
+export interface CreateWithdrawalRequestInput {
+  userId: number
+  destination: WithdrawalDestination
+  expectedAmountUsd?: string
+}
+
+export type CreateWithdrawalRequestResultCode =
+  | 'requested'
+  | 'below_minimum'
+  | 'no_available_balance'
+  | 'balance_changed'
+  | 'active_request'
+
+export interface CreateWithdrawalRequestResult {
+  successful: boolean
+  result: CreateWithdrawalRequestResultCode
+  withdrawalRequestId: number | null
+  requestedAmountUsd: string | null
+  reservedItemCount: number
+  availableUsd: string
+  minimumUsd: string
+  remainingUsd: string
+}
+
+export interface ReleaseWithdrawalRequestResult {
+  withdrawalRequestId: number
+  status: WithdrawalReleaseStatus
+  releasedItemCount: number
+  alreadyReleased: boolean
+}
+
+interface ReservationRow extends Record<string, unknown> {
+  withdrawal_request_id: number
+  status: string
+  requested_amount_usd: string
+  item_count: number
+}
+
+interface ReleaseRow extends Record<string, unknown> {
+  withdrawal_request_id: number
+  status: string
+  released_item_count: number
+}
+
+interface NormalizedDestination {
+  payoutMethod: WithdrawalPayoutMethod
+  walletAddress: string | null
+  walletNetwork: string | null
+  phoneNumber: string | null
+  mobileOperator: string | null
+}
+
+const MIN_WALLET_ADDRESS_LENGTH = 8
+const MAX_WALLET_ADDRESS_LENGTH = 256
+const MAX_WALLET_NETWORK_LENGTH = 64
+const MAX_PHONE_NUMBER_LENGTH = 32
+const MAX_MOBILE_OPERATOR_LENGTH = 100
+
+function normalizePositiveId(value: number, fieldName: string): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${fieldName} is invalid.`)
+  }
+
+  return value
+}
+
+function requireTrimmedText(
+  value: unknown,
+  fieldName: string,
+  maximumLength: number,
+): string {
+  if (typeof value !== 'string') {
+    throw new Error(`${fieldName} is invalid.`)
+  }
+
+  const normalized = value.trim()
+
+  if (normalized.length === 0 || normalized.length > maximumLength) {
+    throw new Error(`${fieldName} is invalid.`)
+  }
+
+  return normalized
+}
+
+export function normalizeUsdtNetwork(value: unknown): string {
+  const normalized = requireTrimmedText(
+    value,
+    'walletNetwork',
+    MAX_WALLET_NETWORK_LENGTH,
+  )
+
+  if (normalized.length < 2) {
+    throw new Error('walletNetwork is invalid.')
+  }
+
+  return normalized
+}
+
+export function normalizeUsdtWalletAddress(value: unknown): string {
+  const normalized = requireTrimmedText(
+    value,
+    'walletAddress',
+    MAX_WALLET_ADDRESS_LENGTH,
+  )
+
+  if (
+    normalized.length < MIN_WALLET_ADDRESS_LENGTH ||
+    /\s/.test(normalized)
+  ) {
+    throw new Error('walletAddress is invalid.')
+  }
+
+  return normalized
+}
+
+export function normalizeMobilePhoneNumber(value: unknown): string {
+  const normalized = requireTrimmedText(
+    value,
+    'phoneNumber',
+    MAX_PHONE_NUMBER_LENGTH,
+  )
+  const digitCount = (normalized.match(/\d/g) ?? []).length
+
+  if (!/^\+?[0-9 ()-]+$/.test(normalized) || digitCount < 6) {
+    throw new Error('phoneNumber is invalid.')
+  }
+
+  return normalized
+}
+
+export function normalizeMobileOperator(value: unknown): string {
+  return requireTrimmedText(
+    value,
+    'mobileOperator',
+    MAX_MOBILE_OPERATOR_LENGTH,
+  )
+}
+
+export function normalizeWithdrawalExpectedAmountUsd(
+  value: unknown,
+): string {
+  if (typeof value !== 'string') {
+    throw new Error('expectedAmountUsd is invalid.')
+  }
+
+  const normalized = value.trim()
+  if (!/^(?:0|[1-9]\d{0,17})(?:\.\d{1,6})?$/.test(normalized)) {
+    throw new Error('expectedAmountUsd is invalid.')
+  }
+
+  return normalized
+}
+
+function optionalTrimmedText(
+  value: unknown,
+  fieldName: string,
+  maximumLength: number,
+): string | null {
+  if (value === null || value === undefined) {
+    return null
+  }
+
+  if (typeof value !== 'string') {
+    throw new Error(`${fieldName} is invalid.`)
+  }
+
+  const normalized = value.trim()
+
+  if (normalized.length > maximumLength) {
+    throw new Error(`${fieldName} is invalid.`)
+  }
+
+  return normalized.length > 0 ? normalized : null
+}
+
+export function normalizeWithdrawalDestination(
+  destination: WithdrawalDestination,
+): NormalizedDestination {
+  if (typeof destination !== 'object' || destination === null) {
+    throw new Error('Payout destination is invalid.')
+  }
+
+  if (destination.payoutMethod === 'usdt_wallet') {
+    return {
+      payoutMethod: 'usdt_wallet',
+      walletAddress: normalizeUsdtWalletAddress(
+        destination.walletAddress,
+      ),
+      walletNetwork: normalizeUsdtNetwork(destination.walletNetwork),
+      phoneNumber: null,
+      mobileOperator: null,
+    }
+  }
+
+  if (destination.payoutMethod === 'mobile_topup') {
+    return {
+      payoutMethod: 'mobile_topup',
+      walletAddress: null,
+      walletNetwork: null,
+      phoneNumber: normalizeMobilePhoneNumber(destination.phoneNumber),
+      mobileOperator: optionalTrimmedText(
+        destination.mobileOperator,
+        'mobileOperator',
+        MAX_MOBILE_OPERATOR_LENGTH,
+      ),
+    }
+  }
+
+  throw new Error('Payout method is not supported.')
+}
+
+export async function hasActiveWithdrawalRequest(
+  userId: number,
+  env: DatabaseEnv,
+): Promise<boolean> {
+  const normalizedUserId = normalizePositiveId(userId, 'userId')
+  const db = createDatabase(env)
+  const [activeRequest] = await db
+    .select({ id: withdrawalRequests.id })
+    .from(withdrawalRequests)
+    .where(
+      sql`${withdrawalRequests.userId} = ${normalizedUserId}
+        and ${withdrawalRequests.status} in ('requested', 'processing')`,
+    )
+    .limit(1)
+
+  return activeRequest !== undefined
+}
+
+function isFinalReleaseStatus(
+  value: string,
+): value is WithdrawalReleaseStatus {
+  return value === 'rejected' || value === 'cancelled'
+}
+
+function isZeroDecimal(value: string): boolean {
+  return /^0+(?:\.0+)?$/.test(value.trim())
+}
+
+export async function createWithdrawalRequest(
+  input: CreateWithdrawalRequestInput,
+  env: WithdrawalEnv,
+): Promise<CreateWithdrawalRequestResult> {
+  const userId = normalizePositiveId(input.userId, 'userId')
+  const destination = normalizeWithdrawalDestination(input.destination)
+  const expectedAmountUsd =
+    input.expectedAmountUsd === undefined
+      ? null
+      : normalizeWithdrawalExpectedAmountUsd(input.expectedAmountUsd)
+  const minimumUsd =
+    getCashbackBusinessConfig(env).customerMinimumWithdrawalUsd
+  const db = createDatabase(env)
+  const activeBeforeReservation = await hasActiveWithdrawalRequest(
+    userId,
+    env,
+  )
+
+  if (activeBeforeReservation) {
+    const balance = await getUserUsdCashbackBalance(userId, env)
+    return {
+      successful: false,
+      result: 'active_request',
+      withdrawalRequestId: null,
+      requestedAmountUsd: null,
+      reservedItemCount: 0,
+      availableUsd: balance.availableUsd,
+      minimumUsd: balance.minimumWithdrawalUsd,
+      remainingUsd: balance.remainingToMinimumUsd,
+    }
+  }
+
+  let reservation
+  try {
+    reservation = await db.execute<ReservationRow>(sql`
+    with eligible as materialized (
+      select
+        item.id,
+        item.cashback_amount
+      from cashback_items item
+      inner join cashback_claims claim on claim.id = item.claim_id
+      where claim.user_id = ${userId}
+        and item.state = 'available'
+        and item.source_currency = 'USD'
+        and item.cashback_amount is not null
+        and item.cashback_amount >= 0
+        and item.cashback_amount <> 'NaN'::numeric
+      order by item.id
+      for update of item
+    ),
+    totals as (
+      select
+        count(*)::integer as item_count,
+        coalesce(sum(cashback_amount), 0) as requested_amount_usd
+      from eligible
+    ),
+    reservation_guard as (
+      select item_count, requested_amount_usd
+      from totals
+      where item_count > 0
+        and requested_amount_usd >= cast(${minimumUsd} as numeric)
+        and (
+          ${expectedAmountUsd === null}
+          or requested_amount_usd = cast(${expectedAmountUsd ?? '0'} as numeric)
+        )
+        and not exists (
+          select 1
+          from withdrawal_requests active_request
+          where active_request.user_id = ${userId}
+            and active_request.status in ('requested', 'processing')
+        )
+    ),
+    created_request as (
+      insert into withdrawal_requests (
+        user_id,
+        status,
+        requested_amount_usd,
+        payout_method,
+        wallet_address,
+        wallet_network,
+        phone_number,
+        mobile_operator
+      )
+      select
+        ${userId},
+        'requested',
+        guard.requested_amount_usd,
+        ${destination.payoutMethod},
+        ${destination.walletAddress},
+        ${destination.walletNetwork},
+        ${destination.phoneNumber},
+        ${destination.mobileOperator}
+      from reservation_guard guard
+      returning id, status, requested_amount_usd
+    ),
+    reserved_items as (
+      update cashback_items item
+      set
+        state = 'reserved_for_withdrawal',
+        updated_at = now()
+      from eligible, created_request
+      where item.id = eligible.id
+        and item.state = 'available'
+      returning item.id, item.cashback_amount
+    ),
+    inserted_mappings as (
+      insert into withdrawal_request_items (
+        withdrawal_request_id,
+        cashback_item_id,
+        cashback_amount_usd
+      )
+      select
+        request.id,
+        item.id,
+        item.cashback_amount
+      from created_request request
+      cross join reserved_items item
+      returning cashback_item_id
+    ),
+    reservation_assertion as (
+      select
+        1 / case
+          when request.id is null then 1
+          when (select count(*) from reserved_items) = guard.item_count
+            and (select count(*) from inserted_mappings) = guard.item_count
+          then 1
+          else 0
+        end as safety_check
+      from (select 1) singleton
+      left join reservation_guard guard on true
+      left join created_request request on true
+    )
+    select
+      request.id as withdrawal_request_id,
+      request.status,
+      request.requested_amount_usd,
+      guard.item_count
+    from created_request request
+    cross join reservation_guard guard
+    where (select safety_check from reservation_assertion) = 1
+    `)
+  } catch (error) {
+    if (await hasActiveWithdrawalRequest(userId, env)) {
+      const balance = await getUserUsdCashbackBalance(userId, env)
+      return {
+        successful: false,
+        result: 'active_request',
+        withdrawalRequestId: null,
+        requestedAmountUsd: null,
+        reservedItemCount: 0,
+        availableUsd: balance.availableUsd,
+        minimumUsd: balance.minimumWithdrawalUsd,
+        remainingUsd: balance.remainingToMinimumUsd,
+      }
+    }
+
+    throw error
+  }
+  const created = reservation.rows[0]
+
+  if (created?.status === 'requested') {
+    return {
+      successful: true,
+      result: 'requested',
+      withdrawalRequestId: created.withdrawal_request_id,
+      requestedAmountUsd: created.requested_amount_usd,
+      reservedItemCount: created.item_count,
+      availableUsd: '0',
+      minimumUsd,
+      remainingUsd: '0',
+    }
+  }
+
+  const balance = await getUserUsdCashbackBalance(userId, env)
+  if (await hasActiveWithdrawalRequest(userId, env)) {
+    return {
+      successful: false,
+      result: 'active_request',
+      withdrawalRequestId: null,
+      requestedAmountUsd: null,
+      reservedItemCount: 0,
+      availableUsd: balance.availableUsd,
+      minimumUsd: balance.minimumWithdrawalUsd,
+      remainingUsd: balance.remainingToMinimumUsd,
+    }
+  }
+
+  const noAvailableBalance = isZeroDecimal(balance.availableUsd)
+
+  return {
+    successful: false,
+    result: noAvailableBalance
+      ? 'no_available_balance'
+      : balance.canRequestWithdrawal && expectedAmountUsd !== null
+        ? 'balance_changed'
+        : 'below_minimum',
+    withdrawalRequestId: null,
+    requestedAmountUsd: null,
+    reservedItemCount: 0,
+    availableUsd: balance.availableUsd,
+    minimumUsd: balance.minimumWithdrawalUsd,
+    remainingUsd: balance.remainingToMinimumUsd,
+  }
+}
+
+export async function releaseWithdrawalRequest(
+  withdrawalRequestId: number,
+  releaseStatus: WithdrawalReleaseStatus,
+  env: DatabaseEnv,
+): Promise<ReleaseWithdrawalRequestResult> {
+  const requestId = normalizePositiveId(
+    withdrawalRequestId,
+    'withdrawalRequestId',
+  )
+  const timestampAssignment =
+    releaseStatus === 'rejected'
+      ? sql`rejected_at = now(),`
+      : sql`cancelled_at = now(),`
+  const db = createDatabase(env)
+  const released = await db.execute<ReleaseRow>(sql`
+    with target_request as materialized (
+      select id, status
+      from withdrawal_requests
+      where id = ${requestId}
+      for update
+    ),
+    mapped_items as materialized (
+      select item.id
+      from withdrawal_request_items mapping
+      inner join cashback_items item on item.id = mapping.cashback_item_id
+      cross join target_request request
+      where mapping.withdrawal_request_id = request.id
+      order by item.id
+      for update of item
+    ),
+    mapping_totals as (
+      select count(*)::integer as item_count
+      from mapped_items
+    ),
+    release_guard as (
+      select request.id, totals.item_count
+      from target_request request
+      cross join mapping_totals totals
+      where request.status = 'requested'
+        and totals.item_count > 0
+    ),
+    released_items as (
+      update cashback_items item
+      set
+        state = 'available',
+        updated_at = now()
+      from mapped_items mapped, release_guard guard
+      where item.id = mapped.id
+        and item.state = 'reserved_for_withdrawal'
+      returning item.id
+    ),
+    release_assertion as (
+      select
+        1 / case
+          when guard.id is null then 1
+          when (select count(*) from released_items) = guard.item_count
+          then 1
+          else 0
+        end as safety_check
+      from (select 1) singleton
+      left join release_guard guard on true
+    ),
+    released_request as (
+      update withdrawal_requests request
+      set
+        status = ${releaseStatus},
+        ${timestampAssignment}
+        updated_at = now()
+      from release_guard guard
+      where request.id = guard.id
+        and (select safety_check from release_assertion) = 1
+      returning request.id, request.status, guard.item_count
+    )
+    select
+      id as withdrawal_request_id,
+      status,
+      item_count as released_item_count
+    from released_request
+  `)
+  const release = released.rows[0]
+
+  if (release && isFinalReleaseStatus(release.status)) {
+    return {
+      withdrawalRequestId: release.withdrawal_request_id,
+      status: release.status,
+      releasedItemCount: release.released_item_count,
+      alreadyReleased: false,
+    }
+  }
+
+  const [existingRequest] = await db
+    .select({ status: withdrawalRequests.status })
+    .from(withdrawalRequests)
+    .where(eq(withdrawalRequests.id, requestId))
+    .limit(1)
+
+  if (existingRequest && isFinalReleaseStatus(existingRequest.status)) {
+    return {
+      withdrawalRequestId: requestId,
+      status: existingRequest.status,
+      releasedItemCount: 0,
+      alreadyReleased: true,
+    }
+  }
+
+  if (!existingRequest) {
+    throw new Error('Withdrawal request was not found.')
+  }
+
+  throw new Error('Withdrawal request cannot be released.')
+}

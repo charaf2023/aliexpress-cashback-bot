@@ -1,0 +1,20 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "aliexpress-cashback-admin",
+  "main": "worker.ts",
+  "compatibility_date": "2026-08-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "secrets": {
+    "required": ["DATABASE_URL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD"]
+  },
+  "vars": {
+    "ALIEXPRESS_SHIP_TO_COUNTRY": "DZ",
+    "CUSTOMER_COMMISSION_SHARE_PERCENT": "30",
+    "CUSTOMER_MIN_WITHDRAWAL_USD": "5"
+  },
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  }
+}

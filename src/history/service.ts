@@ -1,0 +1,133 @@
+import { and, desc, eq, inArray } from 'drizzle-orm'
+import { createDatabase, type DatabaseEnv } from '../db/client'
+import {
+  cashbackClaims,
+  cashbackItems,
+  withdrawalRequests,
+} from '../db/schema'
+import type {
+  CustomerOrderHistoryItem,
+  CustomerOrderItem,
+  CustomerWithdrawalHistoryItem,
+} from '../telegram/history'
+
+export type CustomerHistoryEnv = DatabaseEnv
+
+function formatDate(value: Date | string | null): string {
+  if (!value) return 'Date unavailable'
+  const date = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(date.getTime())) return 'Date unavailable'
+  return new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(date)
+}
+
+function normalizeDecimal(value: string | null): string | undefined {
+  if (value === null || !/^\d+(?:\.\d+)?$/.test(value.trim())) return undefined
+  return value.trim()
+}
+
+function decimalParts(value: string): [bigint, number] {
+  const [whole, fraction = ''] = value.split('.')
+  return [BigInt(whole + fraction), fraction.length]
+}
+
+function addDecimals(left: string | undefined, right: string | undefined): string | undefined {
+  if (!left) return right
+  if (!right) return left
+  const [leftInt, leftScale] = decimalParts(left)
+  const [rightInt, rightScale] = decimalParts(right)
+  const scale = Math.max(leftScale, rightScale)
+  const total = leftInt * 10n ** BigInt(scale - leftScale) + rightInt * 10n ** BigInt(scale - rightScale)
+  const text = total.toString().padStart(scale + 1, '0')
+  return scale === 0 ? text : `${text.slice(0, -scale)}.${text.slice(-scale)}`.replace(/\.0+$/, '')
+}
+
+function itemState(state: string): CustomerOrderItem['status'] {
+  if (state === 'settled_waiting_withdrawal') return 'waiting_for_funding'
+  if (state === 'reserved_for_withdrawal') return 'reserved_for_withdrawal'
+  if (state === 'cancelled') return 'non_eligible'
+  if (state === 'reversed') return 'reversed'
+  if (state === 'available') return 'available'
+  if (state === 'paid') return 'paid'
+  return 'pending'
+}
+
+function summaryForItems(items: readonly CustomerOrderItem[]) {
+  const summary: CustomerOrderHistoryItem['summary'] = {}
+  for (const item of items) {
+    if (!item.amount) continue
+    if (item.status === 'pending') summary.pending = addDecimals(summary.pending, item.amount)
+    else if (item.status === 'waiting_for_funding') summary.waitingForFunding = addDecimals(summary.waitingForFunding, item.amount)
+    else if (item.status === 'available') summary.available = addDecimals(summary.available, item.amount)
+    else if (item.status === 'reserved_for_withdrawal') summary.reserved = addDecimals(summary.reserved, item.amount)
+    else if (item.status === 'paid') summary.paid = addDecimals(summary.paid, item.amount)
+  }
+  return summary
+}
+
+export async function listCustomerOrders(
+  userId: number,
+  env: CustomerHistoryEnv,
+): Promise<CustomerOrderHistoryItem[]> {
+  const db = createDatabase(env)
+  const claims = await db.select({
+    id: cashbackClaims.id,
+    orderId: cashbackClaims.orderId,
+    status: cashbackClaims.status,
+    claimedAt: cashbackClaims.claimedAt,
+  }).from(cashbackClaims).where(eq(cashbackClaims.userId, userId)).orderBy(desc(cashbackClaims.claimedAt)).limit(10)
+  if (claims.length === 0) return []
+
+  const items = await db.select({
+    claimId: cashbackItems.claimId,
+    state: cashbackItems.state,
+    amount: cashbackItems.cashbackAmount,
+    currency: cashbackItems.sourceCurrency,
+  }).from(cashbackItems).where(inArray(cashbackItems.claimId, claims.map((claim) => claim.id)))
+  const byClaim = new Map<number, CustomerOrderItem[]>()
+  for (const item of items) {
+    const list = byClaim.get(item.claimId) ?? []
+    list.push({ status: itemState(item.state), amount: item.currency === 'USD' ? normalizeDecimal(item.amount) : undefined })
+    byClaim.set(item.claimId, list)
+  }
+
+  return claims.map((claim) => {
+    const claimItems = byClaim.get(claim.id) ?? []
+    const status = claimItems.length === 0
+      ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order'
+      : claimItems.length > 1 ? 'mixed' : claimItems[0].status
+    return { orderId: claim.orderId, date: formatDate(claim.claimedAt), status, items: claimItems, summary: summaryForItems(claimItems) }
+  })
+}
+
+export async function getCustomerOrder(
+  userId: number,
+  orderId: string,
+  env: CustomerHistoryEnv,
+): Promise<CustomerOrderHistoryItem | null> {
+  const db = createDatabase(env)
+  const [claim] = await db.select({ id: cashbackClaims.id, orderId: cashbackClaims.orderId, status: cashbackClaims.status, claimedAt: cashbackClaims.claimedAt })
+    .from(cashbackClaims)
+    .where(and(eq(cashbackClaims.userId, userId), eq(cashbackClaims.orderId, orderId)))
+    .limit(1)
+  return claim ? getCustomerOrderFromClaim(claim, db) : null
+}
+
+async function getCustomerOrderFromClaim(claim: { id: number; orderId: string; status: string; claimedAt: Date }, db: ReturnType<typeof createDatabase>): Promise<CustomerOrderHistoryItem> {
+  const rows = await db.select({ state: cashbackItems.state, amount: cashbackItems.cashbackAmount, currency: cashbackItems.sourceCurrency })
+    .from(cashbackItems).where(eq(cashbackItems.claimId, claim.id))
+  const items = rows.map((item) => ({ status: itemState(item.state), amount: item.currency === 'USD' ? normalizeDecimal(item.amount) : undefined }))
+  const status = items.length === 0 ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order' : items.length > 1 ? 'mixed' : items[0].status
+  return { orderId: claim.orderId, date: formatDate(claim.claimedAt), status, items, summary: summaryForItems(items) }
+}
+
+export async function listCustomerWithdrawals(userId: number, env: CustomerHistoryEnv): Promise<CustomerWithdrawalHistoryItem[]> {
+  const db = createDatabase(env)
+  const rows = await db.select({ amountUsd: withdrawalRequests.requestedAmountUsd, status: withdrawalRequests.status, method: withdrawalRequests.payoutMethod, network: withdrawalRequests.walletNetwork, wallet: withdrawalRequests.walletAddress, phone: withdrawalRequests.phoneNumber, requestedAt: withdrawalRequests.requestedAt })
+    .from(withdrawalRequests).where(eq(withdrawalRequests.userId, userId)).orderBy(desc(withdrawalRequests.requestedAt)).limit(10)
+  return rows.map((row) => ({ amountUsd: normalizeDecimal(row.amountUsd) ?? '0', status: row.status as CustomerWithdrawalHistoryItem['status'], method: row.method as CustomerWithdrawalHistoryItem['method'], network: row.network ?? undefined, destination: row.method === 'usdt_wallet' ? row.wallet ?? '' : row.phone ?? '', requestedDate: formatDate(row.requestedAt) }))
+}
