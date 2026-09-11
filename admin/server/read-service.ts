@@ -12,7 +12,25 @@ export interface PageInput {
   page: number
   limit: number
   search?: string
+  status?: string
+  userId?: number
 }
+
+export const ADMIN_ORDER_STATUSES = [
+  'awaiting_order',
+  'pending',
+  'cancelled',
+  'expired_unverified',
+] as const
+
+export const ADMIN_WITHDRAWAL_STATUSES = [
+  'requested',
+  'processing',
+  'paid',
+  'rejected',
+  'cancelled',
+  'failed',
+] as const
 
 export interface PageResult<T> {
   items: T[]
@@ -31,6 +49,11 @@ function count(value: unknown): number {
   throw new Error('Database count result is invalid.')
 }
 
+function bool(value: unknown): boolean {
+  if (typeof value === 'boolean') return value
+  throw new Error('Database boolean result is invalid.')
+}
+
 function iso(value: unknown): string | null {
   if (value === null || value === undefined) return null
   const date = value instanceof Date ? value : new Date(String(value))
@@ -41,7 +64,37 @@ function iso(value: unknown): string | null {
 export function maskIdentifier(value: string | null | undefined): string {
   const normalized = value?.trim() ?? ''
   if (!normalized) return 'Unavailable'
-  return `${'•'.repeat(4)}${normalized.slice(-4).padStart(4, '•')}`
+  const bullet = '\u{2022}'
+  return `${bullet.repeat(4)}${normalized.slice(-4).padStart(4, bullet)}`
+}
+
+export function mapDashboardMetrics(row: Record<string, unknown>) {
+  return {
+    customers: count(row.customers ?? 0),
+    parentOrders: count(row.parent_orders ?? 0),
+    pendingUsd: decimal(row.pending_usd),
+    waitingFundingUsd: decimal(row.waiting_usd),
+    availableUsd: decimal(row.available_usd),
+    reservedUsd: decimal(row.reserved_usd),
+    activeWithdrawals: count(row.active_withdrawals ?? 0),
+    notificationQueue: count(row.notification_queue ?? 0),
+  }
+}
+
+export function mapOrderRow(row: Record<string, unknown>) {
+  return {
+    orderId: String(row.order_id),
+    customer: maskIdentifier(String(row.telegram_user_id)),
+    submittedAt: iso(row.claimed_at),
+    status: String(row.status),
+    affiliateOrderCount: count(row.affiliate_order_count),
+    itemCount: count(row.item_count),
+    pendingUsd: decimal(row.pending_usd),
+    waitingFundingUsd: decimal(row.waiting_usd),
+    availableUsd: decimal(row.available_usd),
+    reservedUsd: decimal(row.reserved_usd),
+    paidUsd: decimal(row.paid_usd),
+  }
 }
 
 function offset(input: PageInput): number {
@@ -57,33 +110,30 @@ export async function getDashboardMetrics(env: AdminReadEnv) {
       (select coalesce(sum(cashback_amount), 0)::text from cashback_items where state = 'pending' and source_currency = 'USD') as pending_usd,
       (select coalesce(sum(cashback_amount), 0)::text from cashback_items where state = 'settled_waiting_withdrawal' and source_currency = 'USD') as waiting_usd,
       (select coalesce(sum(cashback_amount), 0)::text from cashback_items where state = 'available' and source_currency = 'USD') as available_usd,
+      (select coalesce(sum(cashback_amount), 0)::text from cashback_items where state = 'reserved_for_withdrawal' and source_currency = 'USD') as reserved_usd,
       (select count(*)::int from withdrawal_requests where status in ('requested', 'processing')) as active_withdrawals,
       (select count(*)::int from customer_notification_outbox where status in ('pending', 'sending')) as notification_queue
   `)
   const row = result.rows[0] ?? {}
-  return {
-    customers: count(row.customers ?? 0),
-    parentOrders: count(row.parent_orders ?? 0),
-    pendingUsd: decimal(row.pending_usd),
-    waitingFundingUsd: decimal(row.waiting_usd),
-    availableUsd: decimal(row.available_usd),
-    activeWithdrawals: count(row.active_withdrawals ?? 0),
-    notificationQueue: count(row.notification_queue ?? 0),
-  }
+  return mapDashboardMetrics(row)
 }
 
 export async function listOrders(input: PageInput, env: AdminReadEnv): Promise<PageResult<Record<string, unknown>>> {
   const db = createDatabase(env)
   const search = input.search?.trim() ?? ''
   const pattern = `%${search}%`
+  const status = input.status ?? ''
+  const userId = input.userId ?? 0
   const totalResult = await db.execute<Record<string, unknown>>(sql`
     select count(*)::int as total from cashback_claims
-    where ${search === ''} or order_id ilike ${pattern}
+    where (${search === ''} or order_id ilike ${pattern})
+      and (${status === ''} or status = ${status})
+      and (${input.userId === undefined} or user_id = ${userId})
   `)
   const result = await db.execute<Record<string, unknown>>(sql`
     select c.order_id, c.status, c.claimed_at, u.telegram_user_id,
       ao.affiliate_order_count, item.item_count, item.pending_usd,
-      item.waiting_usd, item.available_usd, item.paid_usd
+      item.waiting_usd, item.available_usd, item.reserved_usd, item.paid_usd
     from cashback_claims c
     inner join users u on u.id = c.user_id
     cross join lateral (
@@ -94,21 +144,18 @@ export async function listOrders(input: PageInput, env: AdminReadEnv): Promise<P
         coalesce(sum(cashback_amount) filter (where state = 'pending' and source_currency = 'USD'), 0)::text as pending_usd,
         coalesce(sum(cashback_amount) filter (where state = 'settled_waiting_withdrawal' and source_currency = 'USD'), 0)::text as waiting_usd,
         coalesce(sum(cashback_amount) filter (where state = 'available' and source_currency = 'USD'), 0)::text as available_usd,
+        coalesce(sum(cashback_amount) filter (where state = 'reserved_for_withdrawal' and source_currency = 'USD'), 0)::text as reserved_usd,
         coalesce(sum(cashback_amount) filter (where state = 'paid' and source_currency = 'USD'), 0)::text as paid_usd
       from cashback_items where claim_id = c.id
     ) item
-    where ${search === ''} or c.order_id ilike ${pattern}
+    where (${search === ''} or c.order_id ilike ${pattern})
+      and (${status === ''} or c.status = ${status})
+      and (${input.userId === undefined} or c.user_id = ${userId})
     order by c.claimed_at desc, c.id desc
     limit ${input.limit} offset ${offset(input)}
   `)
   return {
-    items: result.rows.map((row) => ({
-      orderId: String(row.order_id), customer: maskIdentifier(String(row.telegram_user_id)),
-      submittedAt: iso(row.claimed_at), status: String(row.status),
-      affiliateOrderCount: count(row.affiliate_order_count), itemCount: count(row.item_count),
-      pendingUsd: decimal(row.pending_usd), waitingFundingUsd: decimal(row.waiting_usd),
-      availableUsd: decimal(row.available_usd), paidUsd: decimal(row.paid_usd),
-    })),
+    items: result.rows.map(mapOrderRow),
     page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0),
   }
 }
@@ -134,7 +181,8 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
     orderId: String(claim.order_id), customer: maskIdentifier(String(claim.telegram_user_id)),
     status: String(claim.status), submittedAt: iso(claim.claimed_at), updatedAt: iso(claim.updated_at),
     items: itemsResult.rows.map((row, index) => ({
-      number: index + 1, state: String(row.state), amountUsd: row.source_currency === 'USD' && row.cashback_amount !== null ? decimal(row.cashback_amount) : null,
+      number: index + 1, state: String(row.state),
+      amount: row.cashback_amount === null ? null : decimal(row.cashback_amount),
       sourceCurrency: row.source_currency === null ? null : String(row.source_currency),
       aliExpressStatus: row.order_status === null ? null : String(row.order_status),
     })),
@@ -143,7 +191,13 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
 
 export async function listWithdrawals(input: PageInput, env: AdminReadEnv): Promise<PageResult<Record<string, unknown>>> {
   const db = createDatabase(env)
-  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from withdrawal_requests`)
+  const status = input.status ?? ''
+  const userId = input.userId ?? 0
+  const totalResult = await db.execute<Record<string, unknown>>(sql`
+    select count(*)::int as total from withdrawal_requests
+    where (${status === ''} or status = ${status})
+      and (${input.userId === undefined} or user_id = ${userId})
+  `)
   const result = await db.execute<Record<string, unknown>>(sql`
     select w.id, w.requested_amount_usd::text, w.payout_method, w.status, w.requested_at, w.updated_at,
       w.wallet_address, w.wallet_network, w.phone_number, w.mobile_operator, u.telegram_user_id,
@@ -153,6 +207,8 @@ export async function listWithdrawals(input: PageInput, env: AdminReadEnv): Prom
     cross join lateral (
       select count(*)::int as item_count from withdrawal_request_items where withdrawal_request_id = w.id
     ) item
+    where (${status === ''} or w.status = ${status})
+      and (${input.userId === undefined} or w.user_id = ${userId})
     order by w.requested_at desc, w.id desc
     limit ${input.limit} offset ${offset(input)}
   `)
@@ -199,6 +255,54 @@ export async function listFunding(input: PageInput, env: AdminReadEnv): Promise<
     fundedCashbackTotal: row.funded_cashback_total === null ? null : decimal(row.funded_cashback_total),
     itemCount: count(row.item_count), createdAt: iso(row.created_at), confirmedAt: iso(row.confirmed_at), receivedAt: iso(row.received_at),
   })), page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0) }
+}
+
+export async function getFundingDetail(id: number, env: AdminReadEnv) {
+  const db = createDatabase(env)
+  const batchResult = await db.execute<Record<string, unknown>>(sql`
+    select id, status, source, currency, gross_withdrawal_amount::text,
+      withdrawal_fee::text, net_received_amount::text, received_at,
+      eligibility_cutoff_at, funded_cashback_total::text, item_count,
+      created_at, confirmed_at, updated_at
+    from funding_batches where id = ${id} limit 1
+  `)
+  const batch = batchResult.rows[0]
+  if (!batch) return null
+  const itemResult = await db.execute<Record<string, unknown>>(sql`
+    select fbi.cashback_amount::text, fbi.currency, fbi.created_at,
+      ci.state, c.order_id, u.telegram_user_id
+    from funding_batch_items fbi
+    inner join cashback_items ci on ci.id = fbi.cashback_item_id
+    inner join cashback_claims c on c.id = ci.claim_id
+    inner join users u on u.id = c.user_id
+    where fbi.funding_batch_id = ${id}
+    order by fbi.id
+  `)
+  return {
+    id: count(batch.id),
+    status: String(batch.status),
+    source: String(batch.source),
+    currency: String(batch.currency),
+    grossWithdrawalAmount: batch.gross_withdrawal_amount === null ? null : decimal(batch.gross_withdrawal_amount),
+    withdrawalFee: batch.withdrawal_fee === null ? null : decimal(batch.withdrawal_fee),
+    netReceivedAmount: batch.net_received_amount === null ? null : decimal(batch.net_received_amount),
+    fundedCashbackTotal: batch.funded_cashback_total === null ? null : decimal(batch.funded_cashback_total),
+    itemCount: count(batch.item_count),
+    receivedAt: iso(batch.received_at),
+    eligibilityCutoffAt: iso(batch.eligibility_cutoff_at),
+    createdAt: iso(batch.created_at),
+    confirmedAt: iso(batch.confirmed_at),
+    updatedAt: iso(batch.updated_at),
+    items: itemResult.rows.map((row, index) => ({
+      number: index + 1,
+      orderId: String(row.order_id),
+      customer: maskIdentifier(String(row.telegram_user_id)),
+      state: String(row.state),
+      amount: decimal(row.cashback_amount),
+      currency: String(row.currency),
+      includedAt: iso(row.created_at),
+    })),
+  }
 }
 
 export async function listUsers(input: PageInput, env: AdminReadEnv): Promise<PageResult<Record<string, unknown>>> {
@@ -260,12 +364,20 @@ export async function listNotifications(input: PageInput, env: AdminReadEnv): Pr
   const db = createDatabase(env)
   const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from customer_notification_outbox`)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select id, event_type, status, attempt_count, available_at, sent_at, created_at
+    select id, event_type, status, attempt_count, available_at, locked_at, sent_at, created_at,
+      case
+        when last_error is null then null
+        when last_error = 'delivery_failed' then 'Delivery failed'
+        else 'Failure recorded'
+      end as failure_category,
+      coalesce(status = 'sending' and locked_at < now() - interval '10 minutes', false) as stale_lock
     from customer_notification_outbox order by created_at desc, id desc limit ${input.limit} offset ${offset(input)}
   `)
   return { items: result.rows.map((row) => ({
     id: count(row.id), eventType: String(row.event_type), status: String(row.status), attempts: count(row.attempt_count),
-    availableAt: iso(row.available_at), sentAt: iso(row.sent_at), createdAt: iso(row.created_at),
+    availableAt: iso(row.available_at), lockedAt: iso(row.locked_at), sentAt: iso(row.sent_at), createdAt: iso(row.created_at),
+    failureCategory: row.failure_category === null ? null : String(row.failure_category),
+    staleLock: bool(row.stale_lock),
   })), page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0) }
 }
 
@@ -273,7 +385,9 @@ export async function getAnalytics(env: AdminReadEnv) {
   const dashboard = await getDashboardMetrics(env)
   const db = createDatabase(env)
   const cashback = await db.execute<Record<string, unknown>>(sql`
-    select state, count(*)::int as count, coalesce(sum(cashback_amount) filter (where source_currency = 'USD'), 0)::text as amount_usd
+    select state, count(*)::int as all_currency_count,
+      count(*) filter (where source_currency = 'USD')::int as usd_item_count,
+      coalesce(sum(cashback_amount) filter (where source_currency = 'USD'), 0)::text as amount_usd
     from cashback_items group by state order by state
   `)
   const withdrawals = await db.execute<Record<string, unknown>>(sql`
@@ -282,7 +396,14 @@ export async function getAnalytics(env: AdminReadEnv) {
   `)
   return {
     customers: dashboard.customers, parentOrders: dashboard.parentOrders,
-    cashbackByState: cashback.rows.map((row) => ({ state: String(row.state), count: count(row.count), amountUsd: decimal(row.amount_usd) })),
+    cashbackCountScope: 'all_currencies' as const,
+    cashbackAmountCurrency: 'USD' as const,
+    cashbackByState: cashback.rows.map((row) => ({
+      state: String(row.state),
+      countAllCurrencies: count(row.all_currency_count),
+      usdItemCount: count(row.usd_item_count),
+      amountUsd: decimal(row.amount_usd),
+    })),
     withdrawalsByState: withdrawals.rows.map((row) => ({ status: String(row.status), count: count(row.count), amountUsd: decimal(row.amount_usd) })),
   }
 }

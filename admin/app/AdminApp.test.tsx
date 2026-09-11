@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { formatAdminUsd } from './AdminApp'
+import { AdminApiError } from './api'
+import { EMPTY_VALUE } from './presentation'
 
 describe('admin exact USD display', () => {
   it('formats and rounds exact decimal strings without Number arithmetic', () => {
@@ -9,6 +11,14 @@ describe('admin exact USD display', () => {
   })
 
   it('rejects invalid runtime financial values from display', () => {
-    expect(formatAdminUsd('not-money')).toBe('—')
+    expect(formatAdminUsd('not-money')).toBe(EMPTY_VALUE)
+  })
+})
+
+describe('admin API error presentation', () => {
+  it('distinguishes not-found from an unavailable API', () => {
+    expect(new AdminApiError(404).message).toContain('not found')
+    expect(new AdminApiError(503).message).toContain('temporarily unavailable')
+    expect(new AdminApiError(404).message).not.toBe(new AdminApiError(503).message)
   })
 })

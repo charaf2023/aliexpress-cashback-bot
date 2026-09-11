@@ -1,6 +1,28 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, NavLink, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { adminGet, AdminApiError, type PageResult } from './api'
+import {
+  ADMIN_TIME_ZONE_LABEL,
+  ANALYTICS_CASHBACK_SCOPE_LABEL,
+  DASHBOARD_PARENT_CLAIMS_LABEL,
+  EMPTY_VALUE,
+  MIDDLE_DOT,
+  adminStatus,
+  formatAdminAmount,
+  formatAdminDate,
+  formatAdminUsd,
+  notificationEventLabel,
+  payoutMethodLabel,
+  type AdminStatusDomain,
+} from './presentation'
+import {
+  SEARCH_DEBOUNCE_MS,
+  buildAdminListPath,
+  readListPage,
+  updateListQuery,
+} from './list-query'
+
+export { formatAdminUsd } from './presentation'
 
 const navigation = [
   { path: '/', label: 'Dashboard', icon: 'D' }, { path: '/orders', label: 'Orders', icon: 'O' },
@@ -20,89 +42,308 @@ function useApi<T>(path: string) {
   return state
 }
 
-export function formatAdminUsd(value: string | null | undefined) {
-  if (!value) return '$0.00'
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(value)
-  if (!match) return '—'
-  const fraction = match[2] ?? ''
-  let cents = BigInt(match[1]) * 100n + BigInt(fraction.slice(0, 2).padEnd(2, '0'))
-  if ((fraction[2] ?? '0') >= '5') cents += 1n
-  return `$${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`
-}
-
 const usd = formatAdminUsd
 
-function date(value: string | null | undefined) {
-  if (!value) return '—'
-  return new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
+function useDebouncedValue<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timeout = setTimeout(() => setDebounced(value), delay)
+    return () => clearTimeout(timeout)
+  }, [delay, value])
+  return debounced
 }
 
 function PageHeading({ title, description }: { title: string; description: string }) {
-  return <header className="page-heading"><div><span className="eyebrow">Read-only admin</span><h1>{title}</h1><p>{description}</p></div><span className="secure-pill">Access protected</span></header>
+  return <header className="page-heading"><div><span className="eyebrow">Read-only admin</span><h1>{title}</h1><p>{description}</p></div><div className="heading-pills"><span className="secure-pill">Access protected</span><span className="secure-pill">Times: {ADMIN_TIME_ZONE_LABEL}</span></div></header>
 }
 
 function AsyncState<T>({ state, children }: { state: ReturnType<typeof useApi<T>>; children: (data: T) => ReactNode }) {
   if (state.loading) return <section className="empty-panel"><div className="spinner" /><h2>Loading</h2><p>Reading current production data.</p></section>
-  if (state.error) return <section className="empty-panel error"><h2>{state.error instanceof AdminApiError && state.error.status === 403 ? 'Authorization required' : 'Data unavailable'}</h2><p>{state.error.message}</p></section>
+  if (state.error) {
+    const status = state.error instanceof AdminApiError ? state.error.status : 0
+    const title = status === 403 ? 'Authorization required' : status === 404 ? 'Record not found' : 'Data unavailable'
+    return <section className="empty-panel error"><h2>{title}</h2><p>{state.error.message}</p></section>
+  }
   return <>{children(state.data as T)}</>
 }
 
-interface DashboardMetrics { customers:number; parentOrders:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; activeWithdrawals:number; notificationQueue:number }
+interface DashboardMetrics { customers:number; parentOrders:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; reservedUsd:string; activeWithdrawals:number; notificationQueue:number }
 function Dashboard() {
   const state = useApi<DashboardMetrics>('/api/admin/dashboard')
   return <><PageHeading title="Dashboard" description="Current customer cashback operations." /><AsyncState state={state}>{(data) => <>
     <div className="metric-grid seven">
-      {[['Total Customers',String(data.customers)],['Cashback Orders',String(data.parentOrders)],['Pending Cashback',usd(data.pendingUsd)],['Waiting Funding',usd(data.waitingFundingUsd)],['Available Cashback',usd(data.availableUsd)],['Active Withdrawals',String(data.activeWithdrawals)],['Notification Queue',String(data.notificationQueue)]].map(([label,value]) => <article className="metric-card" key={label}><span>{label}</span><strong>{value}</strong><small>Live read-only metric</small></article>)}
+      {[['Total Customers',String(data.customers)],[DASHBOARD_PARENT_CLAIMS_LABEL,String(data.parentOrders)],['Pending Cashback (USD)',usd(data.pendingUsd)],['Waiting Funding (USD)',usd(data.waitingFundingUsd)],['Available Cashback (USD)',usd(data.availableUsd)],['Reserved for Withdrawal (USD)',usd(data.reservedUsd)],['Active Withdrawals',String(data.activeWithdrawals)],['Notification Queue',String(data.notificationQueue)]].map(([label,value]) => <article className="metric-card" key={label}><span>{label}</span><strong>{value}</strong><small>Live read-only metric</small></article>)}
     </div><section className="notice success"><strong>Read-only connection active</strong><span>Mutation controls are intentionally unavailable in this phase.</span></section>
   </>}</AsyncState></>
 }
 
 function Pager({ page, total, limit, setPage }: { page:number; total:number; limit:number; setPage:(page:number)=>void }) {
   const pages = Math.max(1, Math.ceil(total / limit))
-  return <div className="pager"><span>Page {page} of {pages} · {total} records</span><div><button disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><button disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div></div>
+  return <div className="pager"><span>Page {page} of {pages} {MIDDLE_DOT} {total} records</span><div><button disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><button disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div></div>
 }
 
 function DataTable({ heads, children }: { heads:string[]; children:ReactNode }) {
   return <div className="table-shell"><table><thead><tr>{heads.map((head) => <th key={head}>{head}</th>)}</tr></thead><tbody>{children}</tbody></table></div>
 }
 
-interface OrderRow { orderId:string; customer:string; submittedAt:string; status:string; itemCount:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; paidUsd:string }
+const ORDER_STATUS_OPTIONS = ['awaiting_order', 'pending', 'cancelled', 'expired_unverified'] as const
+
+interface OrderRow { orderId:string; customer:string; submittedAt:string; status:string; itemCount:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; reservedUsd:string; paidUsd:string }
 function OrdersPage() {
-  const [page,setPage]=useState(1); const [search,setSearch]=useState(''); const navigate=useNavigate()
-  const state=useApi<PageResult<OrderRow>>(`/api/admin/orders?page=${page}&limit=25&search=${encodeURIComponent(search)}`)
-  return <><PageHeading title="Orders" description="Parent cashback claims and customer USD state totals." /><div className="toolbar"><input value={search} onChange={(event)=>{setSearch(event.target.value);setPage(1)}} placeholder="Search parent Order ID" /></div><AsyncState state={state}>{(data)=>data.items.length===0?<Empty />:<><DataTable heads={['Order','Customer','Submitted','Status','Items','Pending','Waiting','Available','Paid']}>{data.items.map((row)=><tr key={row.orderId} onClick={()=>navigate(`/orders/${row.orderId}`)}><td className="primary">{row.orderId}</td><td>{row.customer}</td><td>{date(row.submittedAt)}</td><td><Badge value={row.status}/></td><td>{row.itemCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td><td>{usd(row.availableUsd)}</td><td>{usd(row.paidUsd)}</td></tr>)}</DataTable><Pager {...data} setPage={setPage}/></>}</AsyncState></>
+  const [params, setParams] = useSearchParams()
+  const urlSearch = params.get('search') ?? ''
+  const [search, setSearch] = useState(urlSearch)
+  const debouncedSearch = useDebouncedValue(search, SEARCH_DEBOUNCE_MS)
+  useEffect(() => {
+    if (debouncedSearch.trim() !== urlSearch) {
+      setParams(updateListQuery(params, 'search', debouncedSearch))
+    }
+  }, [debouncedSearch, params, setParams, urlSearch])
+  useEffect(() => setSearch(urlSearch), [urlSearch])
+  const page = readListPage(params)
+  const status = params.get('status') ?? ''
+  const userFiltered = params.has('user')
+  const state = useApi<PageResult<OrderRow>>(
+    buildAdminListPath('/api/admin/orders', params, ['search', 'status', 'user']),
+  )
+  return <>
+    <PageHeading title="Orders" description="Parent cashback claims and customer USD state totals." />
+    <div className="toolbar">
+      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search parent Order ID" />
+      <select value={status} onChange={(event) => setParams(updateListQuery(params, 'status', event.target.value))} aria-label="Filter orders by claim status">
+        <option value="">All claim statuses</option>
+        {ORDER_STATUS_OPTIONS.map((value) => <option value={value} key={value}>{adminStatus('claim', value).label}</option>)}
+      </select>
+      {userFiltered && <button onClick={() => setParams(updateListQuery(params, 'user', ''))}>Clear customer filter</button>}
+    </div>
+    <AsyncState state={state}>{(data) => data.items.length === 0 ? <Empty /> : <>
+      <DataTable heads={['Order','Customer','Submitted','Claim status','Items','Pending (USD)','Waiting (USD)','Available (USD)','Reserved (USD)','Paid (USD)']}>
+        {data.items.map((row) => <tr key={row.orderId}>
+          <td className="primary"><Link className="table-link" to={`/orders/${row.orderId}`}>{row.orderId}</Link></td>
+          <td>{row.customer}</td><td>{formatAdminDate(row.submittedAt)}</td><td><Badge domain="claim" value={row.status}/></td>
+          <td>{row.itemCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td>
+          <td>{usd(row.availableUsd)}</td><td>{usd(row.reservedUsd)}</td><td>{usd(row.paidUsd)}</td>
+        </tr>)}
+      </DataTable>
+      <Pager {...data} setPage={(next) => setParams(updateListQuery(params, 'page', String(next)))}/>
+    </>}</AsyncState>
+  </>
 }
 
-interface OrderDetail { orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; items:Array<{number:number;state:string;amountUsd:string|null;sourceCurrency:string|null;aliExpressStatus:string|null}> }
-function OrderDetailPage(){const {orderId=''}=useParams();const state=useApi<OrderDetail>(`/api/admin/orders/${encodeURIComponent(orderId)}`);return <><PageHeading title="Order detail" description="Read-only parent claim and cashback item states."/><AsyncState state={state}>{(data)=><><DetailGrid items={[['Parent Order ID',data.orderId],['Customer',data.customer],['Claim status',data.status],['Submitted',date(data.submittedAt)],['Updated',date(data.updatedAt)],['Items',String(data.items.length)]]}/><DataTable heads={['Item','Cashback state','Customer amount','Currency','AliExpress status']}>{data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td><Badge value={item.state}/></td><td>{item.amountUsd?usd(item.amountUsd):'Not known'}</td><td>{item.sourceCurrency??'—'}</td><td>{item.aliExpressStatus??'—'}</td></tr>)}</DataTable></>}</AsyncState></>}
+interface OrderDetail { orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; items:Array<{number:number;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null}> }
+function OrderDetailPage(){
+  const {orderId=''}=useParams()
+  const state=useApi<OrderDetail>(`/api/admin/orders/${encodeURIComponent(orderId)}`)
+  return <>
+    <Breadcrumb to="/orders" label="Back to Orders" />
+    <PageHeading title="Order detail" description="Read-only parent claim and cashback item states."/>
+    <AsyncState state={state}>{(data)=><>
+      <DetailGrid items={[
+        ['Parent Order ID',data.orderId],
+        ['Customer',data.customer],
+        ['Claim status',adminStatus('claim', data.status).label],
+        ['Submitted',formatAdminDate(data.submittedAt)],
+        ['Updated',formatAdminDate(data.updatedAt)],
+        ['Items',String(data.items.length)],
+      ]}/>
+      {data.items.length === 0 ? <Empty title="No cashback items" description="AliExpress has not reported an eligible cashback item for this claim."/> :
+        <DataTable heads={['Item','Cashback state','Customer amount','Currency','AliExpress status']}>
+          {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.sourceCurrency)}</td><td>{item.sourceCurrency??EMPTY_VALUE}</td><td>{item.aliExpressStatus??EMPTY_VALUE}</td></tr>)}
+        </DataTable>}
+    </>}</AsyncState>
+  </>
+}
 
 interface WithdrawalRow { id:number;amountUsd:string;method:string;status:string;requestedAt:string;updatedAt:string;customer:string;destination:string;network:string|null;operator:string|null;itemCount:number }
-function WithdrawalsPage(){const [page,setPage]=useState(1);const navigate=useNavigate();const state=useApi<PageResult<WithdrawalRow>>(`/api/admin/withdrawals?page=${page}&limit=25`);return <><PageHeading title="Withdrawals" description="Read-only customer withdrawal history; destinations remain masked."/><AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<><DataTable heads={['Request','Amount','Method','Status','Requested','Updated','Customer','Destination']}>{data.items.map((row)=><tr key={row.id} onClick={()=>navigate(`/withdrawals/${row.id}`)}><td className="primary">#{row.id}</td><td>{usd(row.amountUsd)}</td><td>{method(row.method)}</td><td><Badge value={row.status}/></td><td>{date(row.requestedAt)}</td><td>{date(row.updatedAt)}</td><td>{row.customer}</td><td>{row.destination}</td></tr>)}</DataTable><Pager {...data} setPage={setPage}/></>}</AsyncState></>}
-function WithdrawalDetailPage(){const {id=''}=useParams();const state=useApi<WithdrawalRow>(`/api/admin/withdrawals/${id}`);return <><PageHeading title="Withdrawal detail" description="Operational read-only detail with masked destination."/><AsyncState state={state}>{(data)=><DetailGrid items={[['Request',`#${data.id}`],['Amount',usd(data.amountUsd)],['Method',method(data.method)],['Status',data.status],['Customer',data.customer],['Destination',data.destination],['Network / operator',data.network??data.operator??'—'],['Requested',date(data.requestedAt)],['Updated',date(data.updatedAt)],['Cashback items',String(data.itemCount)]]}/>}</AsyncState></>}
+const WITHDRAWAL_STATUS_OPTIONS = ['requested', 'processing', 'paid', 'rejected', 'cancelled', 'failed'] as const
+
+function WithdrawalsPage(){
+  const [params,setParams]=useSearchParams()
+  const page=readListPage(params)
+  const status=params.get('status')??''
+  const userFiltered=params.has('user')
+  const state=useApi<PageResult<WithdrawalRow>>(buildAdminListPath('/api/admin/withdrawals',params,['status','user']))
+  return <>
+    <PageHeading title="Withdrawals" description="Read-only customer withdrawal history; destinations remain masked."/>
+    <div className="toolbar">
+      <select value={status} onChange={(event)=>setParams(updateListQuery(params,'status',event.target.value))} aria-label="Filter withdrawals by status">
+        <option value="">All withdrawal statuses</option>
+        {WITHDRAWAL_STATUS_OPTIONS.map((value)=><option value={value} key={value}>{adminStatus('withdrawal',value).label}</option>)}
+      </select>
+      {userFiltered&&<button onClick={()=>setParams(updateListQuery(params,'user',''))}>Clear customer filter</button>}
+    </div>
+    <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
+      <DataTable heads={['Request','Amount','Method','Status','Requested','Updated','Customer','Destination']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/withdrawals/${row.id}`}>#{row.id}</Link></td><td>{usd(row.amountUsd)}</td><td>{payoutMethodLabel(row.method)}</td><td><Badge domain="withdrawal" value={row.status}/></td><td>{formatAdminDate(row.requestedAt)}</td><td>{formatAdminDate(row.updatedAt)}</td><td>{row.customer}</td><td>{row.destination}</td></tr>)}
+      </DataTable>
+      <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
+    </>}</AsyncState>
+  </>
+}
+function WithdrawalDetailPage(){
+  const {id=''}=useParams()
+  const state=useApi<WithdrawalRow>(`/api/admin/withdrawals/${id}`)
+  return <>
+    <Breadcrumb to="/withdrawals" label="Back to Withdrawals"/>
+    <PageHeading title="Withdrawal detail" description="Operational read-only detail with masked destination."/>
+    <AsyncState state={state}>{(data)=><DetailGrid items={[
+      ['Request',`#${data.id}`],['Amount',usd(data.amountUsd)],['Method',payoutMethodLabel(data.method)],
+      ['Status',adminStatus('withdrawal',data.status).label],['Customer',data.customer],['Destination',data.destination],
+      ['Network / operator',data.network??data.operator??EMPTY_VALUE],['Requested',formatAdminDate(data.requestedAt)],
+      ['Updated',formatAdminDate(data.updatedAt)],['Cashback items',String(data.itemCount)],
+    ]}/>}</AsyncState>
+  </>
+}
 
 interface FundingRow{id:number;status:string;currency:string;fundedCashbackTotal:string|null;itemCount:number;createdAt:string;confirmedAt:string|null;receivedAt:string|null}
-function FundingPage(){const [page,setPage]=useState(1);const state=useApi<PageResult<FundingRow>>(`/api/admin/funding?page=${page}&limit=25`);return <><PageHeading title="Funding" description="Funding batches are visible but cannot be changed."/><AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<><DataTable heads={['Batch','Created','Status','Currency','Customer cashback','Items','Received','Confirmed']}>{data.items.map((row)=><tr key={row.id}><td className="primary">#{row.id}</td><td>{date(row.createdAt)}</td><td><Badge value={row.status}/></td><td>{row.currency}</td><td>{row.fundedCashbackTotal?(row.currency==='USD'?usd(row.fundedCashbackTotal):`${row.fundedCashbackTotal} ${row.currency}`):'—'}</td><td>{row.itemCount}</td><td>{date(row.receivedAt)}</td><td>{date(row.confirmedAt)}</td></tr>)}</DataTable><Pager {...data} setPage={setPage}/></>}</AsyncState></>}
+function FundingPage(){
+  const [params,setParams]=useSearchParams()
+  const state=useApi<PageResult<FundingRow>>(buildAdminListPath('/api/admin/funding',params,[]))
+  return <>
+    <PageHeading title="Funding" description="Funding batches are visible but cannot be changed."/>
+    <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
+      <DataTable heads={['Batch','Created','Status','Currency','Customer cashback','Items','Received','Confirmed']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/funding/${row.id}`}>#{row.id}</Link></td><td>{formatAdminDate(row.createdAt)}</td><td><Badge domain="funding" value={row.status}/></td><td>{row.currency}</td><td>{formatAdminAmount(row.fundedCashbackTotal,row.currency)}</td><td>{row.itemCount}</td><td>{formatAdminDate(row.receivedAt)}</td><td>{formatAdminDate(row.confirmedAt)}</td></tr>)}
+      </DataTable>
+      <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
+    </>}</AsyncState>
+  </>
+}
+
+interface FundingDetail extends FundingRow {
+  source:string
+  grossWithdrawalAmount:string|null
+  withdrawalFee:string|null
+  netReceivedAmount:string|null
+  eligibilityCutoffAt:string
+  updatedAt:string
+  items:Array<{number:number;orderId:string;customer:string;state:string;amount:string;currency:string;includedAt:string}>
+}
+function FundingDetailPage(){
+  const {id=''}=useParams()
+  const state=useApi<FundingDetail>(`/api/admin/funding/${id}`)
+  return <>
+    <Breadcrumb to="/funding" label="Back to Funding"/>
+    <PageHeading title="Funding detail" description="Read-only batch amounts, eligibility, and included cashback items."/>
+    <AsyncState state={state}>{(data)=><>
+      <DetailGrid items={[
+        ['Batch',`#${data.id}`],['Status',adminStatus('funding',data.status).label],['Source',data.source],
+        ['Gross received',formatAdminAmount(data.grossWithdrawalAmount,data.currency)],
+        ['Fees',formatAdminAmount(data.withdrawalFee,data.currency)],
+        ['Net received',formatAdminAmount(data.netReceivedAmount,data.currency)],
+        ['Customer cashback',formatAdminAmount(data.fundedCashbackTotal,data.currency)],
+        ['Item coverage',`${data.items.length} of ${data.itemCount}`],
+        ['Received',formatAdminDate(data.receivedAt)],['Eligibility cutoff',formatAdminDate(data.eligibilityCutoffAt)],
+        ['Created',formatAdminDate(data.createdAt)],['Confirmed',formatAdminDate(data.confirmedAt)],
+      ]}/>
+      {data.items.length===0?<Empty title="No included items" description="This funding batch does not currently cover cashback items."/>:
+        <DataTable heads={['Item','Order','Customer','Cashback state','Amount','Included']}>
+          {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td><Link className="table-link" to={`/orders/${item.orderId}`}>{item.orderId}</Link></td><td>{item.customer}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.currency)}</td><td>{formatAdminDate(item.includedAt)}</td></tr>)}
+        </DataTable>}
+    </>}</AsyncState>
+  </>
+}
 
 interface UserRow{id:number;customer:string;joinedAt:string;orderCount:number;withdrawalCount:number;pendingUsd:string;waitingFundingUsd:string;availableUsd:string;reservedUsd?:string;paidUsd?:string}
-function UsersPage(){const [page,setPage]=useState(1);const [search,setSearch]=useState('');const navigate=useNavigate();const state=useApi<PageResult<UserRow>>(`/api/admin/users?page=${page}&limit=25&search=${encodeURIComponent(search)}`);return <><PageHeading title="Users" description="Masked customer accounts and USD cashback balances."/><div className="toolbar"><input value={search} onChange={(event)=>{setSearch(event.target.value);setPage(1)}} placeholder="Search customer identifier"/></div><AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<><DataTable heads={['Customer','Joined','Orders','Pending','Waiting','Available','Withdrawals']}>{data.items.map((row)=><tr key={row.id} onClick={()=>navigate(`/users/${row.id}`)}><td className="primary">{row.customer}</td><td>{date(row.joinedAt)}</td><td>{row.orderCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td><td>{usd(row.availableUsd)}</td><td>{row.withdrawalCount}</td></tr>)}</DataTable><Pager {...data} setPage={setPage}/></>}</AsyncState></>}
-function UserDetailPage(){const {id=''}=useParams();const state=useApi<UserRow>(`/api/admin/users/${id}`);return <><PageHeading title="User detail" description="Read-only customer account and balance summary."/><AsyncState state={state}>{(data)=><DetailGrid items={[['Customer',data.customer],['Joined',date(data.joinedAt)],['Orders',String(data.orderCount)],['Withdrawals',String(data.withdrawalCount)],['Pending',usd(data.pendingUsd)],['Waiting funding',usd(data.waitingFundingUsd)],['Available',usd(data.availableUsd)],['Withdrawal in progress',usd(data.reservedUsd)],['Paid',usd(data.paidUsd)]]}/>}</AsyncState></>}
+function UsersPage(){
+  const [params,setParams]=useSearchParams()
+  const urlSearch=params.get('search')??''
+  const [search,setSearch]=useState(urlSearch)
+  const debouncedSearch=useDebouncedValue(search,SEARCH_DEBOUNCE_MS)
+  useEffect(()=>{if(debouncedSearch.trim()!==urlSearch)setParams(updateListQuery(params,'search',debouncedSearch))},[debouncedSearch,params,setParams,urlSearch])
+  useEffect(()=>setSearch(urlSearch),[urlSearch])
+  const state=useApi<PageResult<UserRow>>(buildAdminListPath('/api/admin/users',params,['search']))
+  return <>
+    <PageHeading title="Users" description="Masked customer accounts and USD cashback balances."/>
+    <div className="toolbar"><input value={search} onChange={(event)=>setSearch(event.target.value)} placeholder="Search customer identifier"/></div>
+    <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
+      <DataTable heads={['Customer','Joined','Parent claims','Pending (USD)','Waiting (USD)','Available (USD)','Withdrawals']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/users/${row.id}`}>{row.customer}</Link></td><td>{formatAdminDate(row.joinedAt)}</td><td>{row.orderCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td><td>{usd(row.availableUsd)}</td><td>{row.withdrawalCount}</td></tr>)}
+      </DataTable>
+      <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
+    </>}</AsyncState>
+  </>
+}
+function UserDetailPage(){
+  const {id=''}=useParams()
+  const state=useApi<UserRow>(`/api/admin/users/${id}`)
+  return <>
+    <Breadcrumb to="/users" label="Back to Users"/>
+    <PageHeading title="User detail" description="Read-only customer account and balance summary."/>
+    <AsyncState state={state}>{(data)=><>
+      <DetailGrid items={[
+        ['Customer',data.customer],['Joined',formatAdminDate(data.joinedAt)],['Parent claims',String(data.orderCount)],
+        ['Withdrawals',String(data.withdrawalCount)],['Pending (USD)',usd(data.pendingUsd)],
+        ['Waiting funding (USD)',usd(data.waitingFundingUsd)],['Available (USD)',usd(data.availableUsd)],
+        ['Withdrawal in progress (USD)',usd(data.reservedUsd)],['Paid (USD)',usd(data.paidUsd)],
+      ]}/>
+      <div className="detail-actions">
+        <Link to={`/orders?user=${data.id}`}>View this user's Orders</Link>
+        <Link to={`/withdrawals?user=${data.id}`}>View this user's Withdrawals</Link>
+      </div>
+    </>}</AsyncState>
+  </>
+}
 
-interface NotificationRow{id:number;eventType:string;status:string;attempts:number;availableAt:string;sentAt:string|null;createdAt:string}
-function NotificationsPage(){const [page,setPage]=useState(1);const state=useApi<PageResult<NotificationRow>>(`/api/admin/notifications?page=${page}&limit=25`);return <><PageHeading title="Notifications" description="Sanitized outbox delivery status; payloads are not exposed."/><AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<><DataTable heads={['Event','Status','Attempts','Created','Available','Sent']}>{data.items.map((row)=><tr key={row.id}><td className="primary">{row.eventType}</td><td><Badge value={row.status}/></td><td>{row.attempts}</td><td>{date(row.createdAt)}</td><td>{date(row.availableAt)}</td><td>{date(row.sentAt)}</td></tr>)}</DataTable><Pager {...data} setPage={setPage}/></>}</AsyncState></>}
+interface NotificationRow{id:number;eventType:string;status:string;attempts:number;availableAt:string;lockedAt:string|null;sentAt:string|null;createdAt:string;failureCategory:string|null;staleLock:boolean}
+function NotificationsPage(){
+  const [params,setParams]=useSearchParams()
+  const state=useApi<PageResult<NotificationRow>>(buildAdminListPath('/api/admin/notifications',params,[]))
+  return <>
+    <PageHeading title="Notifications" description="Sanitized outbox delivery status; payloads and raw provider errors are not exposed."/>
+    <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
+      <DataTable heads={['Event','Status','Attempts','Created','Next eligible','Locked','Troubleshooting','Sent']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary">{notificationEventLabel(row.eventType)}</td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.createdAt)}</td><td>{formatAdminDate(row.availableAt)}</td><td>{formatAdminDate(row.lockedAt)}</td><td>{row.staleLock?'Stale delivery lock':row.failureCategory??EMPTY_VALUE}</td><td>{formatAdminDate(row.sentAt)}</td></tr>)}
+      </DataTable>
+      <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
+    </>}</AsyncState>
+  </>
+}
 
-interface AnalyticsData{customers:number;parentOrders:number;cashbackByState:Array<{state:string;count:number;amountUsd:string}>;withdrawalsByState:Array<{status:string;count:number;amountUsd:string}>}
-function AnalyticsPage(){const state=useApi<AnalyticsData>('/api/admin/analytics');return <><PageHeading title="Analytics" description="Basic operational totals without profitability assumptions."/><AsyncState state={state}>{(data)=><div className="analytics-grid"><section className="status-panel block"><h2>Cashback by state</h2>{data.cashbackByState.map((row)=><div className="summary-row" key={row.state}><span><Badge value={row.state}/> · {row.count}</span><strong>{usd(row.amountUsd)}</strong></div>)}</section><section className="status-panel block"><h2>Withdrawals by state</h2>{data.withdrawalsByState.map((row)=><div className="summary-row" key={row.status}><span><Badge value={row.status}/> · {row.count}</span><strong>{usd(row.amountUsd)}</strong></div>)}</section></div>}</AsyncState></>}
+interface AnalyticsData{customers:number;parentOrders:number;cashbackByState:Array<{state:string;countAllCurrencies:number;usdItemCount:number;amountUsd:string}>;withdrawalsByState:Array<{status:string;count:number;amountUsd:string}>}
+function AnalyticsPage(){
+  const state=useApi<AnalyticsData>('/api/admin/analytics')
+  return <>
+    <PageHeading title="Analytics" description="Basic operational totals without profitability or currency-conversion assumptions."/>
+    <AsyncState state={state}>{(data)=><>
+      <div className="metric-grid analytics-summary">
+        <article className="metric-card"><span>Total Customers</span><strong>{data.customers}</strong><small>All customer accounts</small></article>
+        <article className="metric-card"><span>{DASHBOARD_PARENT_CLAIMS_LABEL}</span><strong>{data.parentOrders}</strong><small>All claim lifecycle states</small></article>
+      </div>
+      <div className="analytics-grid">
+        <section className="status-panel block">
+          <h2>Cashback items by state</h2>
+          <p className="scope-note">{ANALYTICS_CASHBACK_SCOPE_LABEL}</p>
+          {data.cashbackByState.length===0?<InlineEmpty text="No cashback items are available for analytics."/>:data.cashbackByState.map((row)=><div className="summary-row" key={row.state}><span><Badge domain="cashback" value={row.state}/> {MIDDLE_DOT} {row.countAllCurrencies} items ({row.usdItemCount} USD)</span><strong>{usd(row.amountUsd)}</strong></div>)}
+        </section>
+        <section className="status-panel block">
+          <h2>Withdrawals by state</h2>
+          <p className="scope-note">Counts and monetary totals use USD withdrawal requests.</p>
+          {data.withdrawalsByState.length===0?<InlineEmpty text="No withdrawals are available for analytics."/>:data.withdrawalsByState.map((row)=><div className="summary-row" key={row.status}><span><Badge domain="withdrawal" value={row.status}/> {MIDDLE_DOT} {row.count}</span><strong>{usd(row.amountUsd)}</strong></div>)}
+        </section>
+      </div>
+    </>}</AsyncState>
+  </>
+}
 
 interface SettingsData{targetMarket:string;customerCashbackSharePercent:string;minimumWithdrawalUsd:string;mode:string}
 function SettingsPage(){const state=useApi<SettingsData>('/api/admin/settings');return <><PageHeading title="Settings" description="Informational configuration; editing is disabled."/><AsyncState state={state}>{(data)=><DetailGrid items={[['Target market',data.targetMarket],['Customer cashback share',`${data.customerCashbackSharePercent}%`],['Minimum withdrawal',usd(data.minimumWithdrawalUsd)],['Admin mode','Read only']]}/>}</AsyncState></>}
 
 function DetailGrid({items}:{items:Array<[string,string]>}){return <section className="detail-grid">{items.map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</section>}
-function Badge({value}:{value:string}){return <span className={`badge ${value.replace(/[^a-z0-9]+/gi,'-').toLowerCase()}`}>{value.replaceAll('_',' ')}</span>}
-function Empty(){return <section className="empty-panel"><h2>No results</h2><p>No production records matched this view.</p></section>}
-function method(value:string){return value==='usdt_wallet'?'USDT Wallet':value==='mobile_topup'?'Mobile Top-up':value}
+function Badge({domain,value}:{domain:AdminStatusDomain;value:string}){
+  const presentation=adminStatus(domain,value)
+  const className=presentation.known?value.replace(/[^a-z0-9]+/gi,'-').toLowerCase():'unknown'
+  return <span className={`badge ${className}`}>{presentation.label}</span>
+}
+function Empty({title='No results',description='No production records matched this view.'}:{title?:string;description?:string}={}){
+  return <section className="empty-panel"><h2>{title}</h2><p>{description}</p></section>
+}
+function InlineEmpty({text}:{text:string}){return <p className="inline-empty">{text}</p>}
+function Breadcrumb({to,label}:{to:string;label:string}){return <nav className="breadcrumb" aria-label="Breadcrumb"><Link to={to}>{label}</Link></nav>}
+function NotFoundPage(){return <><PageHeading title="Page not found" description="This admin route does not exist."/><Empty title="Page not found" description="Use the sidebar to return to a read-only admin page."/></>}
 
 export function AdminApp(){
   const [open,setOpen]=useState(false);const location=useLocation();const identity=useApi<{identity:{email:string|null}}>('/api/admin/me')
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
-  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin · Read only</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>No mutation controls enabled</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<Dashboard/>}/></Routes></main></div>
+  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} Read only</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>No mutation controls enabled</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main></div>
 }

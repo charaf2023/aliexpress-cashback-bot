@@ -4,8 +4,12 @@ import {
   exportJWK,
   generateKeyPair,
 } from 'jose'
-import { describe, expect, it } from 'vitest'
-import { verifyAccessJwt } from './auth'
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  clearAccessKeyResolverCacheForTests,
+  getAccessKeyResolver,
+  verifyAccessJwt,
+} from './auth'
 import { createAdminApp } from '../worker'
 
 const issuer = 'https://test-team.cloudflareaccess.com'
@@ -36,6 +40,20 @@ async function token(
 }
 
 describe('Cloudflare Access JWT verification', () => {
+  beforeEach(() => clearAccessKeyResolverCacheForTests())
+
+  it('reuses the JWKS resolver for the configured Access issuer', async () => {
+    const fixture = await keyFixture()
+    let calls = 0
+    const factory = () => {
+      calls += 1
+      return fixture.resolver
+    }
+    expect(getAccessKeyResolver(issuer, factory)).toBe(fixture.resolver)
+    expect(getAccessKeyResolver(issuer, factory)).toBe(fixture.resolver)
+    expect(calls).toBe(1)
+  })
+
   it('accepts a valid signed token and returns only verified identity fields', async () => {
     const fixture = await keyFixture()
     const signed = await token(fixture.privateKey)
@@ -45,6 +63,8 @@ describe('Cloudflare Access JWT verification', () => {
     }, fixture.resolver)).resolves.toEqual({
       email: 'verified-admin@example.test',
       subject: 'test-admin',
+      groups: [],
+      issuedAt: expect.any(Number),
     })
   })
 
@@ -90,7 +110,7 @@ describe('Cloudflare Access JWT verification', () => {
   })
 
   it('fails closed when the Access assertion is missing', async () => {
-    const app = createAdminApp(async () => ({ email: null, subject: null }))
+    const app = createAdminApp(async () => ({ email: null, subject: null, groups: [], issuedAt: null }))
     const response = await app.request('https://admin.example.test/api/admin/settings', {}, {
       ASSETS: { fetch: async () => new Response() } as unknown as Fetcher,
       DATABASE_URL: 'unused',

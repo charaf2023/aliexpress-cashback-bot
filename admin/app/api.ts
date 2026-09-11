@@ -1,6 +1,16 @@
 export class AdminApiError extends Error {
   constructor(readonly status: number) {
-    super(status === 403 ? 'Authentication required.' : 'Admin API unavailable.')
+    super(
+      status === 403
+        ? 'Authentication required.'
+        : status === 404
+          ? 'The requested admin record was not found.'
+          : status === 400
+            ? 'The admin request was invalid.'
+            : status === 503
+              ? 'The admin API is temporarily unavailable.'
+              : 'The admin API returned an unexpected error.',
+    )
   }
 }
 

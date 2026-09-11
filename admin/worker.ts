@@ -1,27 +1,47 @@
 import { Hono } from 'hono'
 import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
 import { verifyAccessJwt, type AccessConfig, type AccessIdentity } from './server/auth'
+import { actorFromAccessIdentity, type AdminActor } from './server/action-security'
 import {
-  getAnalytics, getDashboardMetrics, getOrderDetail, getReadOnlySettings,
+  ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
+  getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
   getUserDetail, getWithdrawalDetail, listFunding, listNotifications,
   listOrders, listUsers, listWithdrawals,
   type AdminReadEnv, type PageInput,
 } from './server/read-service'
 
-interface AdminBindings extends AdminReadEnv, AccessConfig { ASSETS: Fetcher }
-interface AdminVariables { accessIdentity: AccessIdentity }
+interface AdminBindings extends AdminReadEnv, AccessConfig { ASSETS: Fetcher; ADMIN_ACTIONS_DATABASE_URL?: string }
+interface AdminVariables { accessIdentity: AccessIdentity; actionActor: AdminActor }
 type AdminApp = Hono<{ Bindings: AdminBindings; Variables: AdminVariables }>
 
-function pagination(url: URL): PageInput | null {
+interface PageOptions {
+  allowSearch?: boolean
+  allowUser?: boolean
+  statuses?: readonly string[]
+}
+
+export function parsePageInput(url: URL, options: PageOptions = {}): PageInput | null {
   const pageText = url.searchParams.get('page') ?? '1'
   const limitText = url.searchParams.get('limit') ?? '25'
   if (!/^\d+$/.test(pageText) || !/^\d+$/.test(limitText)) return null
   const page = Number(pageText)
   const limit = Number(limitText)
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) return null
+  if (!Number.isSafeInteger((page - 1) * limit)) return null
   const search = url.searchParams.get('search')?.trim()
-  if (search && search.length > 64) return null
-  return { page, limit, ...(search ? { search } : {}) }
+  if (search && (!options.allowSearch || search.length > 64)) return null
+  const status = url.searchParams.get('status')?.trim()
+  if (status && (!options.statuses || !options.statuses.includes(status))) return null
+  const userText = url.searchParams.get('user')?.trim()
+  const userId = userText ? positiveId(userText) : null
+  if (userText && (!options.allowUser || userId === null)) return null
+  return {
+    page,
+    limit,
+    ...(search ? { search } : {}),
+    ...(status ? { status } : {}),
+    ...(userId ? { userId } : {}),
+  }
 }
 
 function positiveId(value: string): number | null {
@@ -32,6 +52,13 @@ function positiveId(value: string): number | null {
 
 export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAccessJwt): AdminApp {
   const app: AdminApp = new Hono()
+  app.use('*', async (c, next) => {
+    await next()
+    c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`)
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Referrer-Policy', 'no-referrer')
+    c.header('X-Frame-Options', 'DENY')
+  })
   app.get('/api/health', (c) => c.json({ status: 'ok', service: 'aliexpress-cashback-admin' }))
 
   app.use('/api/admin/*', async (c, next) => {
@@ -45,13 +72,22 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
     }
   })
 
+  app.use('/api/admin/actions/*', async (c, next) => {
+    c.set('actionActor', actorFromAccessIdentity(c.get('accessIdentity')))
+    await next()
+  })
+
   app.get('/api/admin/me', (c) => c.json({ identity: c.get('accessIdentity') }))
   app.get('/api/admin/dashboard', async (c) => {
     try { return c.json(await getDashboardMetrics(c.env)) }
     catch { console.error('Admin dashboard read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/orders', async (c) => {
-    const input = pagination(new URL(c.req.url))
+    const input = parsePageInput(new URL(c.req.url), {
+      allowSearch: true,
+      allowUser: true,
+      statuses: ADMIN_ORDER_STATUSES,
+    })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
     try { return c.json(await listOrders(input, c.env)) }
     catch { console.error('Admin orders read failed.'); return c.json({ error: 'unavailable' }, 503) }
@@ -63,7 +99,10 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
     catch { console.error('Admin order detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/withdrawals', async (c) => {
-    const input = pagination(new URL(c.req.url))
+    const input = parsePageInput(new URL(c.req.url), {
+      allowUser: true,
+      statuses: ADMIN_WITHDRAWAL_STATUSES,
+    })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
     try { return c.json(await listWithdrawals(input, c.env)) }
     catch { console.error('Admin withdrawals read failed.'); return c.json({ error: 'unavailable' }, 503) }
@@ -75,13 +114,19 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
     catch { console.error('Admin withdrawal detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/funding', async (c) => {
-    const input = pagination(new URL(c.req.url))
+    const input = parsePageInput(new URL(c.req.url))
     if (!input) return c.json({ error: 'invalid_request' }, 400)
     try { return c.json(await listFunding(input, c.env)) }
     catch { console.error('Admin funding read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
+  app.get('/api/admin/funding/:id', async (c) => {
+    const id = positiveId(c.req.param('id'))
+    if (!id) return c.json({ error: 'invalid_request' }, 400)
+    try { const detail = await getFundingDetail(id, c.env); return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404) }
+    catch { console.error('Admin funding detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
   app.get('/api/admin/users', async (c) => {
-    const input = pagination(new URL(c.req.url))
+    const input = parsePageInput(new URL(c.req.url), { allowSearch: true })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
     try { return c.json(await listUsers(input, c.env)) }
     catch { console.error('Admin users read failed.'); return c.json({ error: 'unavailable' }, 503) }
@@ -93,7 +138,7 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
     catch { console.error('Admin user detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/notifications', async (c) => {
-    const input = pagination(new URL(c.req.url))
+    const input = parsePageInput(new URL(c.req.url))
     if (!input) return c.json({ error: 'invalid_request' }, 400)
     try { return c.json(await listNotifications(input, c.env)) }
     catch { console.error('Admin notifications read failed.'); return c.json({ error: 'unavailable' }, 503) }
