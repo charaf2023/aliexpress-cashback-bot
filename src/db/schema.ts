@@ -4,12 +4,46 @@ import {
   integer,
   numeric,
   pgTable,
+  pgSchema,
   serial,
   text,
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core'
 
+export const adminActionsApi = pgSchema('admin_actions_api')
+
+export const adminActionAudit = adminActionsApi.table('admin_action_audit', {
+  id: serial('id').primaryKey(),
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).defaultNow().notNull(),
+  actorSubject: text('actor_subject').notNull(),
+  actorEmail: text('actor_email'),
+  actorRole: text('actor_role').notNull(),
+  actionType: text('action_type').notNull(),
+  targetType: text('target_type').notNull(),
+  targetReference: text('target_reference'),
+  requestId: text('request_id').notNull(),
+  idempotencyKey: text('idempotency_key'),
+  reason: text('reason'),
+  outcome: text('outcome').notNull(),
+  beforeState: text('before_state'),
+  afterState: text('after_state'),
+  errorCategory: text('error_category'),
+})
+
+export const adminActionIdempotency = adminActionsApi.table('admin_action_idempotency', {
+  id: serial('id').primaryKey(),
+  actorSubject: text('actor_subject').notNull(),
+  actionType: text('action_type').notNull(),
+  targetType: text('target_type').notNull(),
+  targetReference: text('target_reference'),
+  idempotencyKey: text('idempotency_key').notNull(),
+  status: text('status').default('in_progress').notNull(),
+  requestId: text('request_id').notNull(),
+  responseCode: integer('response_code'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+})
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   telegramUserId: text('telegram_user_id').notNull().unique(),

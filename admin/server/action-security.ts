@@ -1,0 +1,161 @@
+﻿import type { AccessIdentity } from './auth'
+
+export const ADMIN_ROLES = ['read_only', 'support', 'operations', 'finance'] as const
+export type AdminRole = typeof ADMIN_ROLES[number]
+
+export const ADMIN_CAPABILITIES = [
+  'order_resync',
+  'withdrawal_process',
+  'withdrawal_reject',
+  'withdrawal_fail',
+  'withdrawal_pay',
+  'funding_create',
+  'funding_cancel',
+  'funding_confirm',
+  'notification_retry',
+  'notification_suppress',
+] as const
+export type AdminCapability = typeof ADMIN_CAPABILITIES[number]
+
+const capabilityRoles: Record<AdminCapability, readonly AdminRole[]> = {
+  order_resync: ['operations'],
+  withdrawal_process: ['operations', 'finance'],
+  withdrawal_reject: ['finance'],
+  withdrawal_fail: ['finance'],
+  withdrawal_pay: ['finance'],
+  funding_create: ['finance'],
+  funding_cancel: ['finance'],
+  funding_confirm: ['finance'],
+  notification_retry: ['operations'],
+  notification_suppress: ['operations'],
+}
+
+export interface AdminActor {
+  subject: string
+  email: string | null
+  roles: readonly AdminRole[]
+  authenticatedAt: number | null
+}
+
+export function actorFromAccessIdentity(identity: AccessIdentity): AdminActor {
+  const roles = (identity.groups ?? [])
+    .filter((group): group is AdminRole => (ADMIN_ROLES as readonly string[]).includes(group))
+  return {
+    subject: identity.subject ?? 'unknown',
+    email: identity.email,
+    roles: [...new Set(roles)],
+    authenticatedAt: identity.issuedAt ?? null,
+  }
+}
+
+export function hasCapability(actor: AdminActor, capability: AdminCapability): boolean {
+  return capabilityRoles[capability].some((role) => actor.roles.includes(role))
+}
+
+export function requiredRoles(capability: AdminCapability): readonly AdminRole[] {
+  return capabilityRoles[capability]
+}
+
+export interface ActionRequestContext {
+  actor: AdminActor
+  capability: AdminCapability
+  actionType: string
+  targetType: string
+  targetReference: string | null
+  requestId: string
+  idempotencyKey: string
+  reason: string | null
+}
+
+const ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const IDEMPOTENCY_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:-]{15,127}$/
+const DECIMAL_REGEX = /^(?:0|[1-9]\d*)(?:\.\d{1,6})?$/
+
+export function validateIdempotencyKey(value: unknown): string | null {
+  return typeof value === 'string' && IDEMPOTENCY_REGEX.test(value) ? value : null
+}
+
+export function validateIdentifier(value: unknown): string | null {
+  return typeof value === 'string' && ID_REGEX.test(value) ? value : null
+}
+
+export function validateExactDecimal(value: unknown): string | null {
+  return typeof value === 'string' && DECIMAL_REGEX.test(value) ? value : null
+}
+
+export function validateReason(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null
+  return typeof value === 'string' && value.trim().length <= 500 ? value.trim() : null
+}
+
+export function validateActionRequest(
+  body: unknown,
+): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'malformed_json' }
+  const value = body as Record<string, unknown>
+  if (!validateIdempotencyKey(value.idempotencyKey)) return { ok: false, error: 'invalid_idempotency_key' }
+  if (value.targetReference !== undefined && value.targetReference !== null && !validateIdentifier(value.targetReference)) {
+    return { ok: false, error: 'invalid_target' }
+  }
+  if (value.amount !== undefined && !validateExactDecimal(value.amount)) return { ok: false, error: 'invalid_amount' }
+  if (value.reason !== undefined && validateReason(value.reason) === null && value.reason !== null && value.reason !== '') {
+    return { ok: false, error: 'invalid_reason' }
+  }
+  return { ok: true, value }
+}
+
+export function validateActionHttpRequest(
+  request: Request,
+  expectedOrigin: string,
+): { ok: true } | { ok: false; error: string } {
+  if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) return { ok: false, error: 'invalid_method' }
+  if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+    return { ok: false, error: 'json_required' }
+  }
+  const origin = request.headers.get('origin')
+  if (!origin || origin !== expectedOrigin) return { ok: false, error: 'origin_required' }
+  const csrfHeader = request.headers.get('x-csrf-token')
+  const cookie = request.headers.get('cookie') ?? ''
+  const match = cookie.match(/(?:^|;\\s*)admin_csrf=([^;]+)/)
+  if (!csrfHeader || !match || csrfHeader !== decodeURIComponent(match[1])) return { ok: false, error: 'csrf_required' }
+  return { ok: true }
+}
+
+export function sanitizeAuditText(value: unknown, max = 500): string | null {
+  if (typeof value !== 'string') return null
+  const sanitized = value.replace(/[\\u0000-\\u001F\\u007F]/g, ' ').trim()
+  return sanitized ? sanitized.slice(0, max) : null
+}
+
+export interface SafeAuditInput {
+  actor: AdminActor
+  actionType: string
+  targetType: string
+  targetReference?: string | null
+  requestId: string
+  idempotencyKey?: string | null
+  reason?: string | null
+  outcome: 'accepted' | 'rejected' | 'failed' | 'completed'
+  beforeState?: string | null
+  afterState?: string | null
+  errorCategory?: string | null
+}
+
+export function buildSafeAuditRecord(input: SafeAuditInput) {
+  return {
+    actorSubject: sanitizeAuditText(input.actor.subject, 256) ?? 'unknown',
+    actorEmail: sanitizeAuditText(input.actor.email, 320),
+    actorRole: input.actor.roles.join(',') || 'read_only',
+    actionType: sanitizeAuditText(input.actionType, 100) ?? 'unknown',
+    targetType: sanitizeAuditText(input.targetType, 100) ?? 'unknown',
+    targetReference: sanitizeAuditText(input.targetReference, 128),
+    requestId: sanitizeAuditText(input.requestId, 128) ?? 'unknown',
+    idempotencyKey: sanitizeAuditText(input.idempotencyKey, 128),
+    reason: sanitizeAuditText(input.reason, 500),
+    outcome: input.outcome,
+    beforeState: sanitizeAuditText(input.beforeState, 500),
+    afterState: sanitizeAuditText(input.afterState, 500),
+    errorCategory: sanitizeAuditText(input.errorCategory, 100),
+  }
+}
+
