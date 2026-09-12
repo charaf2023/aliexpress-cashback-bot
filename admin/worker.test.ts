@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn(async () => ({ result_code: 'retry_scheduled', resulting_status: 'pending', resulting_attempt_count: 3 })) }))
+vi.mock('./server/notification-read-service', () => ({
+  getNotificationDetail: vi.fn(async (id:number) => id === 1 ? ({ id:1,eventType:'order_detected',status:'failed',createdAt:'2026-01-01T00:00:00.000Z',availableAt:'2026-01-01T00:00:00.000Z',deliveryAttempts:8,automaticRetryCeiling:8,automaticRetriesExhausted:true,manualRetryUsed:false,retryEligible:true,retryReason:'eligible',lastAttemptAt:null,failureCategory:'Delivery failed',lockState:'not_locked',lockedAt:null,staleLock:false,staleLockMinutes:10,sentAt:null }) : null),
+  listNotificationRetryAudit: vi.fn(async () => ([{ occurredAt:'2026-01-01T00:00:00.000Z',actor:'support@example.test',actorRole:'support',actionType:'notification.retry',requestId:'safe-request',reason:'delivery review',outcome:'completed',beforeState:'failed',afterState:'pending',errorCategory:null }]))
+}))
 import { ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES } from './server/read-service'
 import { createAdminApp, parsePageInput } from './worker'
 
@@ -50,6 +54,24 @@ describe('admin Worker hardening', () => {
     expect(denied.status).toBe(403)
     const missing = await createAdminApp(support).request('https://admin.test/api/admin/actions/notifications/1/retry', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': 'test-token', 'content-type': 'application/json' }, body: JSON.stringify({ idempotencyKey: 'request-1234567890', reason: 'safe reason' }) }, env)
     expect(missing.status).toBe(403)
+  })
+
+  it('returns safe notification detail and audit data through Access-protected GET routes', async () => {
+    const headers = { 'Cf-Access-Jwt-Assertion': 'test-token' }
+    const detail = await createAdminApp(verified).request('https://admin.test/api/admin/notifications/1', { headers }, env)
+    expect(detail.status).toBe(200)
+    await expect(detail.json()).resolves.not.toHaveProperty('payload')
+    const audit = await createAdminApp(verified).request('https://admin.test/api/admin/notifications/1/audit', { headers }, env)
+    expect(audit.status).toBe(200)
+    const body = await audit.json() as {items:Array<Record<string,unknown>>}
+    expect(body.items[0]).toMatchObject({ actionType:'notification.retry', reason:'delivery review' })
+    expect(body.items[0]).not.toHaveProperty('destination')
+  })
+
+  it('returns the same safe 404 for missing notification detail and audit', async () => {
+    const headers = { 'Cf-Access-Jwt-Assertion': 'test-token' }
+    expect((await createAdminApp(verified).request('https://admin.test/api/admin/notifications/2', { headers }, env)).status).toBe(404)
+    expect((await createAdminApp(verified).request('https://admin.test/api/admin/notifications/2/audit', { headers }, env)).status).toBe(404)
   })
 
   it('accepts a support-authorized retry through the protected request contract', async () => {

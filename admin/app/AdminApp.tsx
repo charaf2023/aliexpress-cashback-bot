@@ -285,12 +285,12 @@ function UserDetailPage(){
   </>
 }
 
-interface NotificationRow{id:number;eventType:string;status:string;attempts:number;availableAt:string;lockedAt:string|null;sentAt:string|null;createdAt:string;failureCategory:string|null;staleLock:boolean}
+interface NotificationRow{id:number;eventType:string;status:string;attempts:number;availableAt:string;lockedAt:string|null;sentAt:string|null;createdAt:string;failureCategory:string|null;staleLock:boolean;retryEligible?:boolean}
 function RetryNotificationButton({row}:{row:NotificationRow}){
   const [busy,setBusy]=useState(false)
   const [message,setMessage]=useState('')
   const keyRef=useRef<string | undefined>(undefined)
-  if(row.status !== 'failed' || row.attempts > 8) return null
+  if(row.retryEligible === false || row.status !== 'failed' || row.attempts > 8) return null
   const retry=async()=>{
     const reason=window.prompt('Reason for retrying this notification (3-500 characters):')?.trim()
     if(!reason || reason.length<3 || reason.length>500) return
@@ -300,8 +300,8 @@ function RetryNotificationButton({row}:{row:NotificationRow}){
     try {
       const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
       await adminPost('/api/admin/actions/notifications/'+row.id+'/retry',{idempotencyKey:keyRef.current,reason},csrf.csrfToken)
-      setMessage('Retry scheduled')
-    } catch(error) { setMessage(error instanceof Error ? error.message : 'Retry failed') } finally { setBusy(false) }
+      setMessage('Retry scheduled'); window.location.reload()
+    } catch(error) { setMessage(error instanceof Error ? error.message : 'Retry failed'); if(error instanceof AdminApiError && error.status===409) window.location.reload() } finally { setBusy(false) }
   }
   return <div className="action-cell"><button type="button" className="secondary-button" disabled={busy} onClick={retry}>{busy?'Submitting…':'Retry notification'}</button>{message&&<small>{message}</small>}</div>
 }
@@ -312,10 +312,47 @@ function NotificationsPage(){
     <PageHeading title="Notifications" description="Sanitized outbox delivery status; payloads and raw provider errors are not exposed."/>
     <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
       <DataTable heads={['Event','Status','Attempts','Created','Next eligible','Locked','Troubleshooting','Sent','Action']}>
-        {data.items.map((row)=><tr key={row.id}><td className="primary">{notificationEventLabel(row.eventType)}</td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.createdAt)}</td><td>{formatAdminDate(row.availableAt)}</td><td>{formatAdminDate(row.lockedAt)}</td><td>{row.staleLock?'Stale delivery lock':row.failureCategory??EMPTY_VALUE}</td><td>{formatAdminDate(row.sentAt)}</td><td><RetryNotificationButton row={row}/></td></tr>)}
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={'/notifications/'+row.id}>{notificationEventLabel(row.eventType)}</Link></td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.createdAt)}</td><td>{formatAdminDate(row.availableAt)}</td><td>{formatAdminDate(row.lockedAt)}</td><td>{row.staleLock?'Stale delivery lock':row.failureCategory??EMPTY_VALUE}</td><td>{formatAdminDate(row.sentAt)}</td><td><RetryNotificationButton row={row}/></td></tr>)}
       </DataTable>
       <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
     </>}</AsyncState>
+  </>
+}
+
+interface NotificationDetail extends NotificationRow {
+  deliveryAttempts:number
+  automaticRetryCeiling:number
+  automaticRetriesExhausted:boolean
+  manualRetryUsed:boolean
+  retryEligible:boolean
+  retryReason:string
+  lastAttemptAt:string|null
+  lockState:string
+  staleLockMinutes:number
+}
+interface NotificationAuditEntry { occurredAt:string;actor:string;actorRole:string;actionType:string;requestId:string;reason:string;outcome:string;beforeState:string|null;afterState:string|null;errorCategory:string|null }
+const RETRY_REASON_LABELS:Record<string,string>={eligible:'Failed after the automatic retry ceiling; one manual retry is available.',pending:'Automatic delivery is still pending.',sending:'The worker is currently delivering this notification.',sent:'This notification was already sent.',automatic_retries_not_exhausted:'Automatic delivery attempts are not exhausted.',manual_retry_used:'The one manual retry has already been used.',retry_limit_exceeded:'The bounded retry limit has been reached.',unknown_state:'This state is not supported for manual retry.'}
+function NotificationDetailPage(){
+  const {id=''}=useParams()
+  const detailState=useApi<NotificationDetail>('/api/admin/notifications/'+encodeURIComponent(id))
+  const auditState=useApi<{items:NotificationAuditEntry[]}>('/api/admin/notifications/'+encodeURIComponent(id)+'/audit')
+  return <>
+    <Breadcrumb to="/notifications" label="Back to Notifications"/>
+    <PageHeading title="Notification" description="Safe delivery diagnostics and retry audit history. Payloads and destinations are never shown."/>
+    <AsyncState state={detailState}>{(data)=><>
+      <DetailGrid items={[
+        ['Notification ID',String(data.id)],['Type',notificationEventLabel(data.eventType)],['Status',adminStatus('notification',data.status).label],['Created',formatAdminDate(data.createdAt)],['Available at',formatAdminDate(data.availableAt)],['Sent',formatAdminDate(data.sentAt)],
+        ['Delivery attempts',String(data.deliveryAttempts)],['Automatic retry limit',String(data.automaticRetryCeiling)],['Automatic retries exhausted',data.automaticRetriesExhausted?'Yes':'No'],['Last observable attempt',formatAdminDate(data.lastAttemptAt)],
+        ['Manual retry available',data.retryEligible?'Yes':'No'],['Manual retry already used',data.manualRetryUsed?'Yes':'No'],['Retry explanation',RETRY_REASON_LABELS[data.retryReason]??'Unknown'],
+        ['Worker lock',data.lockState.replace('_',' ')],['Lock timestamp',formatAdminDate(data.lockedAt)],['Stale lock threshold',data.staleLockMinutes+' minutes'],['Failure category',data.failureCategory??'Unknown'],
+      ]}/>
+      <RetryNotificationButton row={{...data,attempts:data.deliveryAttempts}}/>
+    </>}</AsyncState>
+    <section className="status-panel block"><h2>Admin retry history</h2>
+      <AsyncState state={auditState}>{(data)=>data.items.length===0?<Empty title="No admin retry history" description="No manual retry action has been recorded for this notification."/>:<DataTable heads={['Time','Actor','Role','Outcome','Reason','Before','After','Reference']}>
+        {data.items.map((entry)=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
+      </DataTable>}</AsyncState>
+    </section>
   </>
 }
 
@@ -364,5 +401,5 @@ function NotFoundPage(){return <><PageHeading title="Page not found" description
 export function AdminApp(){
   const [open,setOpen]=useState(false);const location=useLocation();const identity=useApi<{identity:{email:string|null}}>('/api/admin/me')
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
-  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} Read only</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>No mutation controls enabled</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main></div>
+  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} Read only</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>No mutation controls enabled</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main></div>
 }

@@ -3,6 +3,7 @@ import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
 import { verifyAccessJwt, type AccessConfig, type AccessIdentity } from './server/auth'
 import { actorFromAccessIdentity, hasCapability, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor } from './server/action-security'
 import { retryFailedNotification } from './server/notification-actions'
+import { getNotificationDetail, listNotificationRetryAudit } from './server/notification-read-service'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -172,6 +173,29 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
     if (!input) return c.json({ error: 'invalid_request' }, 400)
     try { return c.json(await listNotifications(input, c.env)) }
     catch { console.error('Admin notifications read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/notifications/:id/audit', async (c) => {
+    const id = positiveId(c.req.param('id'))
+    if (!id) return c.json({ error: 'invalid_request' }, 400)
+    try {
+      const detail = await getNotificationDetail(id, c.env)
+      if (!detail) return c.json({ error: 'not_found' }, 404)
+      return c.json({ items: await listNotificationRetryAudit(id, c.env) })
+    } catch {
+      console.error('Admin notification audit read failed.')
+      return c.json({ error: 'unavailable' }, 503)
+    }
+  })
+  app.get('/api/admin/notifications/:id', async (c) => {
+    const id = positiveId(c.req.param('id'))
+    if (!id) return c.json({ error: 'invalid_request' }, 400)
+    try {
+      const detail = await getNotificationDetail(id, c.env)
+      return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404)
+    } catch {
+      console.error('Admin notification detail read failed.')
+      return c.json({ error: 'unavailable' }, 503)
+    }
   })
   app.get('/api/admin/analytics', async (c) => {
     try { return c.json(await getAnalytics(c.env)) }
