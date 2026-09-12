@@ -1,7 +1,8 @@
 import { Hono } from 'hono'
 import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
 import { verifyAccessJwt, type AccessConfig, type AccessIdentity } from './server/auth'
-import { actorFromAccessIdentity, type AdminActor } from './server/action-security'
+import { actorFromAccessIdentity, hasCapability, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor } from './server/action-security'
+import { retryFailedNotification } from './server/notification-actions'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -78,6 +79,35 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
   })
 
   app.get('/api/admin/me', (c) => c.json({ identity: c.get('accessIdentity') }))
+  app.get('/api/admin/csrf', (c) => {
+    const existing = (c.req.header('cookie') ?? '').match(/(?:^|;\s*)admin_csrf=([^;]+)/)?.[1]
+    const token = existing ?? crypto.randomUUID()
+    if (!existing) c.header('Set-Cookie', 'admin_csrf=' + encodeURIComponent(token) + '; Path=/; Secure; SameSite=Strict')
+    return c.json({ csrfToken: token })
+  })
+  app.post('/api/admin/actions/notifications/:notificationId/retry', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'notification_retry')) return c.json({ error: 'forbidden' }, 403)
+    const originCheck = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!originCheck.ok) return c.json({ error: originCheck.error }, 403)
+    const notificationId = positiveId(c.req.param('notificationId'))
+    if (!notificationId) return c.json({ error: 'invalid_request' }, 400)
+    let body: unknown
+    try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    const parsed = validateActionRequest(body)
+    if (!parsed.ok || validateReason(parsed.value.reason) === null) return c.json({ error: 'invalid_request' }, 400)
+    const idempotencyKey = parsed.value.idempotencyKey as string
+    const reason = validateReason(parsed.value.reason) as string
+    try {
+      const result = await retryFailedNotification({ notificationId, actorSubject: actor.subject, actorEmail: actor.email, actorRole: actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(), idempotencyKey, reason }, c.env)
+      if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
+      if (result.result_code === 'not_retryable') return c.json({ error: 'conflict' }, 409)
+      return c.json({ status: result.result_code, notificationId, resultingStatus: result.resulting_status }, 200)
+    } catch {
+      console.error('Admin notification retry failed.')
+      return c.json({ error: 'unavailable' }, 503)
+    }
+  })
   app.get('/api/admin/dashboard', async (c) => {
     try { return c.json(await getDashboardMetrics(c.env)) }
     catch { console.error('Admin dashboard read failed.'); return c.json({ error: 'unavailable' }, 503) }

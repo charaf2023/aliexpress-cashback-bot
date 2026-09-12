@@ -26,3 +26,9 @@ export interface PageResult<T> {
   limit: number
   total: number
 }
+
+export async function adminPost<T>(path: string, body: unknown, csrfToken: string): Promise<T> {
+  const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(body) })
+  if (!response.ok) throw new AdminApiError(response.status)
+  return response.json() as Promise<T>
+}

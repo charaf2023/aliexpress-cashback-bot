@@ -26,7 +26,7 @@ const capabilityRoles: Record<AdminCapability, readonly AdminRole[]> = {
   funding_create: ['finance'],
   funding_cancel: ['finance'],
   funding_confirm: ['finance'],
-  notification_retry: ['operations'],
+  notification_retry: ['support', 'operations'],
   notification_suppress: ['operations'],
 }
 
@@ -93,6 +93,8 @@ export function validateActionRequest(
 ): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'malformed_json' }
   const value = body as Record<string, unknown>
+  const allowed = new Set(['idempotencyKey', 'targetReference', 'amount', 'reason'])
+  if (Object.keys(value).some((key) => !allowed.has(key))) return { ok: false, error: 'unexpected_field' }
   if (!validateIdempotencyKey(value.idempotencyKey)) return { ok: false, error: 'invalid_idempotency_key' }
   if (value.targetReference !== undefined && value.targetReference !== null && !validateIdentifier(value.targetReference)) {
     return { ok: false, error: 'invalid_target' }

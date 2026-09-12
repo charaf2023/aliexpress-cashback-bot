@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom'
-import { adminGet, AdminApiError, type PageResult } from './api'
+import { adminGet, adminPost, AdminApiError, type PageResult } from './api'
 import {
   ADMIN_TIME_ZONE_LABEL,
   ANALYTICS_CASHBACK_SCOPE_LABEL,
@@ -286,14 +286,33 @@ function UserDetailPage(){
 }
 
 interface NotificationRow{id:number;eventType:string;status:string;attempts:number;availableAt:string;lockedAt:string|null;sentAt:string|null;createdAt:string;failureCategory:string|null;staleLock:boolean}
+function RetryNotificationButton({row}:{row:NotificationRow}){
+  const [busy,setBusy]=useState(false)
+  const [message,setMessage]=useState('')
+  const keyRef=useRef<string | undefined>(undefined)
+  if(row.status !== 'failed' || row.attempts >= 8) return null
+  const retry=async()=>{
+    const reason=window.prompt('Reason for retrying this notification (3-500 characters):')?.trim()
+    if(!reason || reason.length<3 || reason.length>500) return
+    if(!window.confirm('Retry notification #'+row.id+'? The recipient may receive another message.')) return
+    if(!keyRef.current) keyRef.current=crypto.randomUUID()
+    setBusy(true); setMessage('')
+    try {
+      const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
+      await adminPost('/api/admin/actions/notifications/'+row.id+'/retry',{idempotencyKey:keyRef.current,reason},csrf.csrfToken)
+      setMessage('Retry scheduled')
+    } catch(error) { setMessage(error instanceof Error ? error.message : 'Retry failed') } finally { setBusy(false) }
+  }
+  return <div className="action-cell"><button type="button" className="secondary-button" disabled={busy} onClick={retry}>{busy?'Submitting…':'Retry notification'}</button>{message&&<small>{message}</small>}</div>
+}
 function NotificationsPage(){
   const [params,setParams]=useSearchParams()
   const state=useApi<PageResult<NotificationRow>>(buildAdminListPath('/api/admin/notifications',params,[]))
   return <>
     <PageHeading title="Notifications" description="Sanitized outbox delivery status; payloads and raw provider errors are not exposed."/>
     <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
-      <DataTable heads={['Event','Status','Attempts','Created','Next eligible','Locked','Troubleshooting','Sent']}>
-        {data.items.map((row)=><tr key={row.id}><td className="primary">{notificationEventLabel(row.eventType)}</td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.createdAt)}</td><td>{formatAdminDate(row.availableAt)}</td><td>{formatAdminDate(row.lockedAt)}</td><td>{row.staleLock?'Stale delivery lock':row.failureCategory??EMPTY_VALUE}</td><td>{formatAdminDate(row.sentAt)}</td></tr>)}
+      <DataTable heads={['Event','Status','Attempts','Created','Next eligible','Locked','Troubleshooting','Sent','Action']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary">{notificationEventLabel(row.eventType)}</td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.createdAt)}</td><td>{formatAdminDate(row.availableAt)}</td><td>{formatAdminDate(row.lockedAt)}</td><td>{row.staleLock?'Stale delivery lock':row.failureCategory??EMPTY_VALUE}</td><td>{formatAdminDate(row.sentAt)}</td><td><RetryNotificationButton row={row}/></td></tr>)}
       </DataTable>
       <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
     </>}</AsyncState>

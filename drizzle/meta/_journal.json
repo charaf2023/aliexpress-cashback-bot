@@ -78,6 +78,13 @@
       "when": 1789163735354,
       "tag": "0010_many_lilandra",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1789165000000,
+      "tag": "0011_retry_failed_notification",
+      "breakpoints": true
     }
   ]
 }
