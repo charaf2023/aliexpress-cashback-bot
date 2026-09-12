@@ -290,7 +290,7 @@ function RetryNotificationButton({row}:{row:NotificationRow}){
   const [busy,setBusy]=useState(false)
   const [message,setMessage]=useState('')
   const keyRef=useRef<string | undefined>(undefined)
-  if(row.status !== 'failed' || row.attempts >= 8) return null
+  if(row.status !== 'failed' || row.attempts > 8) return null
   const retry=async()=>{
     const reason=window.prompt('Reason for retrying this notification (3-500 characters):')?.trim()
     if(!reason || reason.length<3 || reason.length>500) return

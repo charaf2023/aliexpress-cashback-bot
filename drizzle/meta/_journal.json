@@ -85,6 +85,13 @@
       "when": 1789165000000,
       "tag": "0011_retry_failed_notification",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1789166000000,
+      "tag": "0012_retry_attempt_policy",
+      "breakpoints": true
     }
   ]
 }
