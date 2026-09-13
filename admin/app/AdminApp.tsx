@@ -20,6 +20,7 @@ import {
   buildAdminListPath,
   readListPage,
   updateListQuery,
+  type ListQueryKey,
 } from './list-query'
 
 export { formatAdminUsd } from './presentation'
@@ -285,12 +286,13 @@ function UserDetailPage(){
   </>
 }
 
-interface NotificationRow{id:number;eventType:string;status:string;attempts:number;availableAt:string;lockedAt:string|null;sentAt:string|null;createdAt:string;failureCategory:string|null;staleLock:boolean;retryEligible?:boolean}
+interface NotificationRow{id:number;eventType:string;status:string;attempts:number;lastAttemptAt:string|null;availableAt:string;lockedAt:string|null;sentAt:string|null;createdAt:string;failureCategory:string|null;lockState:string;staleLock:boolean;manualRetryUsed:boolean;retryEligible:boolean;retryReason:string}
+interface NotificationMetrics{pending:number;sending:number;sent:number;failed:number;retryable:number;manualRetryUsed:number;staleLocks:number;sentLast24Hours:number;staleLockMinutes:number;automaticRetryCeiling:number}
 function RetryNotificationButton({row}:{row:NotificationRow}){
   const [busy,setBusy]=useState(false)
   const [message,setMessage]=useState('')
   const keyRef=useRef<string | undefined>(undefined)
-  if(row.retryEligible === false || row.status !== 'failed' || row.attempts > 8) return null
+  if(!row.retryEligible) return null
   const retry=async()=>{
     const reason=window.prompt('Reason for retrying this notification (3-500 characters):')?.trim()
     if(!reason || reason.length<3 || reason.length>500) return
@@ -306,13 +308,34 @@ function RetryNotificationButton({row}:{row:NotificationRow}){
   return <div className="action-cell"><button type="button" className="secondary-button" disabled={busy} onClick={retry}>{busy?'Submitting…':'Retry notification'}</button>{message&&<small>{message}</small>}</div>
 }
 function NotificationsPage(){
+  const location=useLocation()
   const [params,setParams]=useSearchParams()
-  const state=useApi<PageResult<NotificationRow>>(buildAdminListPath('/api/admin/notifications',params,[]))
+  const urlSearch=params.get('search')??''
+  const [search,setSearch]=useState(urlSearch)
+  const debouncedSearch=useDebouncedValue(search,SEARCH_DEBOUNCE_MS)
+  useEffect(()=>{if(debouncedSearch.trim()!==urlSearch)setParams(updateListQuery(params,'search',debouncedSearch))},[debouncedSearch,params,setParams,urlSearch])
+  useEffect(()=>setSearch(urlSearch),[urlSearch])
+  const metrics=useApi<NotificationMetrics>('/api/admin/notification-metrics')
+  const state=useApi<PageResult<NotificationRow>>(buildAdminListPath('/api/admin/notifications',params,['search','status','retry','manualRetry','failureCategory','stale','from','to']))
+  const filter=(name:ListQueryKey,value:string)=>setParams(updateListQuery(params,name,value))
   return <>
-    <PageHeading title="Notifications" description="Sanitized outbox delivery status; payloads and raw provider errors are not exposed."/>
-    <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
-      <DataTable heads={['Event','Status','Attempts','Created','Next eligible','Locked','Troubleshooting','Sent','Action']}>
-        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={'/notifications/'+row.id}>{notificationEventLabel(row.eventType)}</Link></td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.createdAt)}</td><td>{formatAdminDate(row.availableAt)}</td><td>{formatAdminDate(row.lockedAt)}</td><td>{row.staleLock?'Stale delivery lock':row.failureCategory??EMPTY_VALUE}</td><td>{formatAdminDate(row.sentAt)}</td><td><RetryNotificationButton row={row}/></td></tr>)}
+    <PageHeading title="Notifications" description="Sanitized outbox delivery monitoring; payloads, destinations and raw provider errors are never exposed."/>
+    <AsyncState state={metrics}>{(data)=><div className="metric-grid seven">
+      {[["Pending",data.pending],["Sending",data.sending],["Sent",data.sent],["Failed",data.failed],["Retryable failed",data.retryable],["Manual retry used",data.manualRetryUsed],["Stale locks",data.staleLocks],["Sent in last 24h",data.sentLast24Hours]].map(([label,value])=><article className="metric-card" key={label}><span>{label}</span><strong>{value}</strong><small>Live read-only count</small></article>)}
+    </div>}</AsyncState>
+    <div className="toolbar notification-filters">
+      <input value={search} onChange={(event)=>setSearch(event.target.value.replace(/\D/g,''))} placeholder="Notification ID" inputMode="numeric" aria-label="Search notification ID"/>
+      <select value={params.get('status')??''} onChange={(event)=>filter('status',event.target.value)} aria-label="Filter notification status"><option value="">All statuses</option>{['pending','sending','sent','failed'].map(value=><option key={value} value={value}>{adminStatus('notification',value).label}</option>)}</select>
+      <select value={params.get('retry')??''} onChange={(event)=>filter('retry',event.target.value)} aria-label="Filter retry eligibility"><option value="">Any retry eligibility</option><option value="eligible">Manual retry available</option><option value="ineligible">Not retryable</option></select>
+      <select value={params.get('manualRetry')??''} onChange={(event)=>filter('manualRetry',event.target.value)} aria-label="Filter manual retry usage"><option value="">Any manual retry usage</option><option value="used">Manual retry used</option><option value="unused">Manual retry unused</option></select>
+      <select value={params.get('failureCategory')??''} onChange={(event)=>filter('failureCategory',event.target.value)} aria-label="Filter failure category"><option value="">Any failure category</option><option value="delivery_failed">Delivery failed</option><option value="unknown">Unknown failure</option></select>
+      <select value={params.get('stale')??''} onChange={(event)=>filter('stale',event.target.value)} aria-label="Filter stale locks"><option value="">Any lock state</option><option value="true">Stale locks</option><option value="false">Not stale</option></select>
+      <label>From <input type="date" value={params.get('from')??''} onChange={(event)=>filter('from',event.target.value)}/></label>
+      <label>To <input type="date" value={params.get('to')??''} onChange={(event)=>filter('to',event.target.value)}/></label>
+    </div>
+    <AsyncState state={state}>{(data)=>data.items.length===0?<Empty title="No notifications" description="No notifications match the current filters."/>:<>
+      <DataTable heads={['ID','Event','Status','Delivery attempts','Last attempt','Failure','Lock','Manual retry','Action']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={'/notifications/'+row.id} state={{from:location.pathname+location.search}}>{row.id}</Link></td><td>{notificationEventLabel(row.eventType)}</td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.lastAttemptAt)}</td><td>{row.failureCategory??EMPTY_VALUE}</td><td>{row.staleLock?'Stale':row.lockState==='active'?'Active':'Not locked'}</td><td>{row.manualRetryUsed?'Used':row.retryEligible?'Available':'Not available'}</td><td><RetryNotificationButton row={row}/></td></tr>)}
       </DataTable>
       <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
     </>}</AsyncState>

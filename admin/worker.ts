@@ -4,6 +4,9 @@ import { verifyAccessJwt, type AccessConfig, type AccessIdentity } from './serve
 import { actorFromAccessIdentity, hasCapability, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor } from './server/action-security'
 import { retryFailedNotification } from './server/notification-actions'
 import { getNotificationDetail, listNotificationRetryAudit } from './server/notification-read-service'
+import { getNotificationMetrics, listOperationalNotifications } from './server/notification-operations-service'
+import { parseNotificationPageInput } from './server/notification-query'
+import { logAdminOperationalEvent } from './server/observability'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -99,13 +102,23 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
     if (!parsed.ok || validateReason(parsed.value.reason) === null) return c.json({ error: 'invalid_request' }, 400)
     const idempotencyKey = parsed.value.idempotencyKey as string
     const reason = validateReason(parsed.value.reason) as string
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
+    const actorCapability = actor.roles.join(',') || 'read_only'
     try {
-      const result = await retryFailedNotification({ notificationId, actorSubject: actor.subject, actorEmail: actor.email, actorRole: actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(), idempotencyKey, reason }, c.env)
-      if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
-      if (result.result_code === 'not_retryable') return c.json({ error: 'conflict' }, 409)
+      const result = await retryFailedNotification({ notificationId, actorSubject: actor.subject, actorEmail: actor.email, actorRole: actorCapability, requestId, idempotencyKey, reason }, c.env)
+      if (result.result_code === 'not_found') {
+        logAdminOperationalEvent({ event:'notification.retry', requestId, notificationId, outcome:'not_found', durationMs:Date.now()-startedAt, actorCapability })
+        return c.json({ error: 'not_found' }, 404)
+      }
+      if (result.result_code === 'not_retryable') {
+        logAdminOperationalEvent({ event:'notification.retry', requestId, notificationId, outcome:'conflict', durationMs:Date.now()-startedAt, actorCapability })
+        return c.json({ error: 'conflict' }, 409)
+      }
+      logAdminOperationalEvent({ event:'notification.retry', requestId, notificationId, outcome:'success', durationMs:Date.now()-startedAt, actorCapability })
       return c.json({ status: result.result_code, notificationId, resultingStatus: result.resulting_status }, 200)
     } catch {
-      console.error('Admin notification retry failed.')
+      logAdminOperationalEvent({ event:'notification.retry', requestId, notificationId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability })
       return c.json({ error: 'unavailable' }, 503)
     }
   })
@@ -168,32 +181,47 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
     try { const detail = await getUserDetail(id, c.env); return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404) }
     catch { console.error('Admin user detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
+  app.get('/api/admin/notification-metrics', async (c) => {
+    try { return c.json(await getNotificationMetrics(c.env)) }
+    catch { console.error('Admin notification metrics read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
   app.get('/api/admin/notifications', async (c) => {
-    const input = parsePageInput(new URL(c.req.url))
+    const input = parseNotificationPageInput(new URL(c.req.url))
     if (!input) return c.json({ error: 'invalid_request' }, 400)
-    try { return c.json(await listNotifications(input, c.env)) }
+    try { return c.json(await listOperationalNotifications(input, c.env)) }
     catch { console.error('Admin notifications read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/notifications/:id/audit', async (c) => {
     const id = positiveId(c.req.param('id'))
     if (!id) return c.json({ error: 'invalid_request' }, 400)
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
     try {
       const detail = await getNotificationDetail(id, c.env)
-      if (!detail) return c.json({ error: 'not_found' }, 404)
-      return c.json({ items: await listNotificationRetryAudit(id, c.env) })
+      if (!detail) {
+        logAdminOperationalEvent({ event:'notification.audit', requestId, notificationId:id, outcome:'not_found', durationMs:Date.now()-startedAt })
+        return c.json({ error: 'not_found' }, 404)
+      }
+      const items = await listNotificationRetryAudit(id, c.env)
+      logAdminOperationalEvent({ event:'notification.audit', requestId, notificationId:id, outcome:'success', durationMs:Date.now()-startedAt })
+      return c.json({ items })
     } catch {
-      console.error('Admin notification audit read failed.')
+      logAdminOperationalEvent({ event:'notification.audit', requestId, notificationId:id, outcome:'unavailable', durationMs:Date.now()-startedAt })
       return c.json({ error: 'unavailable' }, 503)
     }
   })
   app.get('/api/admin/notifications/:id', async (c) => {
     const id = positiveId(c.req.param('id'))
     if (!id) return c.json({ error: 'invalid_request' }, 400)
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
     try {
       const detail = await getNotificationDetail(id, c.env)
+      const outcome = detail ? 'success' : 'not_found'
+      logAdminOperationalEvent({ event:'notification.detail', requestId, notificationId:id, outcome, durationMs:Date.now()-startedAt })
       return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404)
     } catch {
-      console.error('Admin notification detail read failed.')
+      logAdminOperationalEvent({ event:'notification.detail', requestId, notificationId:id, outcome:'unavailable', durationMs:Date.now()-startedAt })
       return c.json({ error: 'unavailable' }, 503)
     }
   })
