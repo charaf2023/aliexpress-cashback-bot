@@ -9,8 +9,8 @@ vi.mock('./server/notification-operations-service', async (importOriginal) => {
     listOperationalNotifications,
   }
 })
-vi.mock('./server/notification-read-service', () => ({ getNotificationDetail: vi.fn(async () => null), listNotificationRetryAudit: vi.fn(async () => []) }))
-vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn() }))
+vi.mock('./server/notification-read-service', () => ({ getNotificationDetail: vi.fn(async () => null), listNotificationActionAudit: vi.fn(async () => []) }))
+vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn(), acknowledgeFailedNotification: vi.fn() }))
 
 import { createAdminApp } from './worker'
 

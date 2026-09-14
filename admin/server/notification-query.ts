@@ -1,4 +1,5 @@
 import {
+  ADMIN_NOTIFICATION_ACKNOWLEDGEMENT_FILTERS,
   ADMIN_NOTIFICATION_FAILURE_FILTERS,
   ADMIN_NOTIFICATION_MANUAL_FILTERS,
   ADMIN_NOTIFICATION_RETRY_FILTERS,
@@ -34,9 +35,10 @@ export function parseNotificationPageInput(url: URL): NotificationPageInput | nu
   const manualRetry = oneOf(url.searchParams.get('manualRetry'), ADMIN_NOTIFICATION_MANUAL_FILTERS)
   const failureCategory = oneOf(url.searchParams.get('failureCategory'), ADMIN_NOTIFICATION_FAILURE_FILTERS)
   const stale = oneOf(url.searchParams.get('stale'), ADMIN_NOTIFICATION_STALE_FILTERS)
+  const acknowledgement = oneOf(url.searchParams.get('acknowledgement'), ADMIN_NOTIFICATION_ACKNOWLEDGEMENT_FILTERS)
   const from = isoBoundary(url.searchParams.get('from'), false)
   const to = isoBoundary(url.searchParams.get('to'), true)
-  if ([status, retry, manualRetry, failureCategory, stale, from, to].some((value) => value === null)) return null
+  if ([status, retry, manualRetry, failureCategory, stale, acknowledgement, from, to].some((value) => value === null)) return null
   if (from && to && from > to) return null
 
   return {
@@ -48,6 +50,7 @@ export function parseNotificationPageInput(url: URL): NotificationPageInput | nu
     ...(manualRetry ? { manualRetry } : {}),
     ...(failureCategory ? { failureCategory } : {}),
     ...(stale ? { stale } : {}),
+    ...(acknowledgement ? { acknowledgement } : {}),
     ...(from ? { from } : {}),
     ...(to ? { to } : {}),
   }

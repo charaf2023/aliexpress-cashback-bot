@@ -393,6 +393,24 @@ export const customerNotificationOutbox = pgTable(
   ],
 )
 
+export const notificationAcknowledgements = adminActionsApi.table(
+  'notification_acknowledgements',
+  {
+    notificationId: integer('notification_id')
+      .primaryKey()
+      .references(() => customerNotificationOutbox.id),
+    acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    actorSubject: text('actor_subject').notNull(),
+    actorEmail: text('actor_email'),
+    actorRole: text('actor_role').notNull(),
+    reason: text('reason').notNull(),
+    requestId: text('request_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+  },
+)
+
 export type AffiliateOrder = typeof affiliateOrders.$inferSelect
 export type NewAffiliateOrder = typeof affiliateOrders.$inferInsert
 export type User = typeof users.$inferSelect
@@ -417,3 +435,5 @@ export type WithdrawalPayout = typeof withdrawalPayouts.$inferSelect
 export type NewWithdrawalPayout = typeof withdrawalPayouts.$inferInsert
 export type CustomerNotificationOutbox = typeof customerNotificationOutbox.$inferSelect
 export type NewCustomerNotificationOutbox = typeof customerNotificationOutbox.$inferInsert
+export type NotificationAcknowledgement = typeof notificationAcknowledgements.$inferSelect
+export type NewNotificationAcknowledgement = typeof notificationAcknowledgements.$inferInsert

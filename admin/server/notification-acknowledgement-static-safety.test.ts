@@ -1,0 +1,31 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+
+function source(relative: string): string {
+  return readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8')
+}
+
+describe('Phase 3C.5 operational action boundary', () => {
+  const worker = source('../worker.ts')
+  const actionService = source('./notification-actions.ts')
+
+  it('contains exactly the retry and acknowledge POST routes', () => {
+    expect(worker.match(/app\.post\(/g)).toHaveLength(2)
+    expect(worker).toContain('/api/admin/actions/notifications/:notificationId/retry')
+    expect(worker).toContain('/api/admin/actions/notifications/:notificationId/acknowledge')
+    expect(worker).not.toMatch(/actions\/(?:orders|withdrawals|funding|users)/)
+  })
+
+  it('does not send Telegram messages or accept sensitive notification fields', () => {
+    const combined = worker + actionService
+    expect(combined).not.toMatch(/sendMessage|telegramBot|telegramChat|notificationPayload/i)
+    expect(worker).not.toMatch(/walletAddress|phoneNumber|destination/i)
+  })
+
+  it('uses only the isolated action database binding for both actions', () => {
+    expect(actionService).toContain('createActionDatabase')
+    expect(actionService).not.toContain('createDatabase(')
+    expect(actionService).not.toContain('DATABASE_URL')
+  })
+})

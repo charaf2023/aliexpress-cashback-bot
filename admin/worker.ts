@@ -2,8 +2,8 @@ import { Hono } from 'hono'
 import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
 import { verifyAccessJwt, type AccessConfig, type AccessIdentity } from './server/auth'
 import { actorFromAccessIdentity, hasCapability, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor } from './server/action-security'
-import { retryFailedNotification } from './server/notification-actions'
-import { getNotificationDetail, listNotificationRetryAudit } from './server/notification-read-service'
+import { acknowledgeFailedNotification, retryFailedNotification } from './server/notification-actions'
+import { getNotificationDetail, listNotificationActionAudit } from './server/notification-read-service'
 import { getNotificationMetrics, listOperationalNotifications } from './server/notification-operations-service'
 import { parseNotificationPageInput } from './server/notification-query'
 import { logAdminOperationalEvent } from './server/observability'
@@ -122,6 +122,65 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
       return c.json({ error: 'unavailable' }, 503)
     }
   })
+  app.post('/api/admin/actions/notifications/:notificationId/acknowledge', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'notification_acknowledge')) {
+      const notificationId = positiveId(c.req.param('notificationId'))
+      if (notificationId) {
+        logAdminOperationalEvent({
+          event:'notification.acknowledge', requestId:crypto.randomUUID(), notificationId,
+          outcome:'forbidden', durationMs:0, actorCapability:actor.roles.join(',') || 'read_only',
+        })
+      }
+      return c.json({ error: 'forbidden' }, 403)
+    }
+    const originCheck = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!originCheck.ok) return c.json({ error: originCheck.error }, 403)
+    const notificationId = positiveId(c.req.param('notificationId'))
+    if (!notificationId) return c.json({ error: 'invalid_request' }, 400)
+    let body: unknown
+    try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    const parsed = validateActionRequest(body)
+    const validatedReason = parsed.ok ? validateReason(parsed.value.reason) : null
+    if (!parsed.ok || !validatedReason || validatedReason.length < 3) return c.json({ error: 'invalid_request' }, 400)
+    const idempotencyKey = parsed.value.idempotencyKey as string
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
+    const actorCapability = actor.roles.join(',') || 'read_only'
+    try {
+      const result = await acknowledgeFailedNotification({
+        notificationId,
+        actorSubject: actor.subject,
+        actorEmail: actor.email,
+        actorRole: actorCapability,
+        requestId,
+        idempotencyKey,
+        reason: validatedReason,
+      }, c.env)
+      if (result.result_code === 'not_found') {
+        logAdminOperationalEvent({ event:'notification.acknowledge', requestId, notificationId, outcome:'not_found', durationMs:Date.now()-startedAt, actorCapability })
+        return c.json({ error: 'not_found' }, 404)
+      }
+      if (result.result_code === 'already_acknowledged') {
+        logAdminOperationalEvent({ event:'notification.acknowledge', requestId, notificationId, outcome:'already_acknowledged', durationMs:Date.now()-startedAt, actorCapability })
+        return c.json({ error: 'conflict' }, 409)
+      }
+      if (result.result_code === 'not_acknowledgeable') {
+        logAdminOperationalEvent({ event:'notification.acknowledge', requestId, notificationId, outcome:'wrong_state', durationMs:Date.now()-startedAt, actorCapability })
+        return c.json({ error: 'conflict' }, 409)
+      }
+      logAdminOperationalEvent({ event:'notification.acknowledge', requestId, notificationId, outcome:result.result_code === 'duplicate' ? 'duplicate' : 'success', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({
+        status: result.result_code,
+        notificationId,
+        resultingStatus: result.resulting_status,
+        acknowledgedAt: result.acknowledged_at,
+      }, 200)
+    } catch {
+      logAdminOperationalEvent({ event:'notification.acknowledge', requestId, notificationId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({ error: 'unavailable' }, 503)
+    }
+  })
   app.get('/api/admin/dashboard', async (c) => {
     try { return c.json(await getDashboardMetrics(c.env)) }
     catch { console.error('Admin dashboard read failed.'); return c.json({ error: 'unavailable' }, 503) }
@@ -202,7 +261,7 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
         logAdminOperationalEvent({ event:'notification.audit', requestId, notificationId:id, outcome:'not_found', durationMs:Date.now()-startedAt })
         return c.json({ error: 'not_found' }, 404)
       }
-      const items = await listNotificationRetryAudit(id, c.env)
+      const items = await listNotificationActionAudit(id, c.env)
       logAdminOperationalEvent({ event:'notification.audit', requestId, notificationId:id, outcome:'success', durationMs:Date.now()-startedAt })
       return c.json({ items })
     } catch {

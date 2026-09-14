@@ -5,6 +5,8 @@ export interface NotificationRetryFacts {
   status: string
   deliveryAttempts: number
   manualRetryUsed: boolean
+  acknowledged: boolean
+  locked: boolean
   activelyLocked: boolean
   staleLock: boolean
 }
@@ -18,6 +20,7 @@ export interface NotificationRetryEligibility {
     | 'sent'
     | 'automatic_retries_not_exhausted'
     | 'manual_retry_used'
+    | 'acknowledged'
     | 'retry_limit_exceeded'
     | 'unknown_state'
 }
@@ -27,6 +30,7 @@ export function deriveNotificationRetryEligibility(facts: NotificationRetryFacts
   if (facts.status === 'sending') return { eligible: false, reason: 'sending' }
   if (facts.status === 'sent') return { eligible: false, reason: 'sent' }
   if (facts.status !== 'failed') return { eligible: false, reason: 'unknown_state' }
+  if (facts.acknowledged) return { eligible: false, reason: 'acknowledged' }
   if (facts.deliveryAttempts < NOTIFICATION_AUTOMATIC_RETRY_CEILING) {
     return { eligible: false, reason: 'automatic_retries_not_exhausted' }
   }
@@ -41,4 +45,32 @@ export function safeNotificationFailureCategory(lastError: unknown): string | nu
   if (lastError === null || lastError === undefined || lastError === '') return null
   if (lastError === 'delivery_failed') return 'Delivery failed'
   return 'Unknown'
+}
+
+export interface NotificationAcknowledgementEligibility {
+  eligible: boolean
+  reason:
+    | 'eligible'
+    | 'already_acknowledged'
+    | 'pending'
+    | 'sending'
+    | 'sent'
+    | 'locked'
+    | 'retry_path_not_exhausted'
+    | 'unknown_state'
+}
+
+export function deriveNotificationAcknowledgementEligibility(
+  facts: NotificationRetryFacts,
+): NotificationAcknowledgementEligibility {
+  if (facts.acknowledged) return { eligible: false, reason: 'already_acknowledged' }
+  if (facts.status === 'pending') return { eligible: false, reason: 'pending' }
+  if (facts.status === 'sending') return { eligible: false, reason: 'sending' }
+  if (facts.status === 'sent') return { eligible: false, reason: 'sent' }
+  if (facts.status !== 'failed') return { eligible: false, reason: 'unknown_state' }
+  if (facts.locked || facts.activelyLocked || facts.staleLock) return { eligible: false, reason: 'locked' }
+  if (facts.deliveryAttempts <= NOTIFICATION_AUTOMATIC_RETRY_CEILING || !facts.manualRetryUsed) {
+    return { eligible: false, reason: 'retry_path_not_exhausted' }
+  }
+  return { eligible: true, reason: 'eligible' }
 }

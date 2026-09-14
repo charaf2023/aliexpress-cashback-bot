@@ -14,7 +14,7 @@ describe('notification detail UI', () => {
   })
 
   it('renders sanitized audit history and never references notification payload or destination', () => {
-    expect(source).toContain('Admin retry history')
+    expect(source).toContain('Admin notification action history')
     expect(source).toContain("'/audit'")
     expect(source).not.toMatch(/notification\.payload|telegramChatId|walletAddress|phoneNumber/i)
   })

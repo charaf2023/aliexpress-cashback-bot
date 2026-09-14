@@ -13,6 +13,7 @@ export const ADMIN_CAPABILITIES = [
   'funding_cancel',
   'funding_confirm',
   'notification_retry',
+  'notification_acknowledge',
   'notification_suppress',
 ] as const
 export type AdminCapability = typeof ADMIN_CAPABILITIES[number]
@@ -27,6 +28,7 @@ const capabilityRoles: Record<AdminCapability, readonly AdminRole[]> = {
   funding_cancel: ['finance'],
   funding_confirm: ['finance'],
   notification_retry: ['support', 'operations'],
+  notification_acknowledge: ['support', 'operations'],
   notification_suppress: ['operations'],
 }
 

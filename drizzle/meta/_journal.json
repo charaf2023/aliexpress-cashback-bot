@@ -99,6 +99,13 @@
       "when": 1789228800000,
       "tag": "0013_notification_retry_audit_view",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1789344000000,
+      "tag": "0014_notification_acknowledgement",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,8 @@ export class AdminApiError extends Error {
           ? 'The requested admin record was not found.'
           : status === 400
             ? 'The admin request was invalid.'
+            : status === 409
+              ? 'The notification state changed. Current status will be reloaded.'
             : status === 503
               ? 'The admin API is temporarily unavailable.'
               : 'The admin API returned an unexpected error.',

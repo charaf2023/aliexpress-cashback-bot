@@ -4,6 +4,7 @@ import type { AdminReadEnv, PageResult } from './read-service'
 import {
   NOTIFICATION_AUTOMATIC_RETRY_CEILING,
   NOTIFICATION_STALE_LOCK_MINUTES,
+  deriveNotificationAcknowledgementEligibility,
   deriveNotificationRetryEligibility,
   safeNotificationFailureCategory,
 } from './notification-read-model'
@@ -13,6 +14,7 @@ export const ADMIN_NOTIFICATION_RETRY_FILTERS = ['eligible', 'ineligible'] as co
 export const ADMIN_NOTIFICATION_MANUAL_FILTERS = ['used', 'unused'] as const
 export const ADMIN_NOTIFICATION_FAILURE_FILTERS = ['delivery_failed', 'unknown'] as const
 export const ADMIN_NOTIFICATION_STALE_FILTERS = ['true', 'false'] as const
+export const ADMIN_NOTIFICATION_ACKNOWLEDGEMENT_FILTERS = ['acknowledged', 'unacknowledged'] as const
 
 export interface NotificationPageInput {
   page: number
@@ -23,6 +25,7 @@ export interface NotificationPageInput {
   manualRetry?: typeof ADMIN_NOTIFICATION_MANUAL_FILTERS[number]
   failureCategory?: typeof ADMIN_NOTIFICATION_FAILURE_FILTERS[number]
   stale?: typeof ADMIN_NOTIFICATION_STALE_FILTERS[number]
+  acknowledgement?: typeof ADMIN_NOTIFICATION_ACKNOWLEDGEMENT_FILTERS[number]
   from?: string
   to?: string
 }
@@ -50,13 +53,19 @@ function mapNotificationRow(row: Record<string, unknown>) {
   const staleLock = bool(row.stale_lock)
   const activeLock = bool(row.active_lock)
   const manualRetryUsed = bool(row.manual_retry_used)
-  const eligibility = deriveNotificationRetryEligibility({
+  const acknowledged = bool(row.acknowledged)
+  const locked = row.locked_at !== null && row.locked_at !== undefined
+  const facts = {
     status: String(row.status),
     deliveryAttempts: attempts,
     manualRetryUsed,
+    acknowledged,
+    locked,
     activelyLocked: activeLock,
     staleLock,
-  })
+  }
+  const eligibility = deriveNotificationRetryEligibility(facts)
+  const acknowledgementEligibility = deriveNotificationAcknowledgementEligibility(facts)
   return {
     id: count(row.id),
     eventType: String(row.event_type),
@@ -68,9 +77,13 @@ function mapNotificationRow(row: Record<string, unknown>) {
     sentAt: iso(row.sent_at),
     createdAt: iso(row.created_at),
     failureCategory: safeNotificationFailureCategory(row.last_error),
-    lockState: staleLock ? 'stale' : activeLock ? 'active' : 'not_locked',
+    lockState: staleLock ? 'stale' : activeLock ? 'active' : locked ? 'unexpected_lock' : 'not_locked',
     staleLock,
     manualRetryUsed,
+    acknowledged,
+    acknowledgedAt: iso(row.acknowledged_at),
+    acknowledgementEligible: acknowledgementEligibility.eligible,
+    acknowledgementReasonCode: acknowledgementEligibility.reason,
     retryEligible: eligibility.eligible,
     retryReason: eligibility.reason,
   }
@@ -91,10 +104,12 @@ export async function getNotificationMetrics(env: AdminReadEnv) {
       count(*) filter (where n.status = 'failed')::int as failed,
       count(*) filter (where n.status = 'failed' and n.attempt_count = 8 and not coalesce(a.manual_retry_used, false))::int as retryable,
       count(*) filter (where coalesce(a.manual_retry_used, false))::int as manual_retry_used,
+      count(*) filter (where ack.notification_id is not null)::int as acknowledged,
       count(*) filter (where n.status = 'sending' and n.locked_at < now() - interval '10 minutes')::int as stale_locks,
       count(*) filter (where n.status = 'sent' and n.sent_at >= now() - interval '24 hours')::int as sent_last_24h
     from customer_notification_outbox n
     left join retry_audit a on a.target_reference = n.id::text
+    left join admin_actions_api.notification_acknowledgements_safe ack on ack.notification_id = n.id
   `)
   const row = result.rows[0] ?? {}
   return {
@@ -104,6 +119,7 @@ export async function getNotificationMetrics(env: AdminReadEnv) {
     failed: count(row.failed ?? 0),
     retryable: count(row.retryable ?? 0),
     manualRetryUsed: count(row.manual_retry_used ?? 0),
+    acknowledged: count(row.acknowledged ?? 0),
     staleLocks: count(row.stale_locks ?? 0),
     sentLast24Hours: count(row.sent_last_24h ?? 0),
     staleLockMinutes: NOTIFICATION_STALE_LOCK_MINUTES,
@@ -121,6 +137,7 @@ export async function listOperationalNotifications(
   const manualRetry = input.manualRetry ?? ''
   const failureCategory = input.failureCategory ?? ''
   const stale = input.stale ?? ''
+  const acknowledgement = input.acknowledgement ?? ''
   const searchId = input.search ? Number(input.search) : 0
   const from = input.from ? new Date(input.from) : new Date(0)
   const to = input.to ? new Date(input.to) : new Date('9999-12-31T23:59:59.999Z')
@@ -135,10 +152,13 @@ export async function listOperationalNotifications(
         n.id, n.event_type, n.status, n.attempt_count, n.available_at, n.locked_at,
         n.sent_at, n.created_at, n.last_error,
         coalesce(a.manual_retry_used, false) as manual_retry_used,
+        coalesce(ack.notification_id is not null, false) as acknowledged,
+        ack.acknowledged_at,
         coalesce(n.status = 'sending' and n.locked_at >= now() - interval '10 minutes', false) as active_lock,
         coalesce(n.status = 'sending' and n.locked_at < now() - interval '10 minutes', false) as stale_lock
       from customer_notification_outbox n
       left join retry_audit a on a.target_reference = n.id::text
+      left join admin_actions_api.notification_acknowledgements_safe ack on ack.notification_id = n.id
       where (${status === ''} or n.status = ${status})
         and (${!input.search} or n.id = ${searchId})
         and n.created_at >= ${from}
@@ -155,6 +175,9 @@ export async function listOperationalNotifications(
         and (${stale === ''}
           or (${stale === 'true'} and n.status = 'sending' and n.locked_at < now() - interval '10 minutes')
           or (${stale === 'false'} and not (n.status = 'sending' and n.locked_at < now() - interval '10 minutes')))
+        and (${acknowledgement === ''}
+          or (${acknowledgement === 'acknowledged'} and ack.notification_id is not null)
+          or (${acknowledgement === 'unacknowledged'} and ack.notification_id is null))
     )
   `
   const totalResult = await db.execute<Record<string, unknown>>(sql`${query} select count(*)::int as total from filtered`)

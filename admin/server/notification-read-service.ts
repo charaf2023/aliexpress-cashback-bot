@@ -4,6 +4,7 @@ import type { AdminReadEnv } from './read-service'
 import {
   NOTIFICATION_AUTOMATIC_RETRY_CEILING,
   NOTIFICATION_STALE_LOCK_MINUTES,
+  deriveNotificationAcknowledgementEligibility,
   deriveNotificationRetryEligibility,
   safeNotificationFailureCategory,
 } from './notification-read-model'
@@ -45,8 +46,15 @@ export async function getNotificationDetail(notificationId: number, env: AdminRe
         select 1
         from admin_actions_api.notification_retry_audit_safe a
         where a.target_reference = n.id::text and a.outcome = 'completed'
-      ) as manual_retry_used
+      ) as manual_retry_used,
+      coalesce(ack.notification_id is not null, false) as acknowledged,
+      ack.acknowledged_at,
+      ack.actor_email as acknowledged_by,
+      ack.actor_role as acknowledgement_actor_role,
+      ack.reason as acknowledgement_reason
     from customer_notification_outbox n
+    left join admin_actions_api.notification_acknowledgements_safe ack
+      on ack.notification_id = n.id
     where n.id = ${notificationId}
   `)
   const row = result.rows[0]
@@ -56,13 +64,19 @@ export async function getNotificationDetail(notificationId: number, env: AdminRe
   const activelyLocked = bool(row.actively_locked)
   const staleLock = bool(row.stale_lock)
   const manualRetryUsed = bool(row.manual_retry_used)
-  const eligibility = deriveNotificationRetryEligibility({
+  const acknowledged = bool(row.acknowledged)
+  const locked = row.locked_at !== null && row.locked_at !== undefined
+  const facts = {
     status: String(row.status),
     deliveryAttempts,
     manualRetryUsed,
+    acknowledged,
+    locked,
     activelyLocked,
     staleLock,
-  })
+  }
+  const eligibility = deriveNotificationRetryEligibility(facts)
+  const acknowledgementEligibility = deriveNotificationAcknowledgementEligibility(facts)
 
   return {
     id: count(row.id),
@@ -74,11 +88,18 @@ export async function getNotificationDetail(notificationId: number, env: AdminRe
     automaticRetryCeiling: NOTIFICATION_AUTOMATIC_RETRY_CEILING,
     automaticRetriesExhausted: deliveryAttempts >= NOTIFICATION_AUTOMATIC_RETRY_CEILING,
     manualRetryUsed,
+    acknowledged,
+    acknowledgedAt: iso(row.acknowledged_at),
+    acknowledgedBy: row.acknowledged_by ? String(row.acknowledged_by) : null,
+    acknowledgementActorRole: row.acknowledgement_actor_role ? String(row.acknowledgement_actor_role) : null,
+    acknowledgementReason: row.acknowledgement_reason ? String(row.acknowledgement_reason) : null,
+    acknowledgementEligible: acknowledgementEligibility.eligible,
+    acknowledgementReasonCode: acknowledgementEligibility.reason,
     retryEligible: eligibility.eligible,
     retryReason: eligibility.reason,
     lastAttemptAt: iso(row.status === 'sending' ? row.locked_at : row.status === 'sent' ? row.sent_at : null),
     failureCategory: safeNotificationFailureCategory(row.last_error),
-    lockState: staleLock ? 'stale' : activelyLocked ? 'active' : 'not_locked',
+    lockState: staleLock ? 'stale' : activelyLocked ? 'active' : locked ? 'unexpected_lock' : 'not_locked',
     lockedAt: iso(row.locked_at),
     staleLock,
     staleLockMinutes: NOTIFICATION_STALE_LOCK_MINUTES,
@@ -86,7 +107,7 @@ export async function getNotificationDetail(notificationId: number, env: AdminRe
   }
 }
 
-export async function listNotificationRetryAudit(notificationId: number, env: AdminReadEnv) {
+export async function listNotificationActionAudit(notificationId: number, env: AdminReadEnv) {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
     select
@@ -100,7 +121,7 @@ export async function listNotificationRetryAudit(notificationId: number, env: Ad
       before_state,
       after_state,
       error_category
-    from admin_actions_api.notification_retry_audit_safe
+    from admin_actions_api.notification_action_audit_safe
     where target_reference = ${String(notificationId)}
     order by occurred_at desc, id desc
     limit 50

@@ -9,6 +9,8 @@ function eligibility(status: string, deliveryAttempts: number, manualRetryUsed =
     status,
     deliveryAttempts,
     manualRetryUsed,
+    acknowledged: false,
+    locked: false,
     activelyLocked: status === 'sending',
     staleLock: false,
   })

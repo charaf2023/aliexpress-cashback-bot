@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn(async () => ({ result_code: 'retry_scheduled', resulting_status: 'pending', resulting_attempt_count: 3 })) }))
 vi.mock('./server/notification-read-service', () => ({
   getNotificationDetail: vi.fn(async (id:number) => id === 1 ? ({ id:1,eventType:'order_detected',status:'failed',createdAt:'2026-01-01T00:00:00.000Z',availableAt:'2026-01-01T00:00:00.000Z',deliveryAttempts:8,automaticRetryCeiling:8,automaticRetriesExhausted:true,manualRetryUsed:false,retryEligible:true,retryReason:'eligible',lastAttemptAt:null,failureCategory:'Delivery failed',lockState:'not_locked',lockedAt:null,staleLock:false,staleLockMinutes:10,sentAt:null }) : null),
-  listNotificationRetryAudit: vi.fn(async () => ([{ occurredAt:'2026-01-01T00:00:00.000Z',actor:'support@example.test',actorRole:'support',actionType:'notification.retry',requestId:'safe-request',reason:'delivery review',outcome:'completed',beforeState:'failed',afterState:'pending',errorCategory:null }]))
+  listNotificationActionAudit: vi.fn(async () => ([{ occurredAt:'2026-01-01T00:00:00.000Z',actor:'support@example.test',actorRole:'support',actionType:'notification.retry',requestId:'safe-request',reason:'delivery review',outcome:'completed',beforeState:'failed',afterState:'pending',errorCategory:null }]))
 }))
 import { ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES } from './server/read-service'
 import { createAdminApp, parsePageInput } from './worker'
