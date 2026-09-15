@@ -106,6 +106,13 @@
       "when": 1789344000000,
       "tag": "0014_notification_acknowledgement",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1789426800000,
+      "tag": "0015_start_withdrawal_processing",
+      "breakpoints": true
     }
   ]
 }

@@ -120,7 +120,7 @@ export function validateActionHttpRequest(
   if (!origin || origin !== expectedOrigin) return { ok: false, error: 'origin_required' }
   const csrfHeader = request.headers.get('x-csrf-token')
   const cookie = request.headers.get('cookie') ?? ''
-  const match = cookie.match(/(?:^|;\\s*)admin_csrf=([^;]+)/)
+  const match = cookie.match(/(?:^|;\s*)admin_csrf=([^;]+)/)
   if (!csrfHeader || !match || csrfHeader !== decodeURIComponent(match[1])) return { ok: false, error: 'csrf_required' }
   return { ok: true }
 }

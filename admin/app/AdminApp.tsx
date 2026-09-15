@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { adminGet, adminPost, AdminApiError, type PageResult } from './api'
+import { StartWithdrawalProcessing } from './StartWithdrawalProcessing'
 import {
   ADMIN_TIME_ZONE_LABEL,
   ANALYTICS_CASHBACK_SCOPE_LABEL,
@@ -32,14 +33,14 @@ const navigation = [
   { path: '/analytics', label: 'Analytics', icon: 'A' }, { path: '/settings', label: 'Settings', icon: 'S' },
 ]
 
-function useApi<T>(path: string) {
+function useApi<T>(path: string, refreshKey = 0) {
   const [state, setState] = useState<{ data?: T; error?: Error; loading: boolean }>({ loading: true })
   useEffect(() => {
     let active = true
     setState({ loading: true })
     adminGet<T>(path).then((data) => active && setState({ data, loading: false })).catch((error: Error) => active && setState({ error, loading: false }))
     return () => { active = false }
-  }, [path])
+  }, [path, refreshKey])
   return state
 }
 
@@ -74,7 +75,7 @@ function Dashboard() {
   return <><PageHeading title="Dashboard" description="Current customer cashback operations." /><AsyncState state={state}>{(data) => <>
     <div className="metric-grid seven">
       {[['Total Customers',String(data.customers)],[DASHBOARD_PARENT_CLAIMS_LABEL,String(data.parentOrders)],['Pending Cashback (USD)',usd(data.pendingUsd)],['Waiting Funding (USD)',usd(data.waitingFundingUsd)],['Available Cashback (USD)',usd(data.availableUsd)],['Reserved for Withdrawal (USD)',usd(data.reservedUsd)],['Active Withdrawals',String(data.activeWithdrawals)],['Notification Queue',String(data.notificationQueue)]].map(([label,value]) => <article className="metric-card" key={label}><span>{label}</span><strong>{value}</strong><small>Live read-only metric</small></article>)}
-    </div><section className="notice success"><strong>Read-only data connection active</strong><span>Only guarded notification retry and acknowledgement actions are enabled.</span></section>
+    </div><section className="notice success"><strong>Read-only data connection active</strong><span>Guarded notification actions and withdrawal processing are enabled. Processing does not send money.</span></section>
   </>}</AsyncState></>
 }
 
@@ -181,18 +182,38 @@ function WithdrawalsPage(){
     </>}</AsyncState>
   </>
 }
+interface WithdrawalDetail extends WithdrawalRow {
+  currency:string;processingAt:string|null;mappedSnapshotTotalUsd:string;payoutExists:boolean
+  startProcessingEligible:boolean;canStartProcessing:boolean;processingEligibilityReason:string;consistencyWarnings:string[]
+  mappedItems:Array<{number:number;state:string;snapshotAmountUsd:string;currentAmount:string|null;currency:string|null}>
+  actionHistory:NotificationAuditEntry[]
+}
 function WithdrawalDetailPage(){
   const {id=''}=useParams()
-  const state=useApi<WithdrawalRow>(`/api/admin/withdrawals/${id}`)
+  const [refreshKey,setRefreshKey]=useState(0)
+  const [message,setMessage]=useState('')
+  const state=useApi<WithdrawalDetail>(`/api/admin/withdrawals/${encodeURIComponent(id)}`,refreshKey)
   return <>
     <Breadcrumb to="/withdrawals" label="Back to Withdrawals"/>
-    <PageHeading title="Withdrawal detail" description="Operational read-only detail with masked destination."/>
-    <AsyncState state={state}>{(data)=><DetailGrid items={[
+    <PageHeading title="Withdrawal detail" description="Reserved cashback consistency and guarded processing; destinations remain masked."/>
+    {message&&<section className="notice" role="status">{message}</section>}
+    <AsyncState state={state}>{(data)=><><DetailGrid items={[
       ['Request',`#${data.id}`],['Amount',usd(data.amountUsd)],['Method',payoutMethodLabel(data.method)],
       ['Status',adminStatus('withdrawal',data.status).label],['Customer',data.customer],['Destination',data.destination],
       ['Network / operator',data.network??data.operator??EMPTY_VALUE],['Requested',formatAdminDate(data.requestedAt)],
-      ['Updated',formatAdminDate(data.updatedAt)],['Cashback items',String(data.itemCount)],
-    ]}/>}</AsyncState>
+      ['Updated',formatAdminDate(data.updatedAt)],['Processing started',formatAdminDate(data.processingAt)],['Cashback items',String(data.itemCount)],
+      ['Currency',data.currency],['Mapped cashback snapshot',usd(data.mappedSnapshotTotalUsd)],['Payout exists',data.payoutExists?'Yes':'No'],
+      ['Processing eligibility',data.startProcessingEligible?'Eligible (database rechecks required)':data.processingEligibilityReason==='not_requested'?'Withdrawal is not requested':'Consistency checks failed'],
+    ]}/>
+      {data.consistencyWarnings.length>0&&<section className="notice error"><strong>Consistency warnings</strong><ul>{data.consistencyWarnings.map(warning=><li key={warning}>{warning}</li>)}</ul></section>}
+      <StartWithdrawalProcessing key={data.id} withdrawal={data} onRefresh={text=>{setMessage(text);setRefreshKey(value=>value+1)}}/>
+      <section className="status-panel block"><h2>Mapped cashback</h2>{data.mappedItems.length===0?<InlineEmpty text="No mapped cashback items."/>:<DataTable heads={['Item','Current state','Snapshot (USD)','Current amount']}>
+        {data.mappedItems.map(item=><tr key={item.number}><td>{item.number}</td><td><Badge domain="cashback" value={item.state}/></td><td>{usd(item.snapshotAmountUsd)}</td><td>{formatAdminAmount(item.currentAmount,item.currency)}</td></tr>)}
+      </DataTable>}</section>
+      <section className="status-panel block"><h2>Admin processing history</h2>{data.actionHistory.length===0?<InlineEmpty text="No web-admin processing action recorded."/>:<DataTable heads={['Time','Actor','Role','Outcome','Reason','Before','After','Reference']}>
+        {data.actionHistory.map(entry=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
+      </DataTable>}</section>
+    </>}</AsyncState>
   </>
 }
 
@@ -431,7 +452,7 @@ function AnalyticsPage(){
 }
 
 interface SettingsData{targetMarket:string;customerCashbackSharePercent:string;minimumWithdrawalUsd:string;mode:string}
-function SettingsPage(){const state=useApi<SettingsData>('/api/admin/settings');return <><PageHeading title="Settings" description="Informational configuration; editing is disabled."/><AsyncState state={state}>{(data)=><DetailGrid items={[['Target market',data.targetMarket],['Customer cashback share',`${data.customerCashbackSharePercent}%`],['Minimum withdrawal',usd(data.minimumWithdrawalUsd)],['Admin mode','Restricted notification actions']]}/>}</AsyncState></>}
+function SettingsPage(){const state=useApi<SettingsData>('/api/admin/settings');return <><PageHeading title="Settings" description="Informational configuration; editing is disabled."/><AsyncState state={state}>{(data)=><DetailGrid items={[['Target market',data.targetMarket],['Customer cashback share',`${data.customerCashbackSharePercent}%`],['Minimum withdrawal',usd(data.minimumWithdrawalUsd)],['Admin mode','Guarded notifications and withdrawal processing']]}/>}</AsyncState></>}
 
 function DetailGrid({items}:{items:Array<[string,string]>}){return <section className="detail-grid">{items.map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</section>}
 function Badge({domain,value}:{domain:AdminStatusDomain;value:string}){
@@ -449,5 +470,5 @@ function NotFoundPage(){return <><PageHeading title="Page not found" description
 export function AdminApp(){
   const [open,setOpen]=useState(false);const location=useLocation();const identity=useApi<{identity:{email:string|null}}>('/api/admin/me')
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
-  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} Restricted</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>Guarded notification actions only</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main></div>
+  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} Restricted</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>Guarded admin actions</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main></div>
 }

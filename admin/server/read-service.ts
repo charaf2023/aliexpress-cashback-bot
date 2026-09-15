@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { normalizeExactDecimalResult } from '../../src/cashback/balance'
+import { describeWithdrawalProcessingEligibility } from './withdrawal-read-model'
 
 export interface AdminReadEnv extends DatabaseEnv {
   ALIEXPRESS_SHIP_TO_COUNTRY?: string
@@ -227,19 +228,89 @@ export async function listWithdrawals(input: PageInput, env: AdminReadEnv): Prom
 export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select w.id, w.requested_amount_usd::text, w.payout_method, w.status, w.requested_at, w.updated_at,
+    select w.id, w.requested_amount_usd::text, w.payout_method, w.status, w.requested_at, w.updated_at, w.processing_at,
       w.wallet_address, w.wallet_network, w.phone_number, w.mobile_operator, u.telegram_user_id,
-      (select count(*)::int from withdrawal_request_items where withdrawal_request_id = w.id) as item_count
-    from withdrawal_requests w inner join users u on u.id = w.user_id where w.id = ${id} limit 1
+      item.item_count, item.owner_mismatch_count, item.reserved_count, item.other_active_mapping_count,
+      item.mapped_total::text as mapped_snapshot_total,
+      item.mapped_total = w.requested_amount_usd and w.requested_amount_usd > 0
+        and w.requested_amount_usd < 'Infinity'::numeric as mapped_total_matches,
+      item.amounts_valid,
+      exists (select 1 from withdrawal_payouts p where p.withdrawal_request_id = w.id) as payout_exists,
+      w.payout_method in ('usdt_wallet', 'mobile_topup') as supported_method,
+      case when w.payout_method = 'usdt_wallet' then
+        length(btrim(coalesce(w.wallet_address, ''))) >= 8 and length(btrim(coalesce(w.wallet_network, ''))) >= 2
+      when w.payout_method = 'mobile_topup' then length(btrim(coalesce(w.phone_number, ''))) >= 6
+      else false end as destination_complete
+    from withdrawal_requests w inner join users u on u.id = w.user_id
+    cross join lateral (
+      select count(*)::int as item_count,
+        count(*) filter (where c.user_id is distinct from w.user_id)::int as owner_mismatch_count,
+        count(*) filter (where ci.state = 'reserved_for_withdrawal')::int as reserved_count,
+        count(*) filter (where exists (
+          select 1 from withdrawal_request_items om
+          inner join withdrawal_requests ow on ow.id = om.withdrawal_request_id
+          where om.cashback_item_id = ci.id and ow.id <> w.id
+            and ow.status in ('requested', 'processing')
+        ))::int as other_active_mapping_count,
+        coalesce(sum(m.cashback_amount_usd), 0) as mapped_total,
+        coalesce(bool_and(coalesce(ci.source_currency = 'USD' and ci.cashback_amount >= 0
+          and ci.cashback_amount <> 'NaN'::numeric and m.cashback_amount_usd >= 0
+          and m.cashback_amount_usd <> 'NaN'::numeric
+          and ci.cashback_amount < 'Infinity'::numeric and m.cashback_amount_usd < 'Infinity'::numeric
+          and ci.cashback_amount is not distinct from m.cashback_amount_usd, false)), false) as amounts_valid
+      from withdrawal_request_items m
+      inner join cashback_items ci on ci.id = m.cashback_item_id
+      inner join cashback_claims c on c.id = ci.claim_id
+      where m.withdrawal_request_id = w.id
+    ) item
+    where w.id = ${id} limit 1
   `)
   const row = result.rows[0]
   if (!row) return null
+  const eligibility = describeWithdrawalProcessingEligibility({
+    status: String(row.status), itemCount: count(row.item_count),
+    ownerMismatchCount: count(row.owner_mismatch_count), reservedItemCount: count(row.reserved_count),
+    otherActiveMappingCount: count(row.other_active_mapping_count),
+    mappedSnapshotTotalMatches: bool(row.mapped_total_matches), itemAmountsValid: bool(row.amounts_valid),
+    payoutExists: bool(row.payout_exists), supportedMethod: bool(row.supported_method),
+    destinationComplete: bool(row.destination_complete),
+  })
+  const mappedItems = await db.execute<Record<string, unknown>>(sql`
+    select ci.state, m.cashback_amount_usd::text as snapshot_amount,
+      ci.cashback_amount::text as current_amount, ci.source_currency
+    from withdrawal_request_items m
+    inner join cashback_items ci on ci.id = m.cashback_item_id
+    where m.withdrawal_request_id = ${id} order by ci.id
+  `)
+  const audit = await db.execute<Record<string, unknown>>(sql`
+    select occurred_at, actor_email, actor_role, action_type, request_id,
+      reason, outcome, before_state, after_state, error_category
+    from admin_actions_api.withdrawal_action_audit_safe
+    where target_reference = ${String(id)}
+    order by occurred_at desc, request_id desc limit 100
+  `)
   return {
     id: count(row.id), amountUsd: decimal(row.requested_amount_usd), method: String(row.payout_method), status: String(row.status),
     requestedAt: iso(row.requested_at), updatedAt: iso(row.updated_at), customer: maskIdentifier(String(row.telegram_user_id)),
     destination: maskIdentifier(row.payout_method === 'usdt_wallet' ? String(row.wallet_address ?? '') : String(row.phone_number ?? '')),
     network: row.wallet_network === null ? null : String(row.wallet_network), operator: row.mobile_operator === null ? null : String(row.mobile_operator),
-    itemCount: count(row.item_count),
+    itemCount: count(row.item_count), currency: 'USD' as const, processingAt: iso(row.processing_at),
+    mappedSnapshotTotalUsd: decimal(row.mapped_snapshot_total), payoutExists: bool(row.payout_exists),
+    startProcessingEligible: eligibility.eligible, processingEligibilityReason: eligibility.reasonCode,
+    consistencyWarnings: eligibility.warnings,
+    mappedItems: mappedItems.rows.map((item, index) => ({
+      number: index + 1, state: String(item.state), snapshotAmountUsd: decimal(item.snapshot_amount),
+      currentAmount: item.current_amount === null ? null : decimal(item.current_amount),
+      currency: item.source_currency === null ? null : String(item.source_currency),
+    })),
+    actionHistory: audit.rows.map(entry => ({
+      occurredAt: iso(entry.occurred_at), actor: entry.actor_email === null ? 'Authenticated admin' : String(entry.actor_email),
+      actorRole: String(entry.actor_role), actionType: String(entry.action_type), requestId: String(entry.request_id),
+      reason: entry.reason === null ? '' : String(entry.reason), outcome: String(entry.outcome),
+      beforeState: entry.before_state === null ? null : String(entry.before_state),
+      afterState: entry.after_state === null ? null : String(entry.after_state),
+      errorCategory: entry.error_category === null ? null : String(entry.error_category),
+    })),
   }
 }
 

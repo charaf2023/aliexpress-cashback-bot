@@ -115,3 +115,10 @@ body { margin: 0; min-width: 320px; }
   .pager { align-items: flex-start; flex-direction: column; gap: 10px; }
   .identity { max-width: 50%; }
 }
+/* Guarded processing confirmation: masked summary only. */
+.action-dialog{max-width:560px;width:calc(100% - 40px);border:1px solid #d7dce2;padding:24px;color:#17212b;background:#fff}
+.action-dialog::backdrop{background:rgba(15,23,42,.5)}
+.action-dialog dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:20px 0}
+.action-dialog dd{margin:0;overflow-wrap:anywhere}
+.action-dialog label{display:block;margin-bottom:8px}
+.action-dialog textarea{width:100%;min-height:96px;box-sizing:border-box;border:1px solid #c8d0d9;padding:10px;font:inherit}

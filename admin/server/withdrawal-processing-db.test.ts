@@ -1,0 +1,217 @@
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join, resolve, sep } from 'node:path'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
+  select: () => ({ from: () => ({ where: () => ({ limit: async () => {
+    const output = query("select id from public.withdrawal_requests where user_id=1 and status in ('requested','processing');").output
+    return output ? [{ id: Number(output) }] : []
+  } }) }) }),
+  execute: async (statement: Parameters<PgDialect['sqlToQuery']>[0]) => {
+    const compiled = new PgDialect().sqlToQuery(statement)
+    const sql = compiled.sql.replace(/\$(\d+)/g, (_, number: string) => {
+      const value = compiled.params[Number(number) - 1]
+      if (value === null || value === undefined) return 'null'
+      if (typeof value === 'boolean') return String(value)
+      return "'" + String(value).replace(/'/g, "''") + "'"
+    })
+    const result = spawnSync(join(bin!, 'psql' + executable), [...psqlArgs().filter(value => value !== '-t'), '--csv'], { input: sql, encoding: 'utf8', windowsHide: true, timeout: 15000 })
+    if (result.status !== 0) throw new Error('Local fixture query failed: ' + result.stderr)
+    const lines = result.stdout.trim().split(/\r?\n/)
+    const fields = lines.shift()?.split(',') ?? []
+    return { rows: lines.filter(Boolean).map(line => {
+      const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean).map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
+      return Object.fromEntries(fields.map((field, index) => {
+        const value = values[index] ?? ''
+        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','supported_method','destination_complete'].includes(field) ? value === 't' : value]
+      }))
+    }) }
+  },
+}) }))
+import { createWithdrawalRequest } from '../../src/withdrawals/service'
+import { getWithdrawalDetail } from './read-service'
+
+// No environment connection string is ever used. This suite creates a temporary
+// loopback-only PostgreSQL cluster and applies the real forward migrations.
+const executable = process.platform === 'win32' ? '.exe' : ''
+const bin = (process.env.PATH ?? '').split(delimiter).find((path: string) => existsSync(join(path, 'initdb' + executable)) && existsSync(join(path, 'pg_ctl' + executable)))
+const suite = bin ? describe : describe.skip
+let directory = ''
+let port = 0
+let started = false
+const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
+function command(name: string, args: string[]) {
+  const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
+  if (result.status !== 0) throw new Error('Local PostgreSQL test setup failed: ' + result.stderr)
+  return result.stdout.trim()
+}
+function query(sql: string, failureAllowed = false) {
+  const result = spawnSync(join(bin!, 'psql' + executable), psqlArgs(), { input: sql, encoding: 'utf8', windowsHide: true, timeout: 15000 })
+  if (!failureAllowed && result.status !== 0) throw new Error('Local fixture query failed: ' + result.stderr)
+  return { status: result.status, output: result.stdout.trim(), error: result.stderr }
+}
+function concurrentQuery(sql: string) {
+  return new Promise<string>((done, reject) => {
+    const process = spawn(join(bin!, 'psql' + executable), psqlArgs(), { windowsHide: true })
+    let output = '', error = ''
+    process.stdout.on('data', chunk => output += chunk)
+    process.stderr.on('data', chunk => error += chunk)
+    process.on('error', reject)
+    process.on('close', code => code === 0 ? done(output.trim()) : reject(new Error(error)))
+    process.stdin.end(sql)
+  })
+}
+const call = (key = 'request-key-00000001', actor = 'test-actor') => `set role admin_actions; select result_code from admin_actions_api.start_withdrawal_processing(1, '${actor}', 'operator@example.invalid', 'operations', 'test-correlation', '${key}', 'Begin synthetic processing');`
+const fixture = `
+truncate public.users cascade;
+delete from public.affiliate_orders;
+truncate admin_actions_api.admin_action_audit, admin_actions_api.admin_action_idempotency;
+insert into public.users(id,telegram_user_id) values(1,'SYNTHETIC-USER-1'),(2,'SYNTHETIC-USER-2');
+insert into public.cashback_claims(id,order_id,user_id) values(1,'SYNTHETIC-ORDER-1',1);
+insert into public.affiliate_orders(sub_order_id,order_id,order_status) values('SYNTHETIC-ITEM-1','SYNTHETIC-ORDER-1','Completed'),('SYNTHETIC-ITEM-2','SYNTHETIC-ORDER-1','Completed');
+insert into public.cashback_items(id,claim_id,sub_order_id,state,customer_share_bps,source_currency,cashback_amount) values
+(1,1,'SYNTHETIC-ITEM-1','reserved_for_withdrawal',3000,'USD',3.1250001),
+(2,1,'SYNTHETIC-ITEM-2','reserved_for_withdrawal',3000,'USD',2.0000002);
+insert into public.withdrawal_requests(id,user_id,status,requested_amount_usd,payout_method,wallet_address,wallet_network)
+values(1,1,'requested',5.1250003,'usdt_wallet','SYNTHETIC-NOT-A-WALLET','SYNTHETIC');
+insert into public.withdrawal_request_items(withdrawal_request_id,cashback_item_id,cashback_amount_usd) values(1,1,3.1250001),(1,2,2.0000002);
+`
+suite('isolated PostgreSQL withdrawal processing', () => {
+  beforeAll(() => {
+    directory = mkdtempSync(join(tmpdir(), 'cashback-withdrawal-test-'))
+    port = 56000 + Math.floor(Math.random() * 2000)
+    command('initdb', ['-D', directory, '-U', 'test_owner', '-A', 'trust', '--no-locale', '-E', 'UTF8'])
+    command('pg_ctl', ['-D', directory, '-l', join(directory, 'test-server.log'), '-o', '-h 127.0.0.1 -p ' + port + ' -F', '-w', '-t', '20', 'start'])
+    started = true
+    query('create role neondb_owner nologin; create role admin_readonly nologin;')
+    const journal = JSON.parse(readFileSync(resolve('drizzle/meta/_journal.json'), 'utf8')) as { entries: Array<{ tag: string }> }
+    for (const entry of journal.entries) query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+    query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly;')
+  }, 90000)
+  afterAll(() => {
+    if (started) command('pg_ctl', ['-D', directory, '-m', 'immediate', '-w', 'stop'])
+    if (directory && existsSync(directory)) {
+      const target = realpathSync(directory), root = realpathSync(tmpdir())
+      if (!target.startsWith(root + sep) || !target.includes('cashback-withdrawal-test-')) throw new Error('Unsafe temporary cleanup target.')
+      rmSync(target, { recursive: true })
+    }
+  }, 30000)
+  beforeEach(() => {
+    query(fixture)
+  })
+  it('changes only request processing fields, preserving exact amounts and reservation', () => {
+    const before = query("select md5(string_agg(row_to_json(ci)::text,'|' order by id)) from public.cashback_items ci;").output
+    expect(query(call()).output).toBe('processing_started')
+    expect(query("select status || '|' || requested_amount_usd::text || '|' || (processing_at is not null)::text from public.withdrawal_requests;").output).toBe('processing|5.1250003|true')
+    expect(query("select md5(string_agg(row_to_json(ci)::text,'|' order by id)) from public.cashback_items ci;").output).toBe(before)
+    expect(query('select count(*) from public.withdrawal_payouts;').output).toBe('0')
+    expect(query('select count(*) from public.customer_notification_outbox;').output).toBe('0')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where outcome='completed';").output).toBe('1')
+    expect(query("select status from admin_actions_api.admin_action_idempotency;").output).toBe('completed')
+    const audit = query("select before_state || '|' || after_state from admin_actions_api.admin_action_audit;").output
+    expect(audit).toBe('status=requested;amount_usd=5.1250003|status=processing;amount_usd=5.1250003')
+    expect(audit).not.toContain('SYNTHETIC-NOT-A-WALLET')
+  })
+  it('executes the actual detail SELECTs against the migrated schema before and after processing', async () => {
+    const before = await getWithdrawalDetail(1, { DATABASE_URL: 'never-used' })
+    expect(before).toMatchObject({ startProcessingEligible: true, mappedSnapshotTotalUsd: '5.1250003', payoutExists: false })
+    query(call())
+    const after = await getWithdrawalDetail(1, { DATABASE_URL: 'never-used' })
+    expect(after).toMatchObject({ status: 'processing', startProcessingEligible: false })
+    expect(after?.mappedItems.every(item => item.state === 'reserved_for_withdrawal')).toBe(true)
+    expect(after?.actionHistory).toHaveLength(1)
+    expect(JSON.stringify(after)).not.toContain('SYNTHETIC-NOT-A-WALLET')
+  })
+  it('executes the existing customer reservation SQL atomically and produces exact mappings', async () => {
+    query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
+    const reservation = await createWithdrawalRequest({ userId: 1, destination: { payoutMethod: 'usdt_wallet', walletAddress: 'SYNTHETIC-NOT-A-WALLET', walletNetwork: 'SYNTHETIC' } }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })
+    expect(reservation).toMatchObject({ successful: true, requestedAmountUsd: '5.1250003', reservedItemCount: 2 })
+    expect(query('select sum(cashback_amount_usd)::text from public.withdrawal_request_items;').output).toBe('5.1250003')
+    expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
+  })
+  it('rolls back existing reservation when mapping insertion fails', async () => {
+    query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available'; alter table public.withdrawal_request_items add constraint simulated_mapping_failure check(cashback_amount_usd < 0);")
+    try {
+      await expect(createWithdrawalRequest({ userId: 1, destination: { payoutMethod: 'usdt_wallet', walletAddress: 'SYNTHETIC-NOT-A-WALLET', walletNetwork: 'SYNTHETIC' } }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })).rejects.toThrow()
+      expect(query('select count(*) from public.withdrawal_requests;').output).toBe('0')
+      expect(query("select count(*) from public.cashback_items where state='available';").output).toBe('2')
+    } finally { query('alter table public.withdrawal_request_items drop constraint simulated_mapping_failure;') }
+  })
+  it('replays the same committed request without another transition or audit', () => {
+    query(call())
+    expect(query(call()).output).toBe('duplicate')
+    expect(query(call('request-key-00000002', 'other-admin')).output).toBe('conflict')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where outcome='completed';").output).toBe('1')
+  })
+  it.each(['processing','paid','rejected','failed','cancelled','unknown'])('denies %s', status => {
+    query(`update public.withdrawal_requests set status='${status}';`)
+    expect(query(call()).output).toBe('conflict')
+    expect(query('select status from public.withdrawal_requests;').output).toBe(status)
+  })
+  it.each([
+    'delete from public.withdrawal_request_items;',
+    'update public.cashback_claims set user_id=2;',
+    "update public.cashback_items set state='available' where id=1;",
+    'update public.withdrawal_request_items set cashback_amount_usd=9 where cashback_item_id=1;',
+    "update public.cashback_items set source_currency='EUR' where id=1;",
+    'update public.cashback_items set cashback_amount=9 where id=1;',
+    "update public.withdrawal_requests set wallet_address=null;",
+    "update public.withdrawal_requests set payout_method='unsupported';",
+    "insert into public.withdrawal_requests(id,user_id,status,requested_amount_usd,payout_method,phone_number) values(2,2,'requested',3.1250001,'mobile_topup','0000000000'); insert into public.withdrawal_request_items(withdrawal_request_id,cashback_item_id,cashback_amount_usd) values(2,1,3.1250001);",
+    "insert into public.withdrawal_payouts(withdrawal_request_id,payout_method,accounting_amount_usd,actual_payout_currency,actual_payout_amount,processed_by_admin_telegram_user_id,paid_at) values(1,'usdt_wallet',5.1250003,'USD',5.1250003,'SYNTHETIC-ADMIN',now());",
+  ])('rejects inconsistent reservation without mutation: %s', sql => {
+    query(sql)
+    expect(query(call()).output).toBe('conflict')
+    expect(query('select status from public.withdrawal_requests where id=1;').output).toBe('requested')
+  })
+  it('accepts zero-value mapped items consistently with existing reservation semantics', () => {
+    query('update public.cashback_items set cashback_amount=0 where id=2; update public.withdrawal_request_items set cashback_amount_usd=0 where cashback_item_id=2; update public.withdrawal_requests set requested_amount_usd=3.1250001;')
+    expect(query(call()).output).toBe('processing_started')
+  })
+  it('permits a supported synthetic mobile destination without sending anything', () => {
+    query("update public.withdrawal_requests set payout_method='mobile_topup',phone_number='0000000000',wallet_address=null,wallet_network=null;")
+    expect(query(call()).output).toBe('processing_started')
+  })
+  it('returns 404 and preserves rejected replay semantics', () => {
+    query('delete from public.withdrawal_request_items; delete from public.withdrawal_requests;')
+    expect(query(call()).output).toBe('not_found')
+    expect(query(call()).output).toBe('not_found')
+  })
+  it('serializes concurrent administrators with different keys', async () => {
+    const results = await Promise.all([concurrentQuery(call('request-key-concurrent1','admin-one')), concurrentQuery(call('request-key-concurrent2','admin-two'))])
+    expect(results.sort()).toEqual(['conflict','processing_started'])
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where outcome='completed';").output).toBe('1')
+  })
+  it('serializes simultaneous replay from two tabs', async () => {
+    const results = await Promise.all([concurrentQuery(call()), concurrentQuery(call())])
+    expect(results.sort()).toEqual(['duplicate','processing_started'])
+  })
+  it('rolls back processing and idempotency when atomic audit insertion fails', () => {
+    query("alter table admin_actions_api.admin_action_audit add constraint simulated_audit_failure check(action_type <> 'withdrawal.start_processing');")
+    try {
+      expect(query(call(), true).status).not.toBe(0)
+      expect(query('select status from public.withdrawal_requests;').output).toBe('requested')
+      expect(query('select count(*) from admin_actions_api.admin_action_idempotency;').output).toBe('0')
+    } finally { query('alter table admin_actions_api.admin_action_audit drop constraint simulated_audit_failure;') }
+  })
+  it.each(['admin_actions','admin_readonly'])('%s cannot directly mutate application or audit tables', role => {
+    for (const sql of [
+      "update public.withdrawal_requests set status='processing' where false;",
+      "update public.cashback_items set state='paid' where false;",
+      'delete from public.withdrawal_requests where false;',
+      'truncate public.withdrawal_requests;',
+      "insert into public.withdrawal_requests(user_id,requested_amount_usd,payout_method) select 1,5,'usdt_wallet' where false;",
+      'update admin_actions_api.admin_action_audit set reason=null where false;',
+      'delete from admin_actions_api.admin_action_audit where false;',
+      'truncate admin_actions_api.admin_action_audit;',
+    ]) expect(query('set role ' + role + ';' + sql, true).status).not.toBe(0)
+  })
+  it('read role sees only the safe audit view; PUBLIC cannot execute the action', () => {
+    query(call())
+    expect(query('set role admin_readonly; select count(*) from admin_actions_api.withdrawal_action_audit_safe;').output).toBe('1')
+    expect(query('set role admin_readonly; select count(*) from admin_actions_api.admin_action_audit;', true).status).not.toBe(0)
+    expect(query("select has_function_privilege('public','admin_actions_api.start_withdrawal_processing(integer,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
+  })
+})

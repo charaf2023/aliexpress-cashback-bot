@@ -10,11 +10,12 @@ describe('Phase 3C.5 operational action boundary', () => {
   const worker = source('../worker.ts')
   const actionService = source('./notification-actions.ts')
 
-  it('contains exactly the retry and acknowledge POST routes', () => {
-    expect(worker.match(/app\.post\(/g)).toHaveLength(2)
+  it('preserves the notification routes alongside the one guarded processing route', () => {
+    expect(worker.match(/app\.post\(/g)).toHaveLength(3)
     expect(worker).toContain('/api/admin/actions/notifications/:notificationId/retry')
     expect(worker).toContain('/api/admin/actions/notifications/:notificationId/acknowledge')
-    expect(worker).not.toMatch(/actions\/(?:orders|withdrawals|funding|users)/)
+    expect(worker).toContain('/api/admin/actions/withdrawals/:withdrawalId/start-processing')
+    expect(worker).not.toMatch(/actions\/(?:orders|funding|users)/)
   })
 
   it('does not send Telegram messages or accept sensitive notification fields', () => {
