@@ -8,6 +8,7 @@ import { getNotificationMetrics, listOperationalNotifications } from './server/n
 import { parseNotificationPageInput } from './server/notification-query'
 import { logAdminOperationalEvent } from './server/observability'
 import { parseStartProcessingBody, startWithdrawalProcessing } from './server/withdrawal-processing'
+import { parseRejectWithdrawalBody, rejectWithdrawal } from './server/withdrawal-rejection'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -211,6 +212,43 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
       return c.json({ error: 'unavailable' }, 503)
     }
   })
+  app.post('/api/admin/actions/withdrawals/:withdrawalId/reject', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'withdrawal_reject')) return c.json({ error: 'forbidden' }, 403)
+    const httpCheck = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!httpCheck.ok) return c.json({ error: httpCheck.error }, 403)
+    const withdrawalId = positiveId(c.req.param('withdrawalId'))
+    if (!withdrawalId || withdrawalId > 2147483647) return c.json({ error: 'invalid_request' }, 400)
+    let body: unknown
+    try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    const parsed = parseRejectWithdrawalBody(body)
+    if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
+    const actorCapability = actor.roles.join(',') || 'read_only'
+    try {
+      const result = await rejectWithdrawal({
+        withdrawalId, actorSubject: actor.subject, actorEmail: actor.email,
+        actorRole: actorCapability, requestId, ...parsed,
+      }, c.env)
+      const outcome = result.result_code === 'withdrawal_rejected' ? 'success' : result.result_code
+      logAdminOperationalEvent({ event: 'withdrawal.reject', requestId, withdrawalId, outcome, durationMs: Date.now() - startedAt, actorCapability })
+      if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
+      if (result.result_code === 'conflict') return c.json({ error: 'conflict' }, 409)
+      return c.json({
+        status: result.result_code,
+        withdrawalId,
+        resultingStatus: result.resulting_status,
+        rejectedAt: result.rejected_at,
+        releasedItemCount: result.released_item_count,
+        releasedAmountUsd: result.released_amount_usd,
+        notificationQueued: result.notification_queued,
+      })
+    } catch {
+      logAdminOperationalEvent({ event: 'withdrawal.reject', requestId, withdrawalId, outcome: 'unavailable', durationMs: Date.now() - startedAt, actorCapability })
+      return c.json({ error: 'unavailable' }, 503)
+    }
+  })
   app.get('/api/admin/dashboard', async (c) => {
     try { return c.json(await getDashboardMetrics(c.env)) }
     catch { console.error('Admin dashboard read failed.'); return c.json({ error: 'unavailable' }, 503) }
@@ -245,7 +283,13 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
     if (!id) return c.json({ error: 'invalid_request' }, 400)
     try {
       const detail = await getWithdrawalDetail(id, c.env)
-      return detail ? c.json({ ...detail, canStartProcessing: hasCapability(actorFromAccessIdentity(c.get('accessIdentity')), 'withdrawal_process') }) : c.json({ error: 'not_found' }, 404)
+      if (!detail) return c.json({ error: 'not_found' }, 404)
+      const actor = actorFromAccessIdentity(c.get('accessIdentity'))
+      return c.json({
+        ...detail,
+        canStartProcessing: hasCapability(actor, 'withdrawal_process'),
+        canReject: hasCapability(actor, 'withdrawal_reject'),
+      })
     }
     catch { console.error('Admin withdrawal detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })

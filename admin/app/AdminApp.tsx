@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { adminGet, adminPost, AdminApiError, type PageResult } from './api'
 import { StartWithdrawalProcessing } from './StartWithdrawalProcessing'
+import { RejectWithdrawal } from './RejectWithdrawal'
 import {
   ADMIN_TIME_ZONE_LABEL,
   ANALYTICS_CASHBACK_SCOPE_LABEL,
@@ -183,8 +184,9 @@ function WithdrawalsPage(){
   </>
 }
 interface WithdrawalDetail extends WithdrawalRow {
-  currency:string;processingAt:string|null;mappedSnapshotTotalUsd:string;payoutExists:boolean
-  startProcessingEligible:boolean;canStartProcessing:boolean;processingEligibilityReason:string;consistencyWarnings:string[]
+  currency:string;processingAt:string|null;rejectedAt:string|null;mappedSnapshotTotalUsd:string;payoutExists:boolean
+  startProcessingEligible:boolean;canStartProcessing:boolean;processingEligibilityReason:string
+  rejectionEligible:boolean;canReject:boolean;rejectionEligibilityReason:string;cashbackReleased:boolean;consistencyWarnings:string[]
   mappedItems:Array<{number:number;state:string;snapshotAmountUsd:string;currentAmount:string|null;currency:string|null}>
   actionHistory:NotificationAuditEntry[]
 }
@@ -201,16 +203,19 @@ function WithdrawalDetailPage(){
       ['Request',`#${data.id}`],['Amount',usd(data.amountUsd)],['Method',payoutMethodLabel(data.method)],
       ['Status',adminStatus('withdrawal',data.status).label],['Customer',data.customer],['Destination',data.destination],
       ['Network / operator',data.network??data.operator??EMPTY_VALUE],['Requested',formatAdminDate(data.requestedAt)],
-      ['Updated',formatAdminDate(data.updatedAt)],['Processing started',formatAdminDate(data.processingAt)],['Cashback items',String(data.itemCount)],
+      ['Updated',formatAdminDate(data.updatedAt)],['Processing started',formatAdminDate(data.processingAt)],['Rejected',formatAdminDate(data.rejectedAt)],['Cashback items',String(data.itemCount)],
       ['Currency',data.currency],['Mapped cashback snapshot',usd(data.mappedSnapshotTotalUsd)],['Payout exists',data.payoutExists?'Yes':'No'],
       ['Processing eligibility',data.startProcessingEligible?'Eligible (database rechecks required)':data.processingEligibilityReason==='not_requested'?'Withdrawal is not requested':'Consistency checks failed'],
+      ['Rejection eligibility',data.rejectionEligible?'Eligible (database rechecks required)':data.rejectionEligibilityReason==='not_requested'?'Withdrawal is not requested':'Consistency checks failed'],
+      ['Cashback released',data.cashbackReleased?'Yes':'No'],
     ]}/>
       {data.consistencyWarnings.length>0&&<section className="notice error"><strong>Consistency warnings</strong><ul>{data.consistencyWarnings.map(warning=><li key={warning}>{warning}</li>)}</ul></section>}
       <StartWithdrawalProcessing key={data.id} withdrawal={data} onRefresh={text=>{setMessage(text);setRefreshKey(value=>value+1)}}/>
+      <RejectWithdrawal key={'reject-'+data.id} withdrawal={data} onRefresh={text=>{setMessage(text);setRefreshKey(value=>value+1)}}/>
       <section className="status-panel block"><h2>Mapped cashback</h2>{data.mappedItems.length===0?<InlineEmpty text="No mapped cashback items."/>:<DataTable heads={['Item','Current state','Snapshot (USD)','Current amount']}>
         {data.mappedItems.map(item=><tr key={item.number}><td>{item.number}</td><td><Badge domain="cashback" value={item.state}/></td><td>{usd(item.snapshotAmountUsd)}</td><td>{formatAdminAmount(item.currentAmount,item.currency)}</td></tr>)}
       </DataTable>}</section>
-      <section className="status-panel block"><h2>Admin processing history</h2>{data.actionHistory.length===0?<InlineEmpty text="No web-admin processing action recorded."/>:<DataTable heads={['Time','Actor','Role','Outcome','Reason','Before','After','Reference']}>
+      <section className="status-panel block"><h2>Admin withdrawal history</h2>{data.actionHistory.length===0?<InlineEmpty text="No web-admin withdrawal action recorded."/>:<DataTable heads={['Time','Actor','Role','Outcome','Reason','Before','After','Reference']}>
         {data.actionHistory.map(entry=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
       </DataTable>}</section>
     </>}</AsyncState>

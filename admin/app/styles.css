@@ -122,3 +122,6 @@ body { margin: 0; min-width: 320px; }
 .action-dialog dd{margin:0;overflow-wrap:anywhere}
 .action-dialog label{display:block;margin-bottom:8px}
 .action-dialog textarea{width:100%;min-height:96px;box-sizing:border-box;border:1px solid #c8d0d9;padding:10px;font:inherit}
+.danger-button{border:1px solid #b42318;background:#fff;color:#b42318;border-radius:8px;padding:9px 13px;font-weight:700}
+.danger-button:hover,.danger-button:focus-visible{background:#fff4f2;box-shadow:0 0 0 3px #f044381f}
+.danger-button:disabled{opacity:.55;cursor:not-allowed}

@@ -113,6 +113,13 @@
       "when": 1789426800000,
       "tag": "0015_start_withdrawal_processing",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1789513200000,
+      "tag": "0016_reject_requested_withdrawal",
+      "breakpoints": true
     }
   ]
 }

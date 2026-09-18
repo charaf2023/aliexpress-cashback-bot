@@ -25,7 +25,7 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
       const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean).map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
       return Object.fromEntries(fields.map((field, index) => {
         const value = values[index] ?? ''
-        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','supported_method','destination_complete'].includes(field) ? value === 't' : value]
+        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','supported_method','destination_complete'].includes(field) ? value === 't' : value]
       }))
     }) }
   },
@@ -64,6 +64,7 @@ function concurrentQuery(sql: string) {
   })
 }
 const call = (key = 'request-key-00000001', actor = 'test-actor') => `set role admin_actions; select result_code from admin_actions_api.start_withdrawal_processing(1, '${actor}', 'operator@example.invalid', 'operations', 'test-correlation', '${key}', 'Begin synthetic processing');`
+const rejectCall = (key = 'reject-key-000000001', actor = 'finance-actor') => `set role admin_actions; select result_code from admin_actions_api.reject_withdrawal(1, '${actor}', 'finance@example.invalid', 'finance', 'reject-correlation', '${key}', 'Customer request reviewed and rejected');`
 const fixture = `
 truncate public.users cascade;
 delete from public.affiliate_orders;
@@ -213,5 +214,107 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query('set role admin_readonly; select count(*) from admin_actions_api.withdrawal_action_audit_safe;').output).toBe('1')
     expect(query('set role admin_readonly; select count(*) from admin_actions_api.admin_action_audit;', true).status).not.toBe(0)
     expect(query("select has_function_privilege('public','admin_actions_api.start_withdrawal_processing(integer,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
+  })
+  it('atomically rejects, releases only mapped cashback, audits, finalizes idempotency, and queues the existing notification', () => {
+    query("insert into public.cashback_claims(id,order_id,user_id) values(2,'SYNTHETIC-ORDER-2',2); insert into public.affiliate_orders(sub_order_id,order_id,order_status) values('SYNTHETIC-ITEM-3','SYNTHETIC-ORDER-2','Completed'); insert into public.cashback_items(id,claim_id,sub_order_id,state,customer_share_bps,source_currency,cashback_amount) values(3,2,'SYNTHETIC-ITEM-3','reserved_for_withdrawal',3000,'USD',9.0000004);")
+    expect(query(rejectCall()).output).toBe('withdrawal_rejected')
+    expect(query("select status || '|' || requested_amount_usd::text || '|' || (rejected_at is not null)::text from public.withdrawal_requests where id=1;").output).toBe('rejected|5.1250003|true')
+    expect(query("select string_agg(id::text || ':' || state,',' order by id) from public.cashback_items;").output).toBe('1:available,2:available,3:reserved_for_withdrawal')
+    expect(query('select sum(cashback_amount)::text from public.cashback_items where id in (1,2);').output).toBe('5.1250003')
+    expect(query('select count(*) from public.withdrawal_payouts;').output).toBe('0')
+    expect(query("select event_type || '|' || dedupe_key || '|' || payload from public.customer_notification_outbox;").output).toBe('withdrawal_rejected|withdrawal_rejected:1|{"kind" : "withdrawal_rejected", "amount" : "5.1250003"}')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.reject' and outcome='completed';").output).toBe('1')
+    expect(query("select status from admin_actions_api.admin_action_idempotency where action_type='withdrawal.reject';").output).toBe('completed')
+    const audit = query("select before_state || '|' || after_state from admin_actions_api.admin_action_audit where action_type='withdrawal.reject';").output
+    expect(audit).toContain('status=requested;amount_usd=5.1250003;mapped_items=2')
+    expect(audit).toContain('status=rejected;released_amount_usd=5.1250003;released_items=2;notification_queued=true')
+    expect(audit).not.toContain('SYNTHETIC-NOT-A-WALLET')
+    expect(query("select payload from public.customer_notification_outbox;").output).not.toContain('SYNTHETIC')
+  })
+  it('shows authoritative rejection state and both safe action types in the detail model', async () => {
+    const before = await getWithdrawalDetail(1, { DATABASE_URL: 'never-used' })
+    expect(before).toMatchObject({ rejectionEligible: true, cashbackReleased: false, rejectedAt: null })
+    query(rejectCall())
+    const after = await getWithdrawalDetail(1, { DATABASE_URL: 'never-used' })
+    expect(after).toMatchObject({ status: 'rejected', rejectionEligible: false, cashbackReleased: true })
+    expect(after?.rejectedAt).toBeTruthy()
+    expect(after?.mappedItems.every(item => item.state === 'available')).toBe(true)
+    expect(after?.actionHistory[0].actionType).toBe('withdrawal.reject')
+    expect(JSON.stringify(after)).not.toContain('SYNTHETIC-NOT-A-WALLET')
+  })
+  it('replays one rejection without another release, outbox event, or successful audit', () => {
+    expect(query(rejectCall()).output).toBe('withdrawal_rejected')
+    expect(query(rejectCall()).output).toBe('duplicate')
+    expect(query(rejectCall('reject-key-000000002', 'other-finance')).output).toBe('conflict')
+    expect(query("select count(*) from public.customer_notification_outbox where dedupe_key='withdrawal_rejected:1';").output).toBe('1')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.reject' and outcome='completed';").output).toBe('1')
+  })
+  it.each(['processing','paid','rejected','failed','cancelled','unknown'])('denies rejection from %s', status => {
+    query(`update public.withdrawal_requests set status='${status}';`)
+    expect(query(rejectCall()).output).toBe('conflict')
+    expect(query("select count(*) from public.cashback_items where state='available';").output).toBe('0')
+    expect(query('select count(*) from public.customer_notification_outbox;').output).toBe('0')
+  })
+  it.each([
+    'delete from public.withdrawal_request_items;',
+    'update public.cashback_claims set user_id=2;',
+    "update public.cashback_items set state='available' where id=1;",
+    'update public.withdrawal_request_items set cashback_amount_usd=9 where cashback_item_id=1;',
+    "update public.cashback_items set source_currency='EUR' where id=1;",
+    'update public.cashback_items set cashback_amount=9 where id=1;',
+    "insert into public.withdrawal_requests(id,user_id,status,requested_amount_usd,payout_method,phone_number) values(2,2,'requested',3.1250001,'mobile_topup','0000000000'); insert into public.withdrawal_request_items(withdrawal_request_id,cashback_item_id,cashback_amount_usd) values(2,1,3.1250001);",
+    "insert into public.withdrawal_payouts(withdrawal_request_id,payout_method,accounting_amount_usd,actual_payout_currency,actual_payout_amount,processed_by_admin_telegram_user_id,paid_at) values(1,'usdt_wallet',5.1250003,'USD',5.1250003,'SYNTHETIC-ADMIN',now());",
+    "insert into public.customer_notification_outbox(user_id,event_type,dedupe_key,payload) values(1,'withdrawal_rejected','withdrawal_rejected:1','{}');",
+  ])('denies inconsistent rejection without partial release: %s', sql => {
+    query(sql)
+    expect(query(rejectCall()).output).toBe('conflict')
+    expect(query('select status from public.withdrawal_requests where id=1;').output).toBe('requested')
+    expect(query("select count(*) from public.cashback_items where state='available';").output).toBe(sql.includes("state='available'") ? '1' : '0')
+  })
+  it('serializes simultaneous rejection attempts across actors and keys', async () => {
+    const results = await Promise.all([
+      concurrentQuery(rejectCall('reject-key-concurrent1', 'finance-one')),
+      concurrentQuery(rejectCall('reject-key-concurrent2', 'finance-two')),
+    ])
+    expect(results.sort()).toEqual(['conflict', 'withdrawal_rejected'])
+    expect(query("select count(*) from public.cashback_items where state='available';").output).toBe('2')
+    expect(query("select count(*) from public.customer_notification_outbox where dedupe_key='withdrawal_rejected:1';").output).toBe('1')
+  })
+  it('serializes start-processing versus rejection using the shared decision lock', async () => {
+    const results = await Promise.all([
+      concurrentQuery(call('start-race-key-00001', 'operations-race')),
+      concurrentQuery(rejectCall('reject-race-key-0001', 'finance-race')),
+    ])
+    expect(results.filter(value => value === 'processing_started' || value === 'withdrawal_rejected')).toHaveLength(1)
+    expect(results).toContain('conflict')
+    const status = query('select status from public.withdrawal_requests where id=1;').output
+    const available = query("select count(*) from public.cashback_items where state='available';").output
+    const notifications = query("select count(*) from public.customer_notification_outbox where dedupe_key='withdrawal_rejected:1';").output
+    expect([available, notifications]).toEqual(status === 'processing' ? ['0', '0'] : ['2', '1'])
+  })
+  it.each([
+    ["alter table public.cashback_items add constraint simulated_cashback_release_failure check(state <> 'available');", 'alter table public.cashback_items drop constraint simulated_cashback_release_failure;'],
+    ["alter table public.withdrawal_requests add constraint simulated_request_rejection_failure check(status <> 'rejected');", 'alter table public.withdrawal_requests drop constraint simulated_request_rejection_failure;'],
+    ["alter table admin_actions_api.admin_action_audit add constraint simulated_rejection_audit_failure check(action_type <> 'withdrawal.reject');", 'alter table admin_actions_api.admin_action_audit drop constraint simulated_rejection_audit_failure;'],
+    ["alter table public.customer_notification_outbox add constraint simulated_rejection_outbox_failure check(event_type <> 'withdrawal_rejected');", 'alter table public.customer_notification_outbox drop constraint simulated_rejection_outbox_failure;'],
+  ])('rolls back every rejection side effect when an atomic step fails', (setup, cleanup) => {
+    query(setup)
+    try {
+      expect(query(rejectCall(), true).status).not.toBe(0)
+      expect(query('select status from public.withdrawal_requests where id=1;').output).toBe('requested')
+      expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
+      expect(query('select count(*) from public.customer_notification_outbox;').output).toBe('0')
+      expect(query("select count(*) from admin_actions_api.admin_action_idempotency where action_type='withdrawal.reject';").output).toBe('0')
+    } finally { query(cleanup) }
+  })
+  it('keeps direct DML denied while only the approved function may reject', () => {
+    for (const sql of [
+      "update public.withdrawal_requests set status='rejected' where false;",
+      "update public.cashback_items set state='available' where false;",
+      "insert into public.customer_notification_outbox(user_id,event_type,dedupe_key,payload) values(1,'x','x','{}');",
+    ]) expect(query('set role admin_actions;' + sql, true).status).not.toBe(0)
+    expect(query("select has_function_privilege('public','admin_actions_api.reject_withdrawal(integer,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
+    expect(query("select has_function_privilege('admin_actions','admin_actions_api.reject_withdrawal(integer,text,text,text,text,text,text)','EXECUTE');").output).toBe('t')
+    expect(query("set role admin_readonly; update public.cashback_items set state='available' where false;", true).status).not.toBe(0)
   })
 })

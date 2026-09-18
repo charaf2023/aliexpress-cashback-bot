@@ -4,13 +4,14 @@ import { describe, expect, it } from 'vitest'
 const source = (path: string) => readFileSync(resolve(path), 'utf8')
 const migration = source('drizzle/0015_start_withdrawal_processing.sql')
 describe('Phase 3C.7 static financial/security boundary', () => {
-  it('contains exactly three narrowly scoped operational POST routes', () => {
+  it('contains exactly four narrowly scoped operational POST routes', () => {
     const worker = source('admin/worker.ts')
     const routes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(routes).toEqual([
       '/api/admin/actions/notifications/:notificationId/retry',
       '/api/admin/actions/notifications/:notificationId/acknowledge',
       '/api/admin/actions/withdrawals/:withdrawalId/start-processing',
+      '/api/admin/actions/withdrawals/:withdrawalId/reject',
     ])
   })
   it('hardens the isolated function and grants only minimal column DML to the NOLOGIN owner', () => {

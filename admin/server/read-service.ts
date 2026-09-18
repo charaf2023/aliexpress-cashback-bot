@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { normalizeExactDecimalResult } from '../../src/cashback/balance'
-import { describeWithdrawalProcessingEligibility } from './withdrawal-read-model'
+import { describeWithdrawalProcessingEligibility, describeWithdrawalRejectionEligibility } from './withdrawal-read-model'
 
 export interface AdminReadEnv extends DatabaseEnv {
   ALIEXPRESS_SHIP_TO_COUNTRY?: string
@@ -228,9 +228,9 @@ export async function listWithdrawals(input: PageInput, env: AdminReadEnv): Prom
 export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select w.id, w.requested_amount_usd::text, w.payout_method, w.status, w.requested_at, w.updated_at, w.processing_at,
+    select w.id, w.requested_amount_usd::text, w.payout_method, w.status, w.requested_at, w.updated_at, w.processing_at, w.rejected_at,
       w.wallet_address, w.wallet_network, w.phone_number, w.mobile_operator, u.telegram_user_id,
-      item.item_count, item.owner_mismatch_count, item.reserved_count, item.other_active_mapping_count,
+      item.item_count, item.owner_mismatch_count, item.reserved_count, item.available_count, item.other_active_mapping_count,
       item.mapped_total::text as mapped_snapshot_total,
       item.mapped_total = w.requested_amount_usd and w.requested_amount_usd > 0
         and w.requested_amount_usd < 'Infinity'::numeric as mapped_total_matches,
@@ -246,6 +246,7 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       select count(*)::int as item_count,
         count(*) filter (where c.user_id is distinct from w.user_id)::int as owner_mismatch_count,
         count(*) filter (where ci.state = 'reserved_for_withdrawal')::int as reserved_count,
+        count(*) filter (where ci.state = 'available')::int as available_count,
         count(*) filter (where exists (
           select 1 from withdrawal_request_items om
           inner join withdrawal_requests ow on ow.id = om.withdrawal_request_id
@@ -275,6 +276,13 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     payoutExists: bool(row.payout_exists), supportedMethod: bool(row.supported_method),
     destinationComplete: bool(row.destination_complete),
   })
+  const rejectionEligibility = describeWithdrawalRejectionEligibility({
+    status: String(row.status), itemCount: count(row.item_count),
+    ownerMismatchCount: count(row.owner_mismatch_count), reservedItemCount: count(row.reserved_count),
+    otherActiveMappingCount: count(row.other_active_mapping_count),
+    mappedSnapshotTotalMatches: bool(row.mapped_total_matches), itemAmountsValid: bool(row.amounts_valid),
+    payoutExists: bool(row.payout_exists),
+  })
   const mappedItems = await db.execute<Record<string, unknown>>(sql`
     select ci.state, m.cashback_amount_usd::text as snapshot_amount,
       ci.cashback_amount::text as current_amount, ci.source_currency
@@ -295,9 +303,19 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     destination: maskIdentifier(row.payout_method === 'usdt_wallet' ? String(row.wallet_address ?? '') : String(row.phone_number ?? '')),
     network: row.wallet_network === null ? null : String(row.wallet_network), operator: row.mobile_operator === null ? null : String(row.mobile_operator),
     itemCount: count(row.item_count), currency: 'USD' as const, processingAt: iso(row.processing_at),
+    rejectedAt: iso(row.rejected_at),
     mappedSnapshotTotalUsd: decimal(row.mapped_snapshot_total), payoutExists: bool(row.payout_exists),
     startProcessingEligible: eligibility.eligible, processingEligibilityReason: eligibility.reasonCode,
-    consistencyWarnings: eligibility.warnings,
+    rejectionEligible: rejectionEligibility.eligible, rejectionEligibilityReason: rejectionEligibility.reasonCode,
+    cashbackReleased: String(row.status) === 'rejected'
+      && count(row.item_count) > 0
+      && count(row.available_count) === count(row.item_count)
+      && bool(row.mapped_total_matches)
+      && bool(row.amounts_valid)
+      && !bool(row.payout_exists),
+    consistencyWarnings: ['requested', 'processing'].includes(String(row.status))
+      ? Array.from(new Set([...eligibility.warnings, ...rejectionEligibility.warnings]))
+      : [],
     mappedItems: mappedItems.rows.map((item, index) => ({
       number: index + 1, state: String(item.state), snapshotAmountUsd: decimal(item.snapshot_amount),
       currentAmount: item.current_amount === null ? null : decimal(item.current_amount),
