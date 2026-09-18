@@ -6,6 +6,11 @@ import {
 import { getUserUsdCashbackBalance } from '../cashback/balance'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { withdrawalRequests } from '../db/schema'
+import {
+  addExactUsd,
+  isPositiveExactUsd,
+  normalizeExactUsd,
+} from './exact-decimal'
 
 export type WithdrawalPayoutMethod = 'usdt_wallet' | 'mobile_topup'
 export type WithdrawalRequestStatus =
@@ -37,8 +42,16 @@ export type WithdrawalDestination =
 
 export interface CreateWithdrawalRequestInput {
   userId: number
-  destination: WithdrawalDestination
+  destination?: WithdrawalDestination
+  allocations?: readonly WithdrawalAllocationInput[]
   expectedAmountUsd?: string
+}
+
+export interface WithdrawalAllocationInput {
+  paymentMethodId: number
+  amountUsd: string
+  destinationType: 'usdt_wallet' | 'mobile_topup'
+  destinationData: Record<string, string>
 }
 
 export type CreateWithdrawalRequestResultCode =
@@ -47,6 +60,7 @@ export type CreateWithdrawalRequestResultCode =
   | 'no_available_balance'
   | 'balance_changed'
   | 'active_request'
+  | 'invalid_allocations'
 
 export interface CreateWithdrawalRequestResult {
   successful: boolean
@@ -71,6 +85,12 @@ interface ReservationRow extends Record<string, unknown> {
   status: string
   requested_amount_usd: string
   item_count: number
+}
+
+interface NormalizedAllocationInput {
+  paymentMethodId: number
+  amountUsd: string
+  destinationData: Record<string, string>
 }
 
 interface ReleaseRow extends Record<string, unknown> {
@@ -181,7 +201,7 @@ export function normalizeWithdrawalExpectedAmountUsd(
   }
 
   const normalized = value.trim()
-  if (!/^(?:0|[1-9]\d{0,17})(?:\.\d{1,6})?$/.test(normalized)) {
+  if (!/^(?:0|[1-9]\d{0,17})(?:\.\d{1,18})?$/.test(normalized)) {
     throw new Error('expectedAmountUsd is invalid.')
   }
 
@@ -246,6 +266,63 @@ export function normalizeWithdrawalDestination(
   throw new Error('Payout method is not supported.')
 }
 
+export function normalizeWithdrawalAllocations(
+  allocations: readonly WithdrawalAllocationInput[],
+): NormalizedAllocationInput[] {
+  if (!Array.isArray(allocations) || allocations.length < 1 || allocations.length > 5) {
+    throw new Error('Between one and five payout allocations are required.')
+  }
+  const methodIds = new Set<number>()
+  const normalized = allocations.map((allocation) => {
+    if (
+      !allocation
+      || !Number.isSafeInteger(allocation.paymentMethodId)
+      || allocation.paymentMethodId <= 0
+      || methodIds.has(allocation.paymentMethodId)
+    ) throw new Error('Each payment method may be allocated once.')
+    const amountUsd = normalizeExactUsd(allocation.amountUsd)
+    if (!isPositiveExactUsd(amountUsd)) {
+      throw new Error('Allocation amounts must be positive.')
+    }
+    const destination = allocation.destinationType === 'usdt_wallet'
+      ? normalizeWithdrawalDestination({
+          payoutMethod: 'usdt_wallet',
+          walletAddress: allocation.destinationData.walletAddress,
+          walletNetwork: allocation.destinationData.walletNetwork,
+        })
+      : allocation.destinationType === 'mobile_topup'
+        ? normalizeWithdrawalDestination({
+            payoutMethod: 'mobile_topup',
+            phoneNumber: allocation.destinationData.phoneNumber,
+            mobileOperator: allocation.destinationData.mobileOperator,
+          })
+        : null
+    if (!destination) throw new Error('Allocation destination is unsupported.')
+    if (
+      destination.payoutMethod === 'mobile_topup'
+      && destination.mobileOperator === null
+    ) throw new Error('Mobile operator is required for this allocation.')
+    const destinationData: Record<string, string> =
+      destination.payoutMethod === 'usdt_wallet'
+        ? {
+            walletAddress: destination.walletAddress as string,
+            walletNetwork: destination.walletNetwork as string,
+          }
+        : {
+            phoneNumber: destination.phoneNumber as string,
+            mobileOperator: destination.mobileOperator as string,
+          }
+    methodIds.add(allocation.paymentMethodId)
+    return {
+      paymentMethodId: allocation.paymentMethodId,
+      amountUsd,
+      destinationData,
+    }
+  })
+  addExactUsd(normalized.map((allocation) => allocation.amountUsd))
+  return normalized
+}
+
 export async function hasActiveWithdrawalRequest(
   userId: number,
   env: DatabaseEnv,
@@ -279,7 +356,17 @@ export async function createWithdrawalRequest(
   env: WithdrawalEnv,
 ): Promise<CreateWithdrawalRequestResult> {
   const userId = normalizePositiveId(input.userId, 'userId')
-  const destination = normalizeWithdrawalDestination(input.destination)
+  const hasLegacyDestination = input.destination !== undefined
+  const hasAllocations = input.allocations !== undefined
+  if (hasLegacyDestination === hasAllocations) {
+    throw new Error('Provide either one legacy destination or payout allocations.')
+  }
+  const destination = input.destination === undefined
+    ? null
+    : normalizeWithdrawalDestination(input.destination)
+  const allocations = input.allocations === undefined
+    ? null
+    : normalizeWithdrawalAllocations(input.allocations)
   const expectedAmountUsd =
     input.expectedAmountUsd === undefined
       ? null
@@ -308,7 +395,200 @@ export async function createWithdrawalRequest(
 
   let reservation
   try {
-    reservation = await db.execute<ReservationRow>(sql`
+    if (allocations !== null) {
+      const allocationJson = JSON.stringify(allocations.map((allocation) => ({
+        payment_method_id: allocation.paymentMethodId,
+        amount_usd: allocation.amountUsd,
+        destination_data: allocation.destinationData,
+      })))
+      reservation = await db.execute<ReservationRow>(sql`
+      with input_allocations as materialized (
+        select
+          input.payment_method_id,
+          cast(input.amount_usd as numeric) as amount_usd,
+          input.destination_data
+        from jsonb_to_recordset(cast(${allocationJson} as jsonb)) as input(
+          payment_method_id integer,
+          amount_usd text,
+          destination_data jsonb
+        )
+      ),
+      selected_methods as materialized (
+        select
+          input.payment_method_id,
+          input.amount_usd,
+          input.destination_data,
+          method.code,
+          method.display_name,
+          method.payout_currency,
+          method.destination_type,
+          method.minimum_allocation_usd,
+          method.maximum_allocation_usd
+        from input_allocations input
+        inner join withdrawal_payment_methods method
+          on method.id = input.payment_method_id
+        where method.enabled = true
+          and method.destination_type in ('usdt_wallet', 'mobile_topup')
+        order by method.id
+        for key share of method
+      ),
+      allocation_stats as (
+        select
+          (select count(*)::integer from input_allocations) as input_count,
+          count(*)::integer as method_count,
+          count(distinct payment_method_id)::integer as distinct_method_count,
+          coalesce(sum(amount_usd), 0) as allocation_total,
+          coalesce(bool_and(
+            amount_usd > 0
+            and amount_usd >= minimum_allocation_usd
+            and (
+              maximum_allocation_usd is null
+              or amount_usd <= maximum_allocation_usd
+            )
+            and jsonb_typeof(destination_data) = 'object'
+            and (
+              (
+                destination_type = 'usdt_wallet'
+                and destination_data ?& array['walletAddress', 'walletNetwork']
+                and destination_data - array['walletAddress', 'walletNetwork'] = '{}'::jsonb
+                and length(btrim(destination_data->>'walletAddress')) between 8 and 256
+                and (destination_data->>'walletAddress') !~ '[[:space:]]'
+                and length(btrim(destination_data->>'walletNetwork')) between 2 and 64
+              )
+              or
+              (
+                destination_type = 'mobile_topup'
+                and destination_data ?& array['phoneNumber', 'mobileOperator']
+                and destination_data - array['phoneNumber', 'mobileOperator'] = '{}'::jsonb
+                and length(btrim(destination_data->>'phoneNumber')) between 6 and 32
+                and length(btrim(destination_data->>'mobileOperator')) between 1 and 100
+              )
+            )
+          ), false) as allocations_valid
+        from selected_methods
+      ),
+      eligible as materialized (
+        select item.id, item.cashback_amount
+        from cashback_items item
+        inner join cashback_claims claim on claim.id = item.claim_id
+        where claim.user_id = ${userId}
+          and item.state = 'available'
+          and item.source_currency = 'USD'
+          and item.cashback_amount is not null
+          and item.cashback_amount >= 0
+          and item.cashback_amount <> 'NaN'::numeric
+        order by item.id
+        for update of item
+      ),
+      totals as (
+        select count(*)::integer as item_count,
+          coalesce(sum(cashback_amount), 0) as requested_amount_usd
+        from eligible
+      ),
+      reservation_guard as (
+        select totals.item_count, totals.requested_amount_usd
+        from totals
+        cross join allocation_stats allocations
+        where totals.item_count > 0
+          and totals.requested_amount_usd >= cast(${minimumUsd} as numeric)
+          and allocations.input_count between 1 and 5
+          and allocations.method_count = allocations.input_count
+          and allocations.distinct_method_count = allocations.input_count
+          and allocations.allocations_valid
+          and allocations.allocation_total = totals.requested_amount_usd
+          and (
+            ${expectedAmountUsd === null}
+            or totals.requested_amount_usd = cast(${expectedAmountUsd ?? '0'} as numeric)
+          )
+          and not exists (
+            select 1 from withdrawal_requests active_request
+            where active_request.user_id = ${userId}
+              and active_request.status in ('requested', 'processing')
+          )
+      ),
+      created_request as (
+        insert into withdrawal_requests (
+          user_id,
+          status,
+          allocation_model,
+          requested_amount_usd,
+          payout_method
+        )
+        select ${userId}, 'requested', 'split',
+          guard.requested_amount_usd, 'allocations'
+        from reservation_guard guard
+        returning id, status, requested_amount_usd
+      ),
+      inserted_allocations as (
+        insert into withdrawal_payout_allocations (
+          withdrawal_request_id,
+          payment_method_id,
+          method_code_snapshot,
+          method_display_name_snapshot,
+          payout_currency_snapshot,
+          destination_type_snapshot,
+          destination_data,
+          amount_usd,
+          state
+        )
+        select
+          request.id,
+          allocation.payment_method_id,
+          allocation.code,
+          allocation.display_name,
+          allocation.payout_currency,
+          allocation.destination_type,
+          allocation.destination_data,
+          allocation.amount_usd,
+          'pending'
+        from created_request request
+        cross join selected_methods allocation
+        returning id
+      ),
+      reserved_items as (
+        update cashback_items item
+        set state = 'reserved_for_withdrawal', updated_at = now()
+        from eligible, created_request
+        where item.id = eligible.id and item.state = 'available'
+        returning item.id, item.cashback_amount
+      ),
+      inserted_mappings as (
+        insert into withdrawal_request_items (
+          withdrawal_request_id,
+          cashback_item_id,
+          cashback_amount_usd
+        )
+        select request.id, item.id, item.cashback_amount
+        from created_request request
+        cross join reserved_items item
+        returning cashback_item_id
+      ),
+      reservation_assertion as (
+        select 1 / case
+          when request.id is null then 1
+          when (select count(*) from reserved_items) = guard.item_count
+            and (select count(*) from inserted_mappings) = guard.item_count
+            and (select count(*) from inserted_allocations) = allocations.input_count
+          then 1 else 0 end as safety_check
+        from (select 1) singleton
+        left join reservation_guard guard on true
+        left join created_request request on true
+        cross join allocation_stats allocations
+      )
+      select
+        request.id as withdrawal_request_id,
+        request.status,
+        request.requested_amount_usd,
+        guard.item_count
+      from created_request request
+      cross join reservation_guard guard
+      where (select safety_check from reservation_assertion) = 1
+      `)
+    } else {
+      if (destination === null) {
+        throw new Error('Legacy payout destination is missing.')
+      }
+      reservation = await db.execute<ReservationRow>(sql`
     with eligible as materialized (
       select
         item.id,
@@ -415,6 +695,7 @@ export async function createWithdrawalRequest(
     cross join reservation_guard guard
     where (select safety_check from reservation_assertion) = 1
     `)
+    }
   } catch (error) {
     if (await hasActiveWithdrawalRequest(userId, env)) {
       const balance = await getUserUsdCashbackBalance(userId, env)
@@ -468,7 +749,11 @@ export async function createWithdrawalRequest(
     result: noAvailableBalance
       ? 'no_available_balance'
       : balance.canRequestWithdrawal && expectedAmountUsd !== null
-        ? 'balance_changed'
+        ? allocations !== null
+          && normalizeExactUsd(balance.availableUsd)
+            === normalizeExactUsd(expectedAmountUsd)
+          ? 'invalid_allocations'
+          : 'balance_changed'
         : 'below_minimum',
     withdrawalRequestId: null,
     requestedAmountUsd: null,

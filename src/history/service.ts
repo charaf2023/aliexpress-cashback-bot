@@ -3,6 +3,7 @@ import { createDatabase, type DatabaseEnv } from '../db/client'
 import {
   cashbackClaims,
   cashbackItems,
+  withdrawalPayoutAllocations,
   withdrawalRequests,
 } from '../db/schema'
 import type {
@@ -127,7 +128,24 @@ async function getCustomerOrderFromClaim(claim: { id: number; orderId: string; s
 
 export async function listCustomerWithdrawals(userId: number, env: CustomerHistoryEnv): Promise<CustomerWithdrawalHistoryItem[]> {
   const db = createDatabase(env)
-  const rows = await db.select({ amountUsd: withdrawalRequests.requestedAmountUsd, status: withdrawalRequests.status, method: withdrawalRequests.payoutMethod, network: withdrawalRequests.walletNetwork, wallet: withdrawalRequests.walletAddress, phone: withdrawalRequests.phoneNumber, requestedAt: withdrawalRequests.requestedAt })
+  const rows = await db.select({ id: withdrawalRequests.id, amountUsd: withdrawalRequests.requestedAmountUsd, status: withdrawalRequests.status, method: withdrawalRequests.payoutMethod, allocationModel: withdrawalRequests.allocationModel, network: withdrawalRequests.walletNetwork, wallet: withdrawalRequests.walletAddress, phone: withdrawalRequests.phoneNumber, requestedAt: withdrawalRequests.requestedAt })
     .from(withdrawalRequests).where(eq(withdrawalRequests.userId, userId)).orderBy(desc(withdrawalRequests.requestedAt)).limit(10)
-  return rows.map((row) => ({ amountUsd: normalizeDecimal(row.amountUsd) ?? '0', status: row.status as CustomerWithdrawalHistoryItem['status'], method: row.method as CustomerWithdrawalHistoryItem['method'], network: row.network ?? undefined, destination: row.method === 'usdt_wallet' ? row.wallet ?? '' : row.phone ?? '', requestedDate: formatDate(row.requestedAt) }))
+  const allocationRows = rows.length === 0 ? [] : await db.select({
+    withdrawalRequestId: withdrawalPayoutAllocations.withdrawalRequestId,
+    methodDisplayName: withdrawalPayoutAllocations.methodDisplayNameSnapshot,
+    amountUsd: withdrawalPayoutAllocations.amountUsd,
+    destinationType: withdrawalPayoutAllocations.destinationTypeSnapshot,
+    destinationData: withdrawalPayoutAllocations.destinationData,
+  }).from(withdrawalPayoutAllocations).where(inArray(withdrawalPayoutAllocations.withdrawalRequestId, rows.map(row => row.id)))
+  const byWithdrawal = new Map<number, CustomerWithdrawalHistoryItem['allocations']>()
+  for (const allocation of allocationRows) {
+    const data = allocation.destinationData && typeof allocation.destinationData === 'object' && !Array.isArray(allocation.destinationData)
+      ? allocation.destinationData as Record<string, unknown> : {}
+    const destination = allocation.destinationType === 'usdt_wallet' ? data.walletAddress : data.phoneNumber
+    const context = allocation.destinationType === 'usdt_wallet' ? data.walletNetwork : data.mobileOperator
+    const list = byWithdrawal.get(allocation.withdrawalRequestId) ?? []
+    list.push({ method: allocation.methodDisplayName, amountUsd: normalizeDecimal(allocation.amountUsd) ?? '0', destination: typeof destination === 'string' ? destination : '', context: typeof context === 'string' ? context : undefined })
+    byWithdrawal.set(allocation.withdrawalRequestId, list)
+  }
+  return rows.map((row) => ({ amountUsd: normalizeDecimal(row.amountUsd) ?? '0', status: row.status as CustomerWithdrawalHistoryItem['status'], method: row.method, network: row.network ?? undefined, destination: row.method === 'usdt_wallet' ? row.wallet ?? '' : row.phone ?? '', allocations: byWithdrawal.get(row.id), requestedDate: formatDate(row.requestedAt) }))
 }

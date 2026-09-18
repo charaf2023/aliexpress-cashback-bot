@@ -200,9 +200,9 @@ export async function listWithdrawals(input: PageInput, env: AdminReadEnv): Prom
       and (${input.userId === undefined} or user_id = ${userId})
   `)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select w.id, w.requested_amount_usd::text, w.payout_method, w.status, w.requested_at, w.updated_at,
+    select w.id, w.requested_amount_usd::text, w.payout_method, w.allocation_model, w.status, w.requested_at, w.updated_at,
       w.wallet_address, w.wallet_network, w.phone_number, w.mobile_operator, u.telegram_user_id,
-      item.item_count
+      item.item_count, allocation.allocation_count, allocation.method_summary
     from withdrawal_requests w
     inner join users u on u.id = w.user_id
     cross join lateral (
@@ -217,9 +217,10 @@ export async function listWithdrawals(input: PageInput, env: AdminReadEnv): Prom
     items: result.rows.map((row) => ({
       id: count(row.id), amountUsd: decimal(row.requested_amount_usd), method: String(row.payout_method), status: String(row.status),
       requestedAt: iso(row.requested_at), updatedAt: iso(row.updated_at), customer: maskIdentifier(String(row.telegram_user_id)),
-      destination: maskIdentifier(row.payout_method === 'usdt_wallet' ? String(row.wallet_address ?? '') : String(row.phone_number ?? '')),
+      destination: row.allocation_model === 'split' ? `${count(row.allocation_count)} masked destinations` : maskIdentifier(row.payout_method === 'usdt_wallet' ? String(row.wallet_address ?? '') : String(row.phone_number ?? '')),
       network: row.wallet_network === null ? null : String(row.wallet_network), operator: row.mobile_operator === null ? null : String(row.mobile_operator),
-      itemCount: count(row.item_count),
+      itemCount: count(row.item_count), allocationCount: count(row.allocation_count),
+      methodSummary: row.method_summary === null ? null : String(row.method_summary),
     })),
     page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0),
   }
@@ -228,7 +229,7 @@ export async function listWithdrawals(input: PageInput, env: AdminReadEnv): Prom
 export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select w.id, w.requested_amount_usd::text, w.payout_method, w.status, w.requested_at, w.updated_at, w.processing_at, w.rejected_at,
+    select w.id, w.requested_amount_usd::text, w.payout_method, w.allocation_model, w.status, w.requested_at, w.updated_at, w.processing_at, w.rejected_at,
       w.wallet_address, w.wallet_network, w.phone_number, w.mobile_operator, u.telegram_user_id,
       item.item_count, item.owner_mismatch_count, item.reserved_count, item.available_count, item.other_active_mapping_count,
       item.mapped_total::text as mapped_snapshot_total,
@@ -236,8 +237,10 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         and w.requested_amount_usd < 'Infinity'::numeric as mapped_total_matches,
       item.amounts_valid,
       exists (select 1 from withdrawal_payouts p where p.withdrawal_request_id = w.id) as payout_exists,
-      w.payout_method in ('usdt_wallet', 'mobile_topup') as supported_method,
-      case when w.payout_method = 'usdt_wallet' then
+      case when w.allocation_model = 'split' then allocation.valid
+        else w.payout_method in ('usdt_wallet', 'mobile_topup') end as supported_method,
+      case when w.allocation_model = 'split' then allocation.valid
+      when w.payout_method = 'usdt_wallet' then
         length(btrim(coalesce(w.wallet_address, ''))) >= 8 and length(btrim(coalesce(w.wallet_network, ''))) >= 2
       when w.payout_method = 'mobile_topup' then length(btrim(coalesce(w.phone_number, ''))) >= 6
       else false end as destination_complete
@@ -264,6 +267,20 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       inner join cashback_claims c on c.id = ci.claim_id
       where m.withdrawal_request_id = w.id
     ) item
+    cross join lateral (
+      select count(*) between 1 and 5
+        and coalesce(sum(a.amount_usd), 0) = w.requested_amount_usd
+        and count(*) filter (where a.state = 'pending') = count(*)
+        and count(*) filter (where
+          (a.destination_type_snapshot = 'usdt_wallet'
+            and length(btrim(coalesce(a.destination_data->>'walletNetwork',''))) >= 2
+            and length(btrim(coalesce(a.destination_data->>'walletAddress',''))) >= 8)
+          or (a.destination_type_snapshot = 'mobile_topup'
+            and length(btrim(coalesce(a.destination_data->>'phoneNumber',''))) >= 6
+            and length(btrim(coalesce(a.destination_data->>'mobileOperator',''))) >= 1)
+        ) = count(*) as valid
+      from withdrawal_payout_allocations a where a.withdrawal_request_id = w.id
+    ) allocation
     where w.id = ${id} limit 1
   `)
   const row = result.rows[0]
@@ -290,6 +307,21 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     inner join cashback_items ci on ci.id = m.cashback_item_id
     where m.withdrawal_request_id = ${id} order by ci.id
   `)
+  const allocations = await db.execute<Record<string, unknown>>(sql`
+    select id, method_code_snapshot, method_display_name_snapshot,
+      payout_currency_snapshot, destination_type_snapshot, amount_usd::text, state,
+      case
+        when destination_type_snapshot = 'usdt_wallet' then
+          ' " " " "' || right(coalesce(destination_data->>'walletAddress',''), 4)
+        when destination_type_snapshot = 'mobile_topup' then
+          ' " " " "' || right(coalesce(destination_data->>'phoneNumber',''), 4)
+        else 'Masked'
+      end as masked_destination,
+      case when destination_type_snapshot='usdt_wallet' then destination_data->>'walletNetwork'
+        when destination_type_snapshot='mobile_topup' then destination_data->>'mobileOperator'
+        else null end as destination_context
+    from withdrawal_payout_allocations where withdrawal_request_id=${id} order by id
+  `)
   const audit = await db.execute<Record<string, unknown>>(sql`
     select occurred_at, actor_email, actor_role, action_type, request_id,
       reason, outcome, before_state, after_state, error_category
@@ -300,7 +332,8 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
   return {
     id: count(row.id), amountUsd: decimal(row.requested_amount_usd), method: String(row.payout_method), status: String(row.status),
     requestedAt: iso(row.requested_at), updatedAt: iso(row.updated_at), customer: maskIdentifier(String(row.telegram_user_id)),
-    destination: maskIdentifier(row.payout_method === 'usdt_wallet' ? String(row.wallet_address ?? '') : String(row.phone_number ?? '')),
+    allocationModel: String(row.allocation_model),
+    destination: row.allocation_model === 'split' ? `${allocations.rows.length} masked destinations` : maskIdentifier(row.payout_method === 'usdt_wallet' ? String(row.wallet_address ?? '') : String(row.phone_number ?? '')),
     network: row.wallet_network === null ? null : String(row.wallet_network), operator: row.mobile_operator === null ? null : String(row.mobile_operator),
     itemCount: count(row.item_count), currency: 'USD' as const, processingAt: iso(row.processing_at),
     rejectedAt: iso(row.rejected_at),
@@ -320,6 +353,13 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       number: index + 1, state: String(item.state), snapshotAmountUsd: decimal(item.snapshot_amount),
       currentAmount: item.current_amount === null ? null : decimal(item.current_amount),
       currency: item.source_currency === null ? null : String(item.source_currency),
+    })),
+    allocations: allocations.rows.map(item => ({
+      id: count(item.id), methodCode: String(item.method_code_snapshot),
+      methodDisplayName: String(item.method_display_name_snapshot), payoutCurrency: String(item.payout_currency_snapshot),
+      destinationType: String(item.destination_type_snapshot), amountUsd: decimal(item.amount_usd),
+      state: String(item.state), destination: String(item.masked_destination),
+      destinationContext: item.destination_context === null ? null : String(item.destination_context),
     })),
     actionHistory: audit.rows.map(entry => ({
       occurredAt: iso(entry.occurred_at), actor: entry.actor_email === null ? 'Authenticated admin' : String(entry.actor_email),
@@ -494,6 +534,41 @@ export async function getAnalytics(env: AdminReadEnv) {
       amountUsd: decimal(row.amount_usd),
     })),
     withdrawalsByState: withdrawals.rows.map((row) => ({ status: String(row.status), count: count(row.count), amountUsd: decimal(row.amount_usd) })),
+  }
+}
+
+export async function listWithdrawalPaymentMethods(env: AdminReadEnv) {
+  const db = createDatabase(env)
+  const methods = await db.execute<Record<string, unknown>>(sql`
+    select id, code, display_name, enabled, payout_currency, display_order,
+      minimum_allocation_usd::text, maximum_allocation_usd::text,
+      destination_type, customer_instructions, admin_instructions,
+      created_at, updated_at
+    from withdrawal_payment_methods order by display_order, id
+  `)
+  const audit = await db.execute<Record<string, unknown>>(sql`
+    select occurred_at, actor_email, actor_role, action_type, target_reference,
+      request_id, reason, outcome, before_state, after_state
+    from admin_actions_api.withdrawal_method_action_audit_safe
+    order by occurred_at desc, request_id desc limit 100
+  `)
+  return {
+    methods: methods.rows.map(row => ({
+      id: count(row.id), code: String(row.code), displayName: String(row.display_name),
+      enabled: bool(row.enabled), payoutCurrency: String(row.payout_currency),
+      displayOrder: count(row.display_order), minimumAllocationUsd: decimal(row.minimum_allocation_usd),
+      maximumAllocationUsd: row.maximum_allocation_usd === null ? null : decimal(row.maximum_allocation_usd),
+      destinationType: String(row.destination_type), customerInstructions: String(row.customer_instructions),
+      adminInstructions: row.admin_instructions === null ? '' : String(row.admin_instructions),
+      createdAt: iso(row.created_at), updatedAt: iso(row.updated_at),
+    })),
+    audit: audit.rows.map(row => ({
+      occurredAt: iso(row.occurred_at), actor: row.actor_email === null ? 'Authenticated admin' : String(row.actor_email),
+      actorRole: String(row.actor_role), actionType: String(row.action_type), targetReference: String(row.target_reference),
+      requestId: String(row.request_id), reason: row.reason === null ? '' : String(row.reason), outcome: String(row.outcome),
+      beforeState: row.before_state === null ? null : String(row.before_state),
+      afterState: row.after_state === null ? null : String(row.after_state),
+    })),
   }
 }
 

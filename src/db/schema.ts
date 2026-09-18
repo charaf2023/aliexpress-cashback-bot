@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm'
 import {
+  boolean,
   index,
   integer,
+  jsonb,
   numeric,
   pgTable,
   pgSchema,
@@ -229,6 +231,40 @@ export const fundingBatchItems = pgTable(
   ],
 )
 
+export const withdrawalPaymentMethods = pgTable(
+  'withdrawal_payment_methods',
+  {
+    id: serial('id').primaryKey(),
+    code: text('code').notNull().unique(),
+    displayName: text('display_name').notNull(),
+    enabled: boolean('enabled').default(false).notNull(),
+    payoutCurrency: text('payout_currency').notNull(),
+    displayOrder: integer('display_order').default(0).notNull(),
+    minimumAllocationUsd: numeric('minimum_allocation_usd', {
+      mode: 'string',
+    }).notNull(),
+    maximumAllocationUsd: numeric('maximum_allocation_usd', {
+      mode: 'string',
+    }),
+    destinationType: text('destination_type').notNull(),
+    customerInstructions: text('customer_instructions').notNull(),
+    adminInstructions: text('admin_instructions'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('withdrawal_payment_methods_enabled_order_idx').on(
+      table.enabled,
+      table.displayOrder,
+      table.id,
+    ),
+  ],
+)
+
 export const withdrawalRequests = pgTable(
   'withdrawal_requests',
   {
@@ -237,6 +273,9 @@ export const withdrawalRequests = pgTable(
       .notNull()
       .references(() => users.id),
     status: text('status').default('requested').notNull(),
+    allocationModel: text('allocation_model')
+      .default('legacy_single')
+      .notNull(),
     requestedAmountUsd: numeric('requested_amount_usd', {
       mode: 'string',
     }).notNull(),
@@ -289,6 +328,16 @@ export const withdrawalDrafts = pgTable(
     expectedAmountUsd: numeric('expected_amount_usd', {
       mode: 'string',
     }),
+    currentPaymentMethodId: integer('current_payment_method_id')
+      .references(() => withdrawalPaymentMethods.id),
+    pendingAllocationAmountUsd: numeric(
+      'pending_allocation_amount_usd',
+      { mode: 'string' },
+    ),
+    allocationPlan: jsonb('allocation_plan')
+      .$type<unknown[]>()
+      .default(sql`'[]'::jsonb`)
+      .notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
@@ -330,6 +379,50 @@ export const withdrawalRequestItems = pgTable(
     index('withdrawal_request_items_cashback_item_id_idx').on(
       table.cashbackItemId,
     ),
+  ],
+)
+
+export const withdrawalPayoutAllocations = pgTable(
+  'withdrawal_payout_allocations',
+  {
+    id: serial('id').primaryKey(),
+    withdrawalRequestId: integer('withdrawal_request_id')
+      .notNull()
+      .references(() => withdrawalRequests.id),
+    paymentMethodId: integer('payment_method_id')
+      .notNull()
+      .references(() => withdrawalPaymentMethods.id),
+    methodCodeSnapshot: text('method_code_snapshot').notNull(),
+    methodDisplayNameSnapshot: text(
+      'method_display_name_snapshot',
+    ).notNull(),
+    payoutCurrencySnapshot: text('payout_currency_snapshot').notNull(),
+    destinationTypeSnapshot: text(
+      'destination_type_snapshot',
+    ).notNull(),
+    destinationData: jsonb('destination_data')
+      .$type<Record<string, string>>()
+      .notNull(),
+    amountUsd: numeric('amount_usd', { mode: 'string' }).notNull(),
+    state: text('state').default('pending').notNull(),
+    processingAt: timestamp('processing_at', { withTimezone: true }),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    failedAt: timestamp('failed_at', { withTimezone: true }),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex('withdrawal_payout_allocations_request_method_unique')
+      .on(table.withdrawalRequestId, table.paymentMethodId),
+    index('withdrawal_payout_allocations_request_id_idx').on(
+      table.withdrawalRequestId,
+    ),
+    index('withdrawal_payout_allocations_state_idx').on(table.state),
   ],
 )
 
@@ -425,6 +518,14 @@ export type FundingBatchItem = typeof fundingBatchItems.$inferSelect
 export type NewFundingBatchItem = typeof fundingBatchItems.$inferInsert
 export type WithdrawalRequest = typeof withdrawalRequests.$inferSelect
 export type NewWithdrawalRequest = typeof withdrawalRequests.$inferInsert
+export type WithdrawalPaymentMethod =
+  typeof withdrawalPaymentMethods.$inferSelect
+export type NewWithdrawalPaymentMethod =
+  typeof withdrawalPaymentMethods.$inferInsert
+export type WithdrawalPayoutAllocation =
+  typeof withdrawalPayoutAllocations.$inferSelect
+export type NewWithdrawalPayoutAllocation =
+  typeof withdrawalPayoutAllocations.$inferInsert
 export type WithdrawalRequestItem =
   typeof withdrawalRequestItems.$inferSelect
 export type NewWithdrawalRequestItem =

@@ -3,6 +3,7 @@ import { Link, NavLink, Route, Routes, useLocation, useParams, useSearchParams }
 import { adminGet, adminPost, AdminApiError, type PageResult } from './api'
 import { StartWithdrawalProcessing } from './StartWithdrawalProcessing'
 import { RejectWithdrawal } from './RejectWithdrawal'
+import { WithdrawalMethodsPage } from './WithdrawalMethodsPage'
 import {
   ADMIN_TIME_ZONE_LABEL,
   ANALYTICS_CASHBACK_SCOPE_LABEL,
@@ -188,6 +189,7 @@ interface WithdrawalDetail extends WithdrawalRow {
   startProcessingEligible:boolean;canStartProcessing:boolean;processingEligibilityReason:string
   rejectionEligible:boolean;canReject:boolean;rejectionEligibilityReason:string;cashbackReleased:boolean;consistencyWarnings:string[]
   mappedItems:Array<{number:number;state:string;snapshotAmountUsd:string;currentAmount:string|null;currency:string|null}>
+  allocationModel:string;allocations:Array<{id:number;methodCode:string;methodDisplayName:string;payoutCurrency:string;destinationType:string;amountUsd:string;state:string;destination:string;destinationContext:string|null}>
   actionHistory:NotificationAuditEntry[]
 }
 function WithdrawalDetailPage(){
@@ -214,6 +216,9 @@ function WithdrawalDetailPage(){
       <RejectWithdrawal key={'reject-'+data.id} withdrawal={data} onRefresh={text=>{setMessage(text);setRefreshKey(value=>value+1)}}/>
       <section className="status-panel block"><h2>Mapped cashback</h2>{data.mappedItems.length===0?<InlineEmpty text="No mapped cashback items."/>:<DataTable heads={['Item','Current state','Snapshot (USD)','Current amount']}>
         {data.mappedItems.map(item=><tr key={item.number}><td>{item.number}</td><td><Badge domain="cashback" value={item.state}/></td><td>{usd(item.snapshotAmountUsd)}</td><td>{formatAdminAmount(item.currentAmount,item.currency)}</td></tr>)}
+      </DataTable>}</section>
+      <section className="status-panel block"><h2>Payout allocations</h2>{data.allocations.length===0?<InlineEmpty text={data.allocationModel==='legacy_single'?'Historical single-method withdrawal.':'No payout allocations.'}/>:<DataTable heads={['Method','Amount (USD)','Payout currency','State','Masked destination','Network / operator']}>
+        {data.allocations.map(item=><tr key={item.id}><td>{item.methodDisplayName}</td><td>{usd(item.amountUsd)}</td><td>{item.payoutCurrency}</td><td>{item.state}</td><td>{item.destination}</td><td>{item.destinationContext??EMPTY_VALUE}</td></tr>)}
       </DataTable>}</section>
       <section className="status-panel block"><h2>Admin withdrawal history</h2>{data.actionHistory.length===0?<InlineEmpty text="No web-admin withdrawal action recorded."/>:<DataTable heads={['Time','Actor','Role','Outcome','Reason','Before','After','Reference']}>
         {data.actionHistory.map(entry=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
@@ -457,7 +462,7 @@ function AnalyticsPage(){
 }
 
 interface SettingsData{targetMarket:string;customerCashbackSharePercent:string;minimumWithdrawalUsd:string;mode:string}
-function SettingsPage(){const state=useApi<SettingsData>('/api/admin/settings');return <><PageHeading title="Settings" description="Informational configuration; editing is disabled."/><AsyncState state={state}>{(data)=><DetailGrid items={[['Target market',data.targetMarket],['Customer cashback share',`${data.customerCashbackSharePercent}%`],['Minimum withdrawal',usd(data.minimumWithdrawalUsd)],['Admin mode','Guarded notifications and withdrawal processing']]}/>}</AsyncState></>}
+function SettingsPage(){const state=useApi<SettingsData>('/api/admin/settings');return <><PageHeading title="Settings" description="Core settings are informational; withdrawal methods use guarded finance actions."/><AsyncState state={state}>{(data)=><DetailGrid items={[['Target market',data.targetMarket],['Customer cashback share',`${data.customerCashbackSharePercent}%`],['Minimum withdrawal',usd(data.minimumWithdrawalUsd)],['Admin mode','Guarded notifications, withdrawals, and payment methods']]}/>}</AsyncState><WithdrawalMethodsPage/></>}
 
 function DetailGrid({items}:{items:Array<[string,string]>}){return <section className="detail-grid">{items.map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</section>}
 function Badge({domain,value}:{domain:AdminStatusDomain;value:string}){

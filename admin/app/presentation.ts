@@ -128,6 +128,7 @@ export function notificationEventLabel(value: string): string {
 }
 
 export function payoutMethodLabel(value: string): string {
+  if (value === 'allocations') return 'Split allocation'
   if (value === 'usdt_wallet') return 'USDT Wallet'
   if (value === 'mobile_topup') return 'Mobile Top-up'
   return adminStatus('withdrawal', value).label

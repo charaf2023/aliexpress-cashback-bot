@@ -120,6 +120,27 @@
       "when": 1789513200000,
       "tag": "0016_reject_requested_withdrawal",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1789686000000,
+      "tag": "0017_flexible_withdrawal_methods",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1789689600000,
+      "tag": "0018_withdrawal_method_admin",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1789693200000,
+      "tag": "0019_split_withdrawal_processing",
+      "breakpoints": true
     }
   ]
 }

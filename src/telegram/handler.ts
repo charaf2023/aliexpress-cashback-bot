@@ -39,22 +39,31 @@ import type { DatabaseEnv } from '../db/client'
 import type { WithdrawalDraft } from '../db/schema'
 import { findOrCreateTelegramUser } from '../users/service'
 import {
-  chooseWithdrawalMethod,
+  completeMobileDraftAllocation,
+  completeUsdtDraftAllocation,
   deleteWithdrawalDraft,
   getWithdrawalDraftForUser,
-  resetWithdrawalDraft,
-  saveMobileOperatorAndConfirmAmount,
-  saveMobilePhoneNumber,
-  saveUsdtAddressAndConfirmAmount,
-  saveUsdtNetwork,
-  updateWithdrawalDraftExpectedAmount,
+  parseWithdrawalDraftAllocations,
+  resetWithdrawalAllocationDraft,
+  restartWithdrawalDraftAllocations,
+  saveAllocationMobileNumber,
+  saveAllocationUsdtNetwork,
+  saveWithdrawalDraftAllocationAmount,
+  startWithdrawalDraftAllocation,
+  withdrawalDraftRemainingUsd,
 } from '../withdrawals/drafts'
+import {
+  getEnabledPaymentMethod,
+  getEnabledPaymentMethodByCode,
+  listEnabledPaymentMethods,
+  type CustomerPaymentMethod,
+} from '../withdrawals/payment-methods'
+import { compareExactUsd } from '../withdrawals/exact-decimal'
 import {
   createWithdrawalRequest,
   hasActiveWithdrawalRequest,
   type CreateWithdrawalRequestInput,
   type CreateWithdrawalRequestResult,
-  type WithdrawalDestination,
   type WithdrawalEnv,
 } from '../withdrawals/service'
 import {
@@ -127,20 +136,6 @@ export const TELEGRAM_WITHDRAWAL_NO_DRAFT_TEXT =
 export const TELEGRAM_ORDER_NOT_FOUND_TEXT =
   "⚠️ I couldn't find that cashback order in your account.\n\nCheck the Order ID and try again."
 
-const WITHDRAWAL_METHOD_KEYBOARD: TelegramInlineKeyboardMarkup = {
-  inline_keyboard: [
-    [{ text: 'USDT Wallet', callback_data: 'withdraw:usdt' }],
-    [{ text: 'Mobile Top-up', callback_data: 'withdraw:topup' }],
-  ],
-}
-
-export const WITHDRAWAL_ENTRY_KEYBOARD: TelegramInlineKeyboardMarkup = {
-  inline_keyboard: [
-    [{ text: 'USDT', callback_data: 'withdraw:usdt' }, { text: 'Mobile Top-up', callback_data: 'withdraw:topup' }],
-    [{ text: 'Withdrawals', callback_data: 'nav:withdrawals' }, { text: 'Main Menu', callback_data: 'nav:home' }],
-  ],
-}
-
 export const WITHDRAWAL_CANCEL_KEYBOARD: TelegramInlineKeyboardMarkup = {
   inline_keyboard: [[{ text: '\u274C Cancel Withdrawal', callback_data: 'withdraw:cancel' }]],
 }
@@ -200,6 +195,7 @@ const WITHDRAWAL_CONFIRM_KEYBOARD: TelegramInlineKeyboardMarkup = {
   inline_keyboard: [
     [
       { text: '\u2705 Confirm', callback_data: 'withdraw:confirm' },
+      { text: 'Edit', callback_data: 'withdraw:edit' },
       { text: '\u274C Cancel', callback_data: 'withdraw:cancel' },
     ],
   ],
@@ -241,6 +237,8 @@ export interface TelegramUpdateResult {
     | 'claim_already_claimed'
     | 'claim_error'
     | 'withdrawal_choose_method'
+    | 'withdrawal_enter_allocation_amount'
+    | 'withdrawal_add_method'
     | 'withdrawal_enter_usdt_network'
     | 'withdrawal_enter_usdt_address'
     | 'withdrawal_enter_phone_number'
@@ -250,6 +248,7 @@ export interface TelegramUpdateResult {
     | 'withdrawal_below_minimum'
     | 'withdrawal_active_request'
     | 'withdrawal_balance_changed_reconfirm'
+    | 'withdrawal_balance_changed_reallocate'
     | 'withdrawal_cancelled'
     | 'withdrawal_expired'
     | 'withdrawal_no_draft'
@@ -372,60 +371,86 @@ function createChooseMethodText(balance: UserUsdCashbackBalance): string {
   return `Withdraw Cashback\n\nAvailable to withdraw: $${formatUsdForDisplay(balance.availableUsd)}\n\nChoose how you'd like to receive it:`
 }
 
-function payoutMethodLabel(draft: WithdrawalDraft): string {
-  if (draft.payoutMethod === 'usdt_wallet') {
-    return 'USDT Wallet'
-  }
-  if (draft.payoutMethod === 'mobile_topup') {
-    return 'Mobile Top-up'
-  }
-
-  throw new Error('Withdrawal payout method is invalid.')
-}
-
 function createConfirmationText(draft: WithdrawalDraft): string {
   if (!draft.expectedAmountUsd) {
     throw new Error('Withdrawal confirmation amount is missing.')
   }
-
-  return `Confirm withdrawal\n\nAmount: $${formatUsdForDisplay(draft.expectedAmountUsd)} USD\nMethod: ${payoutMethodLabel(draft)}\n\nYour full available cashback balance will be reserved for this withdrawal request.`
+  const allocations = parseWithdrawalDraftAllocations(draft.allocationPlan)
+  if (allocations.length === 0 || compareExactUsd(withdrawalDraftRemainingUsd(draft), '0') !== 0) {
+    throw new Error('Withdrawal allocations are incomplete.')
+  }
+  const lines = allocations.map((allocation) =>
+    `${allocation.displayName}: $${formatUsdForDisplay(allocation.amountUsd)}`,
+  )
+  return `Confirm withdrawal\n\n${lines.join('\n')}\n\nTOTAL: $${formatUsdForDisplay(draft.expectedAmountUsd)} USD\nRemaining: $0.00\n\nYour full available cashback balance will be reserved for this withdrawal request.`
 }
 
 function createRequestedText(
   amountUsd: string,
-  payoutMethod: WithdrawalDraft['payoutMethod'],
+  draft: WithdrawalDraft,
 ): string {
-  const method =
-    payoutMethod === 'usdt_wallet' ? 'USDT Wallet' : 'Mobile Top-up'
-  return `\u2705 Withdrawal request received.\n\nAmount: $${formatUsdForDisplay(amountUsd)} USD\nMethod: ${method}\nStatus: Requested\n\nYour cashback has been reserved while the payout is reviewed.`
+  const methods = parseWithdrawalDraftAllocations(draft.allocationPlan)
+    .map((allocation) => `${allocation.displayName}: $${formatUsdForDisplay(allocation.amountUsd)}`)
+    .join('\n')
+  return `\u2705 Withdrawal request received.\n\nAmount: $${formatUsdForDisplay(amountUsd)} USD\n${methods}\nStatus: Requested\n\nYour full available cashback balance has been reserved while the payout is reviewed.`
 }
 
-function destinationFromDraft(draft: WithdrawalDraft): WithdrawalDestination {
-  if (
-    draft.payoutMethod === 'usdt_wallet' &&
-    draft.walletNetwork &&
-    draft.walletAddress
-  ) {
-    return {
-      payoutMethod: 'usdt_wallet',
-      walletNetwork: draft.walletNetwork,
-      walletAddress: draft.walletAddress,
-    }
+function methodKeyboard(
+  methods: readonly CustomerPaymentMethod[],
+  draft: WithdrawalDraft,
+): TelegramInlineKeyboardMarkup {
+  const used = new Set(parseWithdrawalDraftAllocations(draft.allocationPlan)
+    .map((allocation) => allocation.paymentMethodId))
+  const hasAllocations = used.size > 0
+  const remaining = withdrawalDraftRemainingUsd(draft)
+  const buttons = methods
+    .filter((method) => !used.has(method.id)
+      && compareExactUsd(method.minimumAllocationUsd, remaining) <= 0)
+    .map((method) => [{ text: method.displayName, callback_data: `withdraw:method:${method.id}` }])
+  return {
+    inline_keyboard: [
+      ...buttons,
+      ...(hasAllocations ? [[{ text: 'Edit allocations', callback_data: 'withdraw:edit' }]] : []),
+      [{ text: '\u274C Cancel Withdrawal', callback_data: 'withdraw:cancel' }],
+    ],
   }
+}
 
-  if (
-    draft.payoutMethod === 'mobile_topup' &&
-    draft.phoneNumber &&
-    draft.mobileOperator
-  ) {
-    return {
-      payoutMethod: 'mobile_topup',
-      phoneNumber: draft.phoneNumber,
-      mobileOperator: draft.mobileOperator,
-    }
+function allocationProgressText(draft: WithdrawalDraft): string {
+  const allocations = parseWithdrawalDraftAllocations(draft.allocationPlan)
+  const summary = allocations.length === 0
+    ? 'No payout allocations yet.'
+    : allocations.map((allocation) =>
+      `${allocation.displayName}: $${formatUsdForDisplay(allocation.amountUsd)}`,
+    ).join('\n')
+  return `Withdrawal allocation\n\n${summary}\n\nRemaining: $${formatUsdForDisplay(withdrawalDraftRemainingUsd(draft))}\n\nChoose another payment method:`
+}
+
+async function sendMethodChoice(
+  chatId: string,
+  draft: WithdrawalDraft,
+  env: TelegramHandlerEnv,
+  transport: TelegramMessageTransport,
+): Promise<void> {
+  const methods = await listEnabledPaymentMethods(env)
+  const keyboard = methodKeyboard(methods, draft)
+  if (keyboard.inline_keyboard.length === 1) {
+    throw new Error('No enabled payment method can cover the remaining amount.')
   }
+  await transport.sendMessage(chatId, allocationProgressText(draft), { replyMarkup: keyboard })
+}
 
-  throw new Error('Withdrawal destination is incomplete.')
+async function callbackPaymentMethod(
+  data: string | undefined,
+  env: TelegramHandlerEnv,
+): Promise<CustomerPaymentMethod | null> {
+  if (!data) return null
+  const match = /^withdraw:method:(\d+)$/.exec(data)
+  const methodId = match?.[1]
+  if (methodId) return getEnabledPaymentMethod(Number(methodId), env)
+  if (data === 'withdraw:usdt') return getEnabledPaymentMethodByCode('usdt_wallet', env)
+  if (data === 'withdraw:topup') return getEnabledPaymentMethodByCode('mobile_topup', env)
+  return null
 }
 
 async function safelyAnswerCallbackQuery(
@@ -479,36 +504,35 @@ async function handleWithdrawalCallback(
     return result('withdrawal_cancelled')
   }
 
-  if (callback.data === 'withdraw:usdt') {
+  if (callback.data === 'withdraw:edit') {
     try {
-      await chooseWithdrawalMethod(userId, 'usdt_wallet', env)
+      if (!draft.expectedAmountUsd) throw new Error('Missing full balance.')
+      const updated = await restartWithdrawalDraftAllocations(userId, draft.expectedAmountUsd, env)
+      await sendMethodChoice(chatId, updated, env, transport)
+      return result('withdrawal_choose_method')
     } catch {
       await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ERROR_TEXT)
       return result('withdrawal_error')
     }
-
-    await transport.sendMessage(
-      chatId,
-      'Send the USDT network you want to use. Examples: TRC20, BEP20, or ERC20.',
-      { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD },
-    )
-    return result('withdrawal_enter_usdt_network')
   }
 
-  if (callback.data === 'withdraw:topup') {
+  const method = await callbackPaymentMethod(callback.data, env)
+  if (method) {
     try {
-      await chooseWithdrawalMethod(userId, 'mobile_topup', env)
+      const updated = await startWithdrawalDraftAllocation(userId, method, env)
+      const maximum = method.maximumAllocationUsd
+        ? ` Maximum: $${formatUsdForDisplay(method.maximumAllocationUsd)}.`
+        : ''
+      await transport.sendMessage(
+        chatId,
+        `Enter the USD amount for ${method.displayName}.\n\nRemaining: $${formatUsdForDisplay(withdrawalDraftRemainingUsd(updated))}\nMinimum: $${formatUsdForDisplay(method.minimumAllocationUsd)}.${maximum}`,
+        { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD },
+      )
+      return result('withdrawal_enter_allocation_amount')
     } catch {
-      await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ERROR_TEXT)
-      return result('withdrawal_error')
+      await transport.sendMessage(chatId, 'That payment method is unavailable or cannot be added to this withdrawal.')
+      return result('withdrawal_invalid_input')
     }
-
-    await transport.sendMessage(
-      chatId,
-      'Send the phone number you want to top up.',
-      { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD },
-    )
-    return result('withdrawal_enter_phone_number')
   }
 
   if (callback.data !== 'withdraw:confirm' || draft.stage !== 'confirm') {
@@ -535,13 +559,14 @@ async function handleWithdrawalCallback(
       draft.expectedAmountUsd,
     )
   ) {
-    const updated = await updateWithdrawalDraftExpectedAmount(
+    const updated = await restartWithdrawalDraftAllocations(
       userId,
       balance.availableUsd,
       env,
     )
-    await sendConfirmation(chatId, updated, transport)
-    return result('withdrawal_balance_changed_reconfirm')
+    await transport.sendMessage(chatId, 'Your available balance changed. Please allocate the new full balance again.')
+    await sendMethodChoice(chatId, updated, env, transport)
+    return result('withdrawal_balance_changed_reallocate')
   }
 
   let requestResult: CreateWithdrawalRequestResult
@@ -549,7 +574,12 @@ async function handleWithdrawalCallback(
     requestResult = await withdrawalRequestService(
       {
         userId,
-        destination: destinationFromDraft(draft),
+        allocations: parseWithdrawalDraftAllocations(draft.allocationPlan).map((allocation) => ({
+          paymentMethodId: allocation.paymentMethodId,
+          amountUsd: allocation.amountUsd,
+          destinationType: allocation.destinationType,
+          destinationData: allocation.destinationData,
+        })),
         expectedAmountUsd: draft.expectedAmountUsd,
       },
       env,
@@ -568,7 +598,7 @@ async function handleWithdrawalCallback(
       chatId,
       createRequestedText(
         requestResult.requestedAmountUsd,
-        draft.payoutMethod,
+        draft,
       ),
       { replyMarkup: MAIN_MENU_KEYBOARD },
     )
@@ -576,13 +606,21 @@ async function handleWithdrawalCallback(
   }
 
   if (requestResult.result === 'balance_changed') {
-    const updated = await updateWithdrawalDraftExpectedAmount(
+    const updated = await restartWithdrawalDraftAllocations(
       userId,
       requestResult.availableUsd,
       env,
     )
-    await sendConfirmation(chatId, updated, transport)
-    return result('withdrawal_balance_changed_reconfirm')
+    await transport.sendMessage(chatId, 'Your available balance changed. Please allocate the new full balance again.')
+    await sendMethodChoice(chatId, updated, env, transport)
+    return result('withdrawal_balance_changed_reallocate')
+  }
+
+  if (requestResult.result === 'invalid_allocations') {
+    const updated = await restartWithdrawalDraftAllocations(userId, balance.availableUsd, env)
+    await transport.sendMessage(chatId, 'The payment-method configuration changed. Please allocate your withdrawal again.')
+    await sendMethodChoice(chatId, updated, env, transport)
+    return result('withdrawal_balance_changed_reallocate')
   }
 
   if (requestResult.result === 'active_request') {
@@ -607,11 +645,7 @@ async function handleWithdrawalConversationInput(
   balanceService: CashbackBalanceService,
 ): Promise<TelegramUpdateResult> {
   if (draft.stage === 'choose_method') {
-    await transport.sendMessage(
-      chatId,
-      'Choose a payout method using the buttons below.',
-      { replyMarkup: WITHDRAWAL_METHOD_KEYBOARD },
-    )
+    await sendMethodChoice(chatId, draft, env, transport)
     return result('withdrawal_choose_method')
   }
 
@@ -621,8 +655,24 @@ async function handleWithdrawalConversationInput(
   }
 
   try {
+    if (draft.stage === 'enter_allocation_amount') {
+      if (!draft.currentPaymentMethodId) throw new Error('Missing payment method.')
+      const method = await getEnabledPaymentMethod(draft.currentPaymentMethodId, env)
+      if (!method) throw new Error('Payment method is no longer enabled.')
+      await saveWithdrawalDraftAllocationAmount(userId, text, method, env)
+      if (method.destinationType === 'usdt_wallet') {
+        await transport.sendMessage(chatId, 'Send the USDT network you want to use. Examples: TRC20, BEP20, or ERC20.', { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD })
+        return result('withdrawal_enter_usdt_network')
+      }
+      await transport.sendMessage(chatId, 'Send the phone number you want to top up.', { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD })
+      return result('withdrawal_enter_phone_number')
+    }
+
     if (draft.stage === 'enter_usdt_network') {
-      await saveUsdtNetwork(userId, text, env)
+      if (!draft.currentPaymentMethodId) throw new Error('Missing payment method.')
+      const method = await getEnabledPaymentMethod(draft.currentPaymentMethodId, env)
+      if (!method || method.destinationType !== 'usdt_wallet') throw new Error('Payment method is unavailable.')
+      await saveAllocationUsdtNetwork(userId, text, method, env)
       await transport.sendMessage(
         chatId,
         'Now send your USDT wallet address.',
@@ -632,7 +682,10 @@ async function handleWithdrawalConversationInput(
     }
 
     if (draft.stage === 'enter_phone_number') {
-      await saveMobilePhoneNumber(userId, text, env)
+      if (!draft.currentPaymentMethodId) throw new Error('Missing payment method.')
+      const method = await getEnabledPaymentMethod(draft.currentPaymentMethodId, env)
+      if (!method || method.destinationType !== 'mobile_topup') throw new Error('Payment method is unavailable.')
+      await saveAllocationMobileNumber(userId, text, method, env)
       await transport.sendMessage(chatId, 'Now send your mobile operator.', { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD })
       return result('withdrawal_enter_mobile_operator')
     }
@@ -641,33 +694,24 @@ async function handleWithdrawalConversationInput(
       draft.stage === 'enter_usdt_address' ||
       draft.stage === 'enter_mobile_operator'
     ) {
-      const balance = await balanceService(userId, env)
-      if (!balance.canRequestWithdrawal) {
-        await deleteWithdrawalDraft(userId, env)
-        await transport.sendMessage(chatId, createBelowMinimumText(balance), { replyMarkup: WITHDRAWAL_BELOW_MINIMUM_KEYBOARD })
-        return result('withdrawal_below_minimum')
+      if (!draft.currentPaymentMethodId) throw new Error('Missing payment method.')
+      const method = await getEnabledPaymentMethod(draft.currentPaymentMethodId, env)
+      if (!method) throw new Error('Payment method is no longer enabled.')
+      const updated = draft.stage === 'enter_usdt_address'
+        ? await completeUsdtDraftAllocation(userId, text, method, env)
+        : await completeMobileDraftAllocation(userId, text, method, env)
+      if (updated.stage === 'confirm') {
+        await sendConfirmation(chatId, updated, transport)
+        return result('withdrawal_confirm')
       }
-
-      const updated =
-        draft.stage === 'enter_usdt_address'
-          ? await saveUsdtAddressAndConfirmAmount(
-              userId,
-              text,
-              balance.availableUsd,
-              env,
-            )
-          : await saveMobileOperatorAndConfirmAmount(
-              userId,
-              text,
-              balance.availableUsd,
-              env,
-            )
-      await sendConfirmation(chatId, updated, transport)
-      return result('withdrawal_confirm')
+      await sendMethodChoice(chatId, updated, env, transport)
+      return result('withdrawal_add_method')
     }
   } catch {
     const prompt =
-      draft.stage === 'enter_usdt_network'
+      draft.stage === 'enter_allocation_amount'
+        ? 'Enter a valid positive USD amount within this method\'s limits and the remaining balance.'
+        : draft.stage === 'enter_usdt_network'
         ? 'Send a valid non-empty USDT network name.'
         : draft.stage === 'enter_usdt_address'
           ? 'Send a valid USDT wallet address without spaces.'
@@ -1269,12 +1313,13 @@ export async function handleTelegramUpdate(
         return result('withdrawal_below_minimum')
       }
 
-      await resetWithdrawalDraft(telegramUser.id, env)
-      await messageTransport.sendMessage(
-        chatId,
-        createChooseMethodText(balance),
-        { replyMarkup: WITHDRAWAL_ENTRY_KEYBOARD },
+      const draft = await resetWithdrawalAllocationDraft(
+        telegramUser.id,
+        balance.availableUsd,
+        env,
       )
+      await messageTransport.sendMessage(chatId, createChooseMethodText(balance))
+      await sendMethodChoice(chatId, draft, env, messageTransport)
       return result('withdrawal_choose_method')
     } catch {
       await messageTransport.sendMessage(

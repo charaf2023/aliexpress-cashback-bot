@@ -5,6 +5,17 @@ import {
   type WithdrawalDraft,
 } from '../db/schema'
 import {
+  addExactUsd,
+  compareExactUsd,
+  isPositiveExactUsd,
+  normalizeExactUsd,
+  subtractExactUsd,
+} from './exact-decimal'
+import type {
+  CustomerPaymentMethod,
+  SupportedDestinationType,
+} from './payment-methods'
+import {
   normalizeMobileOperator,
   normalizeMobilePhoneNumber,
   normalizeUsdtNetwork,
@@ -26,6 +37,15 @@ export type WithdrawalDraftStage =
 export interface WithdrawalDraftLookup {
   draft: WithdrawalDraft | null
   expired: boolean
+}
+
+export interface WithdrawalDraftAllocation {
+  paymentMethodId: number
+  methodCode: string
+  displayName: string
+  amountUsd: string
+  destinationType: SupportedDestinationType
+  destinationData: Record<string, string>
 }
 
 function normalizeUserId(userId: number): number {
@@ -106,6 +126,9 @@ export async function resetWithdrawalDraft(
         phoneNumber: null,
         mobileOperator: null,
         expectedAmountUsd: null,
+        currentPaymentMethodId: null,
+        pendingAllocationAmountUsd: null,
+        allocationPlan: [],
         expiresAt: nextExpiry(),
         updatedAt: new Date(),
       },
@@ -117,6 +140,362 @@ export async function resetWithdrawalDraft(
   }
 
   return draft
+}
+
+function safeDestinationData(value: unknown): Record<string, string> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const entries = Object.entries(value)
+  if (
+    entries.length < 1
+    || entries.some(([key, item]) =>
+      !/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(key)
+      || typeof item !== 'string'
+      || item.trim().length < 1
+      || item.length > 256
+      || /[\u0000-\u001f\u007f]/.test(item))
+  ) return null
+  return Object.fromEntries(
+    entries.map(([key, item]) => [key, (item as string).trim()]),
+  )
+}
+
+export function parseWithdrawalDraftAllocations(
+  value: unknown,
+): WithdrawalDraftAllocation[] {
+  if (!Array.isArray(value) || value.length > 5) return []
+  const parsed: WithdrawalDraftAllocation[] = []
+  const methodIds = new Set<number>()
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+    const row = item as Record<string, unknown>
+    const paymentMethodId = row.paymentMethodId
+    const destinationType = row.destinationType
+    const destinationData = safeDestinationData(row.destinationData)
+    if (
+      !Number.isSafeInteger(paymentMethodId)
+      || (paymentMethodId as number) <= 0
+      || methodIds.has(paymentMethodId as number)
+      || typeof row.methodCode !== 'string'
+      || !/^[a-z][a-z0-9_]{1,31}$/.test(row.methodCode)
+      || typeof row.displayName !== 'string'
+      || row.displayName.trim().length < 1
+      || row.displayName.length > 80
+      || (destinationType !== 'usdt_wallet'
+        && destinationType !== 'mobile_topup')
+      || destinationData === null
+    ) return []
+    let amountUsd: string
+    try {
+      amountUsd = normalizeExactUsd(row.amountUsd)
+      if (!isPositiveExactUsd(amountUsd)) return []
+    } catch {
+      return []
+    }
+    methodIds.add(paymentMethodId as number)
+    parsed.push({
+      paymentMethodId: paymentMethodId as number,
+      methodCode: row.methodCode,
+      displayName: row.displayName.trim(),
+      amountUsd,
+      destinationType,
+      destinationData,
+    })
+  }
+  return parsed
+}
+
+export function withdrawalDraftRemainingUsd(
+  draft: WithdrawalDraft,
+): string {
+  if (!draft.expectedAmountUsd) throw new Error('Draft amount is missing.')
+  const allocations = parseWithdrawalDraftAllocations(draft.allocationPlan)
+  if (
+    Array.isArray(draft.allocationPlan)
+    && draft.allocationPlan.length !== allocations.length
+  ) throw new Error('Draft allocations are invalid.')
+  return subtractExactUsd(
+    normalizeExactUsd(draft.expectedAmountUsd),
+    addExactUsd(allocations.map((allocation) => allocation.amountUsd)),
+  )
+}
+
+export async function resetWithdrawalAllocationDraft(
+  userId: number,
+  expectedAmountUsd: string,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  const normalizedUserId = normalizeUserId(userId)
+  const amount = normalizeWithdrawalExpectedAmountUsd(expectedAmountUsd)
+  const db = createDatabase(env)
+  const [draft] = await db
+    .insert(withdrawalDrafts)
+    .values({
+      userId: normalizedUserId,
+      stage: 'choose_method',
+      expectedAmountUsd: amount,
+      allocationPlan: [],
+      expiresAt: nextExpiry(),
+    })
+    .onConflictDoUpdate({
+      target: withdrawalDrafts.userId,
+      set: {
+        stage: 'choose_method',
+        payoutMethod: null,
+        walletNetwork: null,
+        walletAddress: null,
+        phoneNumber: null,
+        mobileOperator: null,
+        expectedAmountUsd: amount,
+        currentPaymentMethodId: null,
+        pendingAllocationAmountUsd: null,
+        allocationPlan: [],
+        expiresAt: nextExpiry(),
+        updatedAt: new Date(),
+      },
+    })
+    .returning()
+  if (!draft) throw new Error('Withdrawal draft could not be created.')
+  return draft
+}
+
+export async function startWithdrawalDraftAllocation(
+  userId: number,
+  method: CustomerPaymentMethod,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  const lookup = await getWithdrawalDraftForUser(userId, env)
+  const draft = lookup.draft
+  if (!draft || draft.stage !== 'choose_method') {
+    throw new Error('Withdrawal draft is not ready for a method.')
+  }
+  const allocations = parseWithdrawalDraftAllocations(draft.allocationPlan)
+  const remaining = withdrawalDraftRemainingUsd(draft)
+  if (
+    allocations.length >= 5
+    || allocations.some((allocation) =>
+      allocation.paymentMethodId === method.id)
+    || compareExactUsd(remaining, method.minimumAllocationUsd) < 0
+  ) throw new Error('Payment method cannot be added to this withdrawal.')
+  const db = createDatabase(env)
+  const updated = await db
+    .update(withdrawalDrafts)
+    .set({
+      stage: 'enter_allocation_amount',
+      payoutMethod: method.code,
+      currentPaymentMethodId: method.id,
+      pendingAllocationAmountUsd: null,
+      walletNetwork: null,
+      walletAddress: null,
+      phoneNumber: null,
+      mobileOperator: null,
+      expiresAt: nextExpiry(),
+      updatedAt: new Date(),
+    })
+    .where(and(
+      eq(withdrawalDrafts.userId, normalizeUserId(userId)),
+      eq(withdrawalDrafts.stage, 'choose_method'),
+      gt(withdrawalDrafts.expiresAt, new Date()),
+    ))
+    .returning()
+  return requireUpdatedDraft(updated)
+}
+
+export async function saveWithdrawalDraftAllocationAmount(
+  userId: number,
+  amountUsd: string,
+  method: CustomerPaymentMethod,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  const lookup = await getWithdrawalDraftForUser(userId, env)
+  const draft = lookup.draft
+  if (
+    !draft
+    || draft.stage !== 'enter_allocation_amount'
+    || draft.currentPaymentMethodId !== method.id
+  ) throw new Error('Withdrawal draft is not ready for an amount.')
+  const amount = normalizeExactUsd(amountUsd)
+  const remaining = withdrawalDraftRemainingUsd(draft)
+  if (
+    !isPositiveExactUsd(amount)
+    || compareExactUsd(amount, remaining) > 0
+    || compareExactUsd(amount, method.minimumAllocationUsd) < 0
+    || (method.maximumAllocationUsd !== null
+      && compareExactUsd(amount, method.maximumAllocationUsd) > 0)
+  ) throw new Error('Allocation amount is outside the allowed range.')
+  const stage = method.destinationType === 'usdt_wallet'
+    ? 'enter_usdt_network'
+    : 'enter_phone_number'
+  const db = createDatabase(env)
+  const updated = await db
+    .update(withdrawalDrafts)
+    .set({
+      stage,
+      pendingAllocationAmountUsd: amount,
+      expiresAt: nextExpiry(),
+      updatedAt: new Date(),
+    })
+    .where(and(
+      eq(withdrawalDrafts.userId, normalizeUserId(userId)),
+      eq(withdrawalDrafts.currentPaymentMethodId, method.id),
+      eq(withdrawalDrafts.stage, 'enter_allocation_amount'),
+      gt(withdrawalDrafts.expiresAt, new Date()),
+    ))
+    .returning()
+  return requireUpdatedDraft(updated)
+}
+
+async function completeDraftAllocation(
+  draft: WithdrawalDraft,
+  method: CustomerPaymentMethod,
+  destinationData: Record<string, string>,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  if (
+    draft.currentPaymentMethodId !== method.id
+    || !draft.pendingAllocationAmountUsd
+  ) throw new Error('Withdrawal allocation is incomplete.')
+  const allocations = parseWithdrawalDraftAllocations(draft.allocationPlan)
+  if (allocations.some((allocation) =>
+    allocation.paymentMethodId === method.id)) {
+    throw new Error('Payment method is already allocated.')
+  }
+  const nextPlan: WithdrawalDraftAllocation[] = [...allocations, {
+    paymentMethodId: method.id,
+    methodCode: method.code,
+    displayName: method.displayName,
+    amountUsd: normalizeExactUsd(draft.pendingAllocationAmountUsd),
+    destinationType: method.destinationType,
+    destinationData,
+  }]
+  const expected = normalizeExactUsd(draft.expectedAmountUsd)
+  const allocated = addExactUsd(
+    nextPlan.map((allocation) => allocation.amountUsd),
+  )
+  if (compareExactUsd(allocated, expected) > 0) {
+    throw new Error('Withdrawal allocations exceed the full balance.')
+  }
+  const stage = compareExactUsd(allocated, expected) === 0
+    ? 'confirm'
+    : 'choose_method'
+  const db = createDatabase(env)
+  const updated = await db
+    .update(withdrawalDrafts)
+    .set({
+      stage,
+      payoutMethod: null,
+      currentPaymentMethodId: null,
+      pendingAllocationAmountUsd: null,
+      allocationPlan: nextPlan,
+      walletNetwork: null,
+      walletAddress: null,
+      phoneNumber: null,
+      mobileOperator: null,
+      expiresAt: nextExpiry(),
+      updatedAt: new Date(),
+    })
+    .where(and(
+      eq(withdrawalDrafts.id, draft.id),
+      eq(withdrawalDrafts.userId, draft.userId),
+      gt(withdrawalDrafts.expiresAt, new Date()),
+    ))
+    .returning()
+  return requireUpdatedDraft(updated)
+}
+
+export async function saveAllocationUsdtNetwork(
+  userId: number,
+  network: string,
+  method: CustomerPaymentMethod,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  const db = createDatabase(env)
+  const updated = await db
+    .update(withdrawalDrafts)
+    .set({
+      walletNetwork: normalizeUsdtNetwork(network),
+      stage: 'enter_usdt_address',
+      expiresAt: nextExpiry(),
+      updatedAt: new Date(),
+    })
+    .where(and(
+      eq(withdrawalDrafts.userId, normalizeUserId(userId)),
+      eq(withdrawalDrafts.currentPaymentMethodId, method.id),
+      eq(withdrawalDrafts.stage, 'enter_usdt_network'),
+      gt(withdrawalDrafts.expiresAt, new Date()),
+    ))
+    .returning()
+  return requireUpdatedDraft(updated)
+}
+
+export async function completeUsdtDraftAllocation(
+  userId: number,
+  address: string,
+  method: CustomerPaymentMethod,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  const lookup = await getWithdrawalDraftForUser(userId, env)
+  const draft = lookup.draft
+  if (
+    !draft
+    || draft.stage !== 'enter_usdt_address'
+    || !draft.walletNetwork
+  ) throw new Error('USDT allocation is incomplete.')
+  return completeDraftAllocation(draft, method, {
+    walletNetwork: normalizeUsdtNetwork(draft.walletNetwork),
+    walletAddress: normalizeUsdtWalletAddress(address),
+  }, env)
+}
+
+export async function saveAllocationMobileNumber(
+  userId: number,
+  phoneNumber: string,
+  method: CustomerPaymentMethod,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  const db = createDatabase(env)
+  const updated = await db
+    .update(withdrawalDrafts)
+    .set({
+      phoneNumber: normalizeMobilePhoneNumber(phoneNumber),
+      stage: 'enter_mobile_operator',
+      expiresAt: nextExpiry(),
+      updatedAt: new Date(),
+    })
+    .where(and(
+      eq(withdrawalDrafts.userId, normalizeUserId(userId)),
+      eq(withdrawalDrafts.currentPaymentMethodId, method.id),
+      eq(withdrawalDrafts.stage, 'enter_phone_number'),
+      gt(withdrawalDrafts.expiresAt, new Date()),
+    ))
+    .returning()
+  return requireUpdatedDraft(updated)
+}
+
+export async function completeMobileDraftAllocation(
+  userId: number,
+  operator: string,
+  method: CustomerPaymentMethod,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  const lookup = await getWithdrawalDraftForUser(userId, env)
+  const draft = lookup.draft
+  if (
+    !draft
+    || draft.stage !== 'enter_mobile_operator'
+    || !draft.phoneNumber
+  ) throw new Error('Mobile allocation is incomplete.')
+  return completeDraftAllocation(draft, method, {
+    phoneNumber: normalizeMobilePhoneNumber(draft.phoneNumber),
+    mobileOperator: normalizeMobileOperator(operator),
+  }, env)
+}
+
+export async function restartWithdrawalDraftAllocations(
+  userId: number,
+  expectedAmountUsd: string,
+  env: DatabaseEnv,
+): Promise<WithdrawalDraft> {
+  return resetWithdrawalAllocationDraft(userId, expectedAmountUsd, env)
 }
 
 export async function deleteWithdrawalDraft(

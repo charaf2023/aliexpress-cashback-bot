@@ -43,10 +43,11 @@ export interface CustomerOrderItem {
 export interface CustomerWithdrawalHistoryItem {
   amountUsd: string
   status: 'requested' | 'processing' | 'paid' | 'rejected' | 'cancelled' | 'failed'
-  method: 'usdt_wallet' | 'mobile_topup'
+  method: string
   network?: string
   destination: string
   requestedDate: string
+  allocations?: Array<{ method:string;amountUsd:string;destination:string;context?:string }>
 }
 
 /**
@@ -162,7 +163,12 @@ function renderWithdrawalCard(withdrawal: CustomerWithdrawalHistoryItem, index: 
             ? `${UI.cross} Cancelled`
             : `${UI.cross} Rejected`
   const lines = [`#${index} ${UI.middleDot} $${withdrawal.amountUsd}`, status]
-  if (withdrawal.method === 'usdt_wallet') {
+  if (withdrawal.allocations?.length) {
+    withdrawal.allocations.forEach(allocation => {
+      lines.push(`${allocation.method} ${UI.middleDot} $${allocation.amountUsd}`)
+      lines.push(`${allocation.context ? `${allocation.context} ${UI.middleDot} ` : ''}${maskDestination(allocation.destination)}`)
+    })
+  } else if (withdrawal.method === 'usdt_wallet') {
     lines.push(`USDT ${UI.middleDot} ${withdrawal.network ?? 'Network'}`)
     lines.push(`Wallet ${UI.middleDot} ${maskDestination(withdrawal.destination)}`)
   } else {

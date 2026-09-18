@@ -9,11 +9,12 @@ import { parseNotificationPageInput } from './server/notification-query'
 import { logAdminOperationalEvent } from './server/observability'
 import { parseStartProcessingBody, startWithdrawalProcessing } from './server/withdrawal-processing'
 import { parseRejectWithdrawalBody, rejectWithdrawal } from './server/withdrawal-rejection'
+import { configureWithdrawalMethod, parseMethodConfigurationBody, parseMethodToggleBody, setWithdrawalMethodEnabled } from './server/payment-method-actions'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
   getUserDetail, getWithdrawalDetail, listFunding, listNotifications,
-  listOrders, listUsers, listWithdrawals,
+  listOrders, listUsers, listWithdrawals, listWithdrawalPaymentMethods,
   type AdminReadEnv, type PageInput,
 } from './server/read-service'
 
@@ -249,6 +250,61 @@ export function createAdminApp(accessVerifier: typeof verifyAccessJwt = verifyAc
       return c.json({ error: 'unavailable' }, 503)
     }
   })
+  app.get('/api/admin/withdrawal-methods', async (c) => {
+    try {
+      const actor = actorFromAccessIdentity(c.get('accessIdentity'))
+      return c.json({ ...(await listWithdrawalPaymentMethods(c.env)), canManage: hasCapability(actor, 'withdrawal_method_manage') })
+    } catch { return c.json({ error: 'unavailable' }, 503) }
+  })
+  for (const operation of ['create', 'update'] as const) {
+    const path = operation === 'create'
+      ? '/api/admin/actions/withdrawal-methods/create'
+      : '/api/admin/actions/withdrawal-methods/:methodId/update'
+    app.post(path, async (c) => {
+      const actor = c.get('actionActor')
+      if (!hasCapability(actor, 'withdrawal_method_manage')) return c.json({ error: 'forbidden' }, 403)
+      const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+      if (!http.ok) return c.json({ error: http.error }, 403)
+      const methodId = operation === 'update' ? positiveId(c.req.param('methodId')) : null
+      if (operation === 'update' && !methodId) return c.json({ error: 'invalid_request' }, 400)
+      let body: unknown
+      try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+      const parsed = parseMethodConfigurationBody(body)
+      if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+      try {
+        const result = await configureWithdrawalMethod(operation, methodId, {
+          ...parsed, config: parsed.config, actorSubject: actor.subject, actorEmail: actor.email,
+          actorRole: actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(),
+        }, c.env)
+        if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
+        if (result.result_code === 'conflict') return c.json({ error: 'conflict' }, 409)
+        return c.json({ status: result.result_code, methodId: result.method_id, enabled: result.enabled })
+      } catch { return c.json({ error: 'unavailable' }, 503) }
+    })
+  }
+  for (const enabled of [true, false] as const) {
+    app.post(`/api/admin/actions/withdrawal-methods/:methodId/${enabled ? 'enable' : 'disable'}`, async (c) => {
+      const actor = c.get('actionActor')
+      if (!hasCapability(actor, 'withdrawal_method_manage')) return c.json({ error: 'forbidden' }, 403)
+      const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+      if (!http.ok) return c.json({ error: http.error }, 403)
+      const methodId = positiveId(c.req.param('methodId'))
+      if (!methodId) return c.json({ error: 'invalid_request' }, 400)
+      let body: unknown
+      try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+      const parsed = parseMethodToggleBody(body)
+      if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+      try {
+        const result = await setWithdrawalMethodEnabled(methodId, enabled, {
+          ...parsed, actorSubject: actor.subject, actorEmail: actor.email,
+          actorRole: actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(),
+        }, c.env)
+        if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
+        if (result.result_code === 'conflict') return c.json({ error: 'conflict' }, 409)
+        return c.json({ status: result.result_code, methodId: result.method_id, enabled: result.enabled })
+      } catch { return c.json({ error: 'unavailable' }, 503) }
+    })
+  }
   app.get('/api/admin/dashboard', async (c) => {
     try { return c.json(await getDashboardMetrics(c.env)) }
     catch { console.error('Admin dashboard read failed.'); return c.json({ error: 'unavailable' }, 503) }

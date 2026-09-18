@@ -132,6 +132,53 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query('select sum(cashback_amount_usd)::text from public.withdrawal_request_items;').output).toBe('5.1250003')
     expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
   })
+  it('creates a split withdrawal only when allocations exactly consume the full balance', async () => {
+    query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
+    const reservation = await createWithdrawalRequest({ userId: 1, expectedAmountUsd: '5.1250003', allocations: [
+      { paymentMethodId: 1, amountUsd: '3.1250001', destinationType: 'usdt_wallet', destinationData: { walletNetwork: 'TRC20', walletAddress: 'SYNTHETIC-NOT-A-WALLET' } },
+      { paymentMethodId: 2, amountUsd: '2.0000002', destinationType: 'mobile_topup', destinationData: { phoneNumber: '0000000000', mobileOperator: 'SYNTHETIC' } },
+    ] }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })
+    expect(reservation).toMatchObject({ successful: true, requestedAmountUsd: '5.1250003', reservedItemCount: 2 })
+    expect(query("select allocation_model || '|' || payout_method from public.withdrawal_requests;").output).toBe('split|allocations')
+    expect(query('select count(*)::text || \'|\' || sum(amount_usd)::text from public.withdrawal_payout_allocations;').output).toBe('2|5.1250003')
+    expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
+    const splitId=query('select id from public.withdrawal_requests;').output
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.start_withdrawal_processing(${splitId}, 'test-actor', 'operator@example.invalid', 'operations', 'test-correlation', 'split-start-key-0000001', 'Begin synthetic split processing');`).output).toBe('processing_started')
+    expect(query("select count(*) from public.withdrawal_payout_allocations where state='processing';").output).toBe('2')
+    expect(query('select count(*) from public.withdrawal_payouts;').output).toBe('0')
+  })
+  it('rejects under-allocation and disabled methods without reserving cashback', async () => {
+    query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
+    await createWithdrawalRequest({ userId: 1, expectedAmountUsd: '5.1250003', allocations: [
+      { paymentMethodId: 1, amountUsd: '5.12', destinationType: 'usdt_wallet', destinationData: { walletNetwork: 'TRC20', walletAddress: 'SYNTHETIC-NOT-A-WALLET' } },
+    ] }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' }).catch(()=>null)
+    expect(query('select count(*) from public.withdrawal_requests;').output).toBe('0')
+    query("update public.withdrawal_payment_methods set enabled=false where id=1;")
+    await createWithdrawalRequest({ userId: 1, expectedAmountUsd: '5.1250003', allocations: [
+      { paymentMethodId: 1, amountUsd: '5.1250003', destinationType: 'usdt_wallet', destinationData: { walletNetwork: 'TRC20', walletAddress: 'SYNTHETIC-NOT-A-WALLET' } },
+    ] }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' }).catch(()=>null)
+    expect(query('select count(*) from public.withdrawal_requests;').output).toBe('0')
+    expect(query("select count(*) from public.cashback_items where state='available';").output).toBe('2')
+  })
+  it('rejects duplicate methods before any database reservation', async () => {
+    query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
+    const allocation = { paymentMethodId: 1, amountUsd: '2.56250015', destinationType: 'usdt_wallet' as const, destinationData: { walletNetwork: 'TRC20', walletAddress: 'SYNTHETIC-NOT-A-WALLET' } }
+    await expect(createWithdrawalRequest({ userId: 1, allocations: [allocation, allocation] }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })).rejects.toThrow()
+    expect(query('select count(*) from public.withdrawal_requests;').output).toBe('0')
+  })
+  it('configures methods only through finance action functions and creates them disabled', () => {
+    const created=query("set role admin_actions; select result_code from admin_actions_api.configure_withdrawal_method('create',null,'future_account','Future Account','USD',30,0.01,null,'account_identifier','Provide an account identifier.','Verify the account identifier.','finance-actor','finance@example.invalid','finance','method-create-correlation','method-create-key-00000001','Add a future disabled method');").output
+    expect(created).toBe('created')
+    expect(query("select enabled::text from public.withdrawal_payment_methods where code='future_account';").output).toBe('false')
+    const id=query("select id from public.withdrawal_payment_methods where code='future_account';").output
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.set_withdrawal_method_enabled(${id},true,'finance-actor','finance@example.invalid','finance','method-enable-correlation','method-enable-key-00000001','Attempt unsupported enable');`).output).toBe('conflict')
+    expect(query("set role admin_actions; update public.withdrawal_payment_methods set enabled=true where code='future_account';",true).status).not.toBe(0)
+  })
+  it('keeps PUBLIC execution revoked and admin_readonly non-mutating for method configuration', () => {
+    expect(query("set role admin_readonly; update public.withdrawal_payment_methods set enabled=false where code='usdt_wallet';",true).status).not.toBe(0)
+    expect(query("set role admin_actions; update public.withdrawal_payment_methods set enabled=false where code='usdt_wallet';",true).status).not.toBe(0)
+    expect(query("select has_function_privilege('public','admin_actions_api.configure_withdrawal_method(text,integer,text,text,text,integer,numeric,numeric,text,text,text,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
+  })
   it('rolls back existing reservation when mapping insertion fails', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available'; alter table public.withdrawal_request_items add constraint simulated_mapping_failure check(cashback_amount_usd < 0);")
     try {
