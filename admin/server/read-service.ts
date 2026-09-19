@@ -2,6 +2,10 @@ import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { normalizeExactDecimalResult } from '../../src/cashback/balance'
 import { describeWithdrawalProcessingEligibility, describeWithdrawalRejectionEligibility } from './withdrawal-read-model'
+import {
+  describeWithdrawalAllocationConsistency,
+  type SafeWithdrawalAllocation,
+} from './withdrawal-allocation-read-model'
 
 export interface AdminReadEnv extends DatabaseEnv {
   ALIEXPRESS_SHIP_TO_COUNTRY?: string
@@ -60,6 +64,12 @@ function iso(value: unknown): string | null {
   const date = value instanceof Date ? value : new Date(String(value))
   if (Number.isNaN(date.getTime())) throw new Error('Database timestamp is invalid.')
   return date.toISOString()
+}
+
+function requiredIso(value: unknown): string {
+  const result = iso(value)
+  if (result === null) throw new Error('Required database timestamp is missing.')
+  return result
 }
 
 export function maskIdentifier(value: string | null | undefined): string {
@@ -208,6 +218,11 @@ export async function listWithdrawals(input: PageInput, env: AdminReadEnv): Prom
     cross join lateral (
       select count(*)::int as item_count from withdrawal_request_items where withdrawal_request_id = w.id
     ) item
+    cross join lateral (
+      select count(*)::int as allocation_count,
+        string_agg(method_display_name_snapshot, ', ' order by id) as method_summary
+      from withdrawal_payout_allocations where withdrawal_request_id = w.id
+    ) allocation
     where (${status === ''} or w.status = ${status})
       and (${input.userId === undefined} or w.user_id = ${userId})
     order by w.requested_at desc, w.id desc
@@ -233,17 +248,17 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       w.wallet_address, w.wallet_network, w.phone_number, w.mobile_operator, u.telegram_user_id,
       item.item_count, item.owner_mismatch_count, item.reserved_count, item.available_count, item.other_active_mapping_count,
       item.mapped_total::text as mapped_snapshot_total,
+      item.current_total::text as mapped_current_total,
+      item.reserved_total::text as reserved_cashback_total,
       item.mapped_total = w.requested_amount_usd and w.requested_amount_usd > 0
         and w.requested_amount_usd < 'Infinity'::numeric as mapped_total_matches,
       item.amounts_valid,
       exists (select 1 from withdrawal_payouts p where p.withdrawal_request_id = w.id) as payout_exists,
-      case when w.allocation_model = 'split' then allocation.valid
-        else w.payout_method in ('usdt_wallet', 'mobile_topup') end as supported_method,
-      case when w.allocation_model = 'split' then allocation.valid
-      when w.payout_method = 'usdt_wallet' then
+      w.payout_method in ('usdt_wallet', 'mobile_topup') as legacy_supported_method,
+      case when w.payout_method = 'usdt_wallet' then
         length(btrim(coalesce(w.wallet_address, ''))) >= 8 and length(btrim(coalesce(w.wallet_network, ''))) >= 2
       when w.payout_method = 'mobile_topup' then length(btrim(coalesce(w.phone_number, ''))) >= 6
-      else false end as destination_complete
+      else false end as legacy_destination_complete
     from withdrawal_requests w inner join users u on u.id = w.user_id
     cross join lateral (
       select count(*)::int as item_count,
@@ -257,6 +272,10 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
             and ow.status in ('requested', 'processing')
         ))::int as other_active_mapping_count,
         coalesce(sum(m.cashback_amount_usd), 0) as mapped_total,
+        coalesce(sum(ci.cashback_amount), 0) as current_total,
+        coalesce(sum(ci.cashback_amount) filter (
+          where ci.state = 'reserved_for_withdrawal' and ci.source_currency = 'USD'
+        ), 0) as reserved_total,
         coalesce(bool_and(coalesce(ci.source_currency = 'USD' and ci.cashback_amount >= 0
           and ci.cashback_amount <> 'NaN'::numeric and m.cashback_amount_usd >= 0
           and m.cashback_amount_usd <> 'NaN'::numeric
@@ -267,39 +286,10 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       inner join cashback_claims c on c.id = ci.claim_id
       where m.withdrawal_request_id = w.id
     ) item
-    cross join lateral (
-      select count(*) between 1 and 5
-        and coalesce(sum(a.amount_usd), 0) = w.requested_amount_usd
-        and count(*) filter (where a.state = 'pending') = count(*)
-        and count(*) filter (where
-          (a.destination_type_snapshot = 'usdt_wallet'
-            and length(btrim(coalesce(a.destination_data->>'walletNetwork',''))) >= 2
-            and length(btrim(coalesce(a.destination_data->>'walletAddress',''))) >= 8)
-          or (a.destination_type_snapshot = 'mobile_topup'
-            and length(btrim(coalesce(a.destination_data->>'phoneNumber',''))) >= 6
-            and length(btrim(coalesce(a.destination_data->>'mobileOperator',''))) >= 1)
-        ) = count(*) as valid
-      from withdrawal_payout_allocations a where a.withdrawal_request_id = w.id
-    ) allocation
     where w.id = ${id} limit 1
   `)
   const row = result.rows[0]
   if (!row) return null
-  const eligibility = describeWithdrawalProcessingEligibility({
-    status: String(row.status), itemCount: count(row.item_count),
-    ownerMismatchCount: count(row.owner_mismatch_count), reservedItemCount: count(row.reserved_count),
-    otherActiveMappingCount: count(row.other_active_mapping_count),
-    mappedSnapshotTotalMatches: bool(row.mapped_total_matches), itemAmountsValid: bool(row.amounts_valid),
-    payoutExists: bool(row.payout_exists), supportedMethod: bool(row.supported_method),
-    destinationComplete: bool(row.destination_complete),
-  })
-  const rejectionEligibility = describeWithdrawalRejectionEligibility({
-    status: String(row.status), itemCount: count(row.item_count),
-    ownerMismatchCount: count(row.owner_mismatch_count), reservedItemCount: count(row.reserved_count),
-    otherActiveMappingCount: count(row.other_active_mapping_count),
-    mappedSnapshotTotalMatches: bool(row.mapped_total_matches), itemAmountsValid: bool(row.amounts_valid),
-    payoutExists: bool(row.payout_exists),
-  })
   const mappedItems = await db.execute<Record<string, unknown>>(sql`
     select ci.state, m.cashback_amount_usd::text as snapshot_amount,
       ci.cashback_amount::text as current_amount, ci.source_currency
@@ -308,20 +298,129 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     where m.withdrawal_request_id = ${id} order by ci.id
   `)
   const allocations = await db.execute<Record<string, unknown>>(sql`
-    select id, method_code_snapshot, method_display_name_snapshot,
+    select id, withdrawal_request_id, method_code_snapshot, method_display_name_snapshot,
       payout_currency_snapshot, destination_type_snapshot, amount_usd::text, state,
+      created_at, updated_at, processing_at, paid_at, failed_at, cancelled_at,
       case
         when destination_type_snapshot = 'usdt_wallet' then
-          ' " " " "' || right(coalesce(destination_data->>'walletAddress',''), 4)
+          left(coalesce(destination_data->>'walletAddress',''), 3)
+            || repeat(chr(8226), 8)
+            || right(coalesce(destination_data->>'walletAddress',''), 3)
         when destination_type_snapshot = 'mobile_topup' then
-          ' " " " "' || right(coalesce(destination_data->>'phoneNumber',''), 4)
-        else 'Masked'
+          left(coalesce(destination_data->>'phoneNumber',''), 2)
+            || repeat(chr(8226), 6)
+            || right(coalesce(destination_data->>'phoneNumber',''), 2)
+        when destination_type_snapshot = 'account_identifier' then
+          repeat(chr(8226), 4) || right(coalesce(destination_data->>'accountIdentifier',''), 4)
+        else 'Unavailable'
       end as masked_destination,
       case when destination_type_snapshot='usdt_wallet' then destination_data->>'walletNetwork'
         when destination_type_snapshot='mobile_topup' then destination_data->>'mobileOperator'
         else null end as destination_context
+      ,case when destination_type_snapshot='usdt_wallet' then 'Wallet'
+        when destination_type_snapshot='mobile_topup' then 'Phone'
+        when destination_type_snapshot='account_identifier' then 'Account identifier'
+        else 'Destination' end as destination_label
+      ,case when destination_type_snapshot='usdt_wallet' then 'Network'
+        when destination_type_snapshot='mobile_topup' then 'Operator'
+        else null end as destination_context_label
+      ,amount_usd > 0 and amount_usd < 'Infinity'::numeric
+        and amount_usd <> 'NaN'::numeric as amount_valid
+      ,method_code_snapshot ~ '^[a-z][a-z0-9_]{1,31}$'
+        and length(btrim(method_display_name_snapshot)) between 1 and 80
+        and method_display_name_snapshot !~ '[[:cntrl:]]'
+        and payout_currency_snapshot ~ '^[A-Z0-9]{3,12}$'
+        and destination_type_snapshot in ('usdt_wallet','mobile_topup','account_identifier')
+        as method_snapshot_valid
+      ,case
+        when destination_type_snapshot='usdt_wallet' then
+          jsonb_typeof(destination_data)='object'
+          and destination_data ?& array['walletNetwork','walletAddress']
+          and destination_data - array['walletNetwork','walletAddress'] = '{}'::jsonb
+          and length(btrim(coalesce(destination_data->>'walletNetwork',''))) between 2 and 64
+          and length(btrim(coalesce(destination_data->>'walletAddress',''))) between 8 and 256
+          and (destination_data->>'walletAddress') !~ '[[:space:]]'
+        when destination_type_snapshot='mobile_topup' then
+          jsonb_typeof(destination_data)='object'
+          and destination_data ?& array['phoneNumber','mobileOperator']
+          and destination_data - array['phoneNumber','mobileOperator'] = '{}'::jsonb
+          and length(btrim(coalesce(destination_data->>'phoneNumber',''))) between 6 and 32
+          and length(btrim(coalesce(destination_data->>'mobileOperator',''))) between 1 and 100
+        when destination_type_snapshot='account_identifier' then
+          jsonb_typeof(destination_data)='object'
+          and destination_data ? 'accountIdentifier'
+          and destination_data - 'accountIdentifier' = '{}'::jsonb
+          and length(btrim(coalesce(destination_data->>'accountIdentifier',''))) >= 4
+        else false end as destination_snapshot_valid
     from withdrawal_payout_allocations where withdrawal_request_id=${id} order by id
   `)
+  const safeAllocations: SafeWithdrawalAllocation[] = allocations.rows.map((item) => ({
+    id: count(item.id),
+    withdrawalRequestId: count(item.withdrawal_request_id),
+    methodCode: String(item.method_code_snapshot),
+    methodDisplayName: String(item.method_display_name_snapshot),
+    payoutCurrency: String(item.payout_currency_snapshot),
+    destinationType: String(item.destination_type_snapshot),
+    destinationLabel: String(item.destination_label),
+    destination: String(item.masked_destination),
+    destinationContextLabel: item.destination_context_label === null
+      ? null
+      : String(item.destination_context_label),
+    destinationContext: item.destination_context === null
+      ? null
+      : String(item.destination_context),
+    amountUsd: decimal(item.amount_usd),
+    state: String(item.state),
+    createdAt: requiredIso(item.created_at),
+    updatedAt: requiredIso(item.updated_at),
+    processingAt: iso(item.processing_at),
+    paidAt: iso(item.paid_at),
+    failedAt: iso(item.failed_at),
+    cancelledAt: iso(item.cancelled_at),
+    payoutReference: null,
+    amountValid: bool(item.amount_valid),
+    methodSnapshotValid: bool(item.method_snapshot_valid),
+    destinationSnapshotValid: bool(item.destination_snapshot_valid),
+  }))
+  const allocationConsistency = describeWithdrawalAllocationConsistency({
+    withdrawalId: count(row.id),
+    allocationModel: String(row.allocation_model),
+    withdrawalStatus: String(row.status),
+    requestedAmountUsd: decimal(row.requested_amount_usd),
+    mappedSnapshotTotalUsd: decimal(row.mapped_snapshot_total),
+    mappedCurrentTotalUsd: decimal(row.mapped_current_total),
+    reservedCashbackUsd: decimal(row.reserved_cashback_total),
+    mappedItemCount: count(row.item_count),
+    reservedItemCount: count(row.reserved_count),
+    parentPayoutExists: bool(row.payout_exists),
+    allocations: safeAllocations,
+  })
+  const splitModel = String(row.allocation_model) === 'split'
+  const allocationsPending = safeAllocations.length > 0
+    && safeAllocations.every((allocation) => allocation.state === 'pending')
+  const splitMethodSupported = safeAllocations.length >= 1
+    && safeAllocations.length <= 5
+    && safeAllocations.every((allocation) => allocation.methodSnapshotValid)
+  const splitDestinationsComplete = safeAllocations.length > 0
+    && safeAllocations.every((allocation) => allocation.destinationSnapshotValid)
+  const eligibility = describeWithdrawalProcessingEligibility({
+    status: String(row.status), itemCount: count(row.item_count),
+    ownerMismatchCount: count(row.owner_mismatch_count), reservedItemCount: count(row.reserved_count),
+    otherActiveMappingCount: count(row.other_active_mapping_count),
+    mappedSnapshotTotalMatches: bool(row.mapped_total_matches), itemAmountsValid: bool(row.amounts_valid),
+    payoutExists: bool(row.payout_exists),
+    supportedMethod: splitModel ? splitMethodSupported : bool(row.legacy_supported_method),
+    destinationComplete: splitModel ? splitDestinationsComplete : bool(row.legacy_destination_complete),
+    allocationStateReady: splitModel ? allocationsPending : true,
+  })
+  const rejectionEligibility = describeWithdrawalRejectionEligibility({
+    status: String(row.status), itemCount: count(row.item_count),
+    ownerMismatchCount: count(row.owner_mismatch_count), reservedItemCount: count(row.reserved_count),
+    otherActiveMappingCount: count(row.other_active_mapping_count),
+    mappedSnapshotTotalMatches: bool(row.mapped_total_matches), itemAmountsValid: bool(row.amounts_valid),
+    payoutExists: bool(row.payout_exists),
+  })
+  const splitActionSafe = !splitModel || (allocationConsistency.valid && allocationsPending)
   const audit = await db.execute<Record<string, unknown>>(sql`
     select occurred_at, actor_email, actor_role, action_type, request_id,
       reason, outcome, before_state, after_state, error_category
@@ -337,9 +436,18 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     network: row.wallet_network === null ? null : String(row.wallet_network), operator: row.mobile_operator === null ? null : String(row.mobile_operator),
     itemCount: count(row.item_count), currency: 'USD' as const, processingAt: iso(row.processing_at),
     rejectedAt: iso(row.rejected_at),
-    mappedSnapshotTotalUsd: decimal(row.mapped_snapshot_total), payoutExists: bool(row.payout_exists),
-    startProcessingEligible: eligibility.eligible, processingEligibilityReason: eligibility.reasonCode,
-    rejectionEligible: rejectionEligibility.eligible, rejectionEligibilityReason: rejectionEligibility.reasonCode,
+    mappedSnapshotTotalUsd: decimal(row.mapped_snapshot_total),
+    mappedCurrentTotalUsd: decimal(row.mapped_current_total),
+    reservedCashbackUsd: decimal(row.reserved_cashback_total),
+    payoutExists: bool(row.payout_exists),
+    startProcessingEligible: eligibility.eligible && splitActionSafe,
+    processingEligibilityReason: eligibility.eligible && splitActionSafe
+      ? eligibility.reasonCode
+      : splitModel && !splitActionSafe ? 'inconsistent' : eligibility.reasonCode,
+    rejectionEligible: rejectionEligibility.eligible && splitActionSafe,
+    rejectionEligibilityReason: rejectionEligibility.eligible && splitActionSafe
+      ? rejectionEligibility.reasonCode
+      : splitModel && !splitActionSafe ? 'inconsistent' : rejectionEligibility.reasonCode,
     cashbackReleased: String(row.status) === 'rejected'
       && count(row.item_count) > 0
       && count(row.available_count) === count(row.item_count)
@@ -347,20 +455,35 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       && bool(row.amounts_valid)
       && !bool(row.payout_exists),
     consistencyWarnings: ['requested', 'processing'].includes(String(row.status))
-      ? Array.from(new Set([...eligibility.warnings, ...rejectionEligibility.warnings]))
-      : [],
+      ? Array.from(new Set([
+        ...allocationConsistency.warnings,
+        ...eligibility.warnings.filter((warning) =>
+          String(row.status) === 'requested' || warning !== 'Not every payout allocation is pending.'),
+        ...rejectionEligibility.warnings,
+      ]))
+      : allocationConsistency.warnings,
     mappedItems: mappedItems.rows.map((item, index) => ({
       number: index + 1, state: String(item.state), snapshotAmountUsd: decimal(item.snapshot_amount),
       currentAmount: item.current_amount === null ? null : decimal(item.current_amount),
       currency: item.source_currency === null ? null : String(item.source_currency),
     })),
-    allocations: allocations.rows.map(item => ({
-      id: count(item.id), methodCode: String(item.method_code_snapshot),
-      methodDisplayName: String(item.method_display_name_snapshot), payoutCurrency: String(item.payout_currency_snapshot),
-      destinationType: String(item.destination_type_snapshot), amountUsd: decimal(item.amount_usd),
-      state: String(item.state), destination: String(item.masked_destination),
-      destinationContext: item.destination_context === null ? null : String(item.destination_context),
+    allocations: safeAllocations.map((allocation) => ({
+      ...allocation,
+      consistency: allocationConsistency.allocationConsistency[allocation.id]
+        ?? { valid: false, warnings: ['Allocation consistency could not be determined.'] },
     })),
+    allocationSummary: {
+      model: allocationConsistency.model,
+      valid: allocationConsistency.valid,
+      actionSafe: allocationConsistency.actionSafe,
+      allocationCount: allocationConsistency.allocationCount,
+      allocatedTotalUsd: allocationConsistency.allocatedTotalUsd,
+      remainingUnallocatedUsd: allocationConsistency.remainingUnallocatedUsd,
+      overallocatedUsd: allocationConsistency.overallocatedUsd,
+      reservedCashbackUsd: allocationConsistency.reservedCashbackUsd,
+      stateSummary: allocationConsistency.stateSummary,
+      warnings: allocationConsistency.warnings,
+    },
     actionHistory: audit.rows.map(entry => ({
       occurredAt: iso(entry.occurred_at), actor: entry.actor_email === null ? 'Authenticated admin' : String(entry.actor_email),
       actorRole: String(entry.actor_role), actionType: String(entry.action_type), requestId: String(entry.request_id),

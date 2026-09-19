@@ -54,6 +54,7 @@ export type AdminStatusDomain =
   | 'claim'
   | 'cashback'
   | 'withdrawal'
+  | 'allocation'
   | 'funding'
   | 'notification'
 
@@ -80,6 +81,13 @@ const STATUS_LABELS: Record<AdminStatusDomain, Readonly<Record<string, string>>>
     rejected: 'Rejected',
     cancelled: 'Cancelled',
     failed: 'Failed',
+  },
+  allocation: {
+    pending: 'Pending',
+    processing: 'Processing',
+    paid: 'Paid',
+    failed: 'Failed',
+    cancelled: 'Cancelled',
   },
   funding: {
     draft: 'Draft',

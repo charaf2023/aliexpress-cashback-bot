@@ -41,6 +41,14 @@ describe('admin presentation semantics', () => {
       known: true,
     })
     expect(adminStatus('withdrawal', 'paid').label).toBe('Paid')
+    expect(adminStatus('allocation', 'processing')).toEqual({
+      label: 'Processing',
+      known: true,
+    })
+    expect(adminStatus('allocation', 'future_state')).toEqual({
+      label: 'Unknown status (future_state)',
+      known: false,
+    })
     expect(adminStatus('cashback', 'future_state')).toEqual({
       label: 'Unknown status (future_state)',
       known: false,

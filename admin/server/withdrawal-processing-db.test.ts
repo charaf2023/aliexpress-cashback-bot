@@ -25,13 +25,13 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
       const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean).map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
       return Object.fromEntries(fields.map((field, index) => {
         const value = values[index] ?? ''
-        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','supported_method','destination_complete'].includes(field) ? value === 't' : value]
+        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid'].includes(field) ? value === 't' : value]
       }))
     }) }
   },
 }) }))
 import { createWithdrawalRequest } from '../../src/withdrawals/service'
-import { getWithdrawalDetail } from './read-service'
+import { getWithdrawalDetail, listWithdrawals } from './read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
 // loopback-only PostgreSQL cluster and applies the real forward migrations.
@@ -125,6 +125,15 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(after?.actionHistory).toHaveLength(1)
     expect(JSON.stringify(after)).not.toContain('SYNTHETIC-NOT-A-WALLET')
   })
+  it('executes the allocation-aware withdrawal list SELECT against the migrated schema', async () => {
+    const result = await listWithdrawals({ page: 1, limit: 25 }, { DATABASE_URL: 'never-used' })
+    expect(result).toMatchObject({ page: 1, limit: 25, total: 1 })
+    expect(result.items[0]).toMatchObject({
+      id: 1, allocationCount: 0, methodSummary: null,
+      amountUsd: '5.1250003', destination: '\u2022\u2022\u2022\u2022LLET',
+    })
+    expect(JSON.stringify(result)).not.toContain('SYNTHETIC-NOT-A-WALLET')
+  })
   it('executes the existing customer reservation SQL atomically and produces exact mappings', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
     const reservation = await createWithdrawalRequest({ userId: 1, destination: { payoutMethod: 'usdt_wallet', walletAddress: 'SYNTHETIC-NOT-A-WALLET', walletNetwork: 'SYNTHETIC' } }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })
@@ -143,9 +152,22 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query('select count(*)::text || \'|\' || sum(amount_usd)::text from public.withdrawal_payout_allocations;').output).toBe('2|5.1250003')
     expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
     const splitId=query('select id from public.withdrawal_requests;').output
+    const beforeProcessing=await getWithdrawalDetail(Number(splitId),{ DATABASE_URL:'never-used' })
+    expect(beforeProcessing?.allocationSummary).toMatchObject({
+      valid:true,allocatedTotalUsd:'5.1250003',remainingUnallocatedUsd:'0',reservedCashbackUsd:'5.1250003',
+      stateSummary:'All payout legs are pending',
+    })
+    expect(beforeProcessing?.allocations).toHaveLength(2)
+    expect(beforeProcessing?.allocations.every(item=>item.destinationSnapshotValid)).toBe(true)
+    expect(JSON.stringify(beforeProcessing)).not.toContain('SYNTHETIC-NOT-A-WALLET')
     expect(query(`set role admin_actions; select result_code from admin_actions_api.start_withdrawal_processing(${splitId}, 'test-actor', 'operator@example.invalid', 'operations', 'test-correlation', 'split-start-key-0000001', 'Begin synthetic split processing');`).output).toBe('processing_started')
     expect(query("select count(*) from public.withdrawal_payout_allocations where state='processing';").output).toBe('2')
     expect(query('select count(*) from public.withdrawal_payouts;').output).toBe('0')
+    const afterProcessing=await getWithdrawalDetail(Number(splitId),{ DATABASE_URL:'never-used' })
+    expect(afterProcessing?.allocationSummary).toMatchObject({
+      valid:true,stateSummary:'All payout legs are processing',
+    })
+    expect(afterProcessing?.allocations.every(item=>item.processingAt!==null)).toBe(true)
   })
   it('rejects under-allocation and disabled methods without reserving cashback', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")

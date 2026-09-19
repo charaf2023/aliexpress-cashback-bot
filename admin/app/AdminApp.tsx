@@ -5,6 +5,11 @@ import { StartWithdrawalProcessing } from './StartWithdrawalProcessing'
 import { RejectWithdrawal } from './RejectWithdrawal'
 import { WithdrawalMethodsPage } from './WithdrawalMethodsPage'
 import {
+  WithdrawalAllocationsPanel,
+  type WithdrawalAllocationSummaryView,
+  type WithdrawalAllocationView,
+} from './WithdrawalAllocationsPanel'
+import {
   ADMIN_TIME_ZONE_LABEL,
   ANALYTICS_CASHBACK_SCOPE_LABEL,
   DASHBOARD_PARENT_CLAIMS_LABEL,
@@ -158,7 +163,7 @@ function OrderDetailPage(){
   </>
 }
 
-interface WithdrawalRow { id:number;amountUsd:string;method:string;status:string;requestedAt:string;updatedAt:string;customer:string;destination:string;network:string|null;operator:string|null;itemCount:number }
+interface WithdrawalRow { id:number;amountUsd:string;method:string;status:string;requestedAt:string;updatedAt:string;customer:string;destination:string;network:string|null;operator:string|null;itemCount:number;allocationCount:number;methodSummary:string|null }
 const WITHDRAWAL_STATUS_OPTIONS = ['requested', 'processing', 'paid', 'rejected', 'cancelled', 'failed'] as const
 
 function WithdrawalsPage(){
@@ -178,18 +183,18 @@ function WithdrawalsPage(){
     </div>
     <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
       <DataTable heads={['Request','Amount','Method','Status','Requested','Updated','Customer','Destination']}>
-        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/withdrawals/${row.id}`}>#{row.id}</Link></td><td>{usd(row.amountUsd)}</td><td>{payoutMethodLabel(row.method)}</td><td><Badge domain="withdrawal" value={row.status}/></td><td>{formatAdminDate(row.requestedAt)}</td><td>{formatAdminDate(row.updatedAt)}</td><td>{row.customer}</td><td>{row.destination}</td></tr>)}
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/withdrawals/${row.id}`}>#{row.id}</Link></td><td>{usd(row.amountUsd)}</td><td>{row.methodSummary??payoutMethodLabel(row.method)}</td><td><Badge domain="withdrawal" value={row.status}/></td><td>{formatAdminDate(row.requestedAt)}</td><td>{formatAdminDate(row.updatedAt)}</td><td>{row.customer}</td><td>{row.destination}</td></tr>)}
       </DataTable>
       <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
     </>}</AsyncState>
   </>
 }
 interface WithdrawalDetail extends WithdrawalRow {
-  currency:string;processingAt:string|null;rejectedAt:string|null;mappedSnapshotTotalUsd:string;payoutExists:boolean
+  currency:string;processingAt:string|null;rejectedAt:string|null;mappedSnapshotTotalUsd:string;mappedCurrentTotalUsd:string;reservedCashbackUsd:string;payoutExists:boolean
   startProcessingEligible:boolean;canStartProcessing:boolean;processingEligibilityReason:string
   rejectionEligible:boolean;canReject:boolean;rejectionEligibilityReason:string;cashbackReleased:boolean;consistencyWarnings:string[]
   mappedItems:Array<{number:number;state:string;snapshotAmountUsd:string;currentAmount:string|null;currency:string|null}>
-  allocationModel:string;allocations:Array<{id:number;methodCode:string;methodDisplayName:string;payoutCurrency:string;destinationType:string;amountUsd:string;state:string;destination:string;destinationContext:string|null}>
+  allocationModel:string;allocations:WithdrawalAllocationView[];allocationSummary:WithdrawalAllocationSummaryView
   actionHistory:NotificationAuditEntry[]
 }
 function WithdrawalDetailPage(){
@@ -217,9 +222,7 @@ function WithdrawalDetailPage(){
       <section className="status-panel block"><h2>Mapped cashback</h2>{data.mappedItems.length===0?<InlineEmpty text="No mapped cashback items."/>:<DataTable heads={['Item','Current state','Snapshot (USD)','Current amount']}>
         {data.mappedItems.map(item=><tr key={item.number}><td>{item.number}</td><td><Badge domain="cashback" value={item.state}/></td><td>{usd(item.snapshotAmountUsd)}</td><td>{formatAdminAmount(item.currentAmount,item.currency)}</td></tr>)}
       </DataTable>}</section>
-      <section className="status-panel block"><h2>Payout allocations</h2>{data.allocations.length===0?<InlineEmpty text={data.allocationModel==='legacy_single'?'Historical single-method withdrawal.':'No payout allocations.'}/>:<DataTable heads={['Method','Amount (USD)','Payout currency','State','Masked destination','Network / operator']}>
-        {data.allocations.map(item=><tr key={item.id}><td>{item.methodDisplayName}</td><td>{usd(item.amountUsd)}</td><td>{item.payoutCurrency}</td><td>{item.state}</td><td>{item.destination}</td><td>{item.destinationContext??EMPTY_VALUE}</td></tr>)}
-      </DataTable>}</section>
+      <WithdrawalAllocationsPanel parentAmountUsd={data.amountUsd} allocations={data.allocations} summary={data.allocationSummary}/>
       <section className="status-panel block"><h2>Admin withdrawal history</h2>{data.actionHistory.length===0?<InlineEmpty text="No web-admin withdrawal action recorded."/>:<DataTable heads={['Time','Actor','Role','Outcome','Reason','Before','After','Reference']}>
         {data.actionHistory.map(entry=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
       </DataTable>}</section>

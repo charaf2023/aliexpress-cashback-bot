@@ -1,0 +1,118 @@
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import {
+  WithdrawalAllocationsPanel,
+  type WithdrawalAllocationSummaryView,
+  type WithdrawalAllocationView,
+} from './WithdrawalAllocationsPanel'
+
+const summary: WithdrawalAllocationSummaryView = {
+  model: 'split',
+  valid: true,
+  actionSafe: true,
+  allocationCount: 2,
+  allocatedTotalUsd: '10.27',
+  remainingUnallocatedUsd: '0',
+  overallocatedUsd: '0',
+  reservedCashbackUsd: '10.27',
+  stateSummary: 'All payout legs are processing',
+  warnings: [],
+}
+
+const allocations: WithdrawalAllocationView[] = [
+  {
+    id: 41,
+    methodCode: 'usdt_wallet',
+    methodDisplayName: 'USDT',
+    payoutCurrency: 'USDT',
+    destinationType: 'usdt_wallet',
+    destinationLabel: 'Wallet',
+    destination: 'TQ8••••••••7Ks',
+    destinationContextLabel: 'Network',
+    destinationContext: 'TRC20',
+    amountUsd: '2.27',
+    state: 'processing',
+    createdAt: '2026-09-18T09:00:00.000Z',
+    processingAt: '2026-09-18T10:00:00.000Z',
+    paidAt: null,
+    failedAt: null,
+    payoutReference: null,
+    consistency: { valid: true, warnings: [] },
+  },
+  {
+    id: 42,
+    methodCode: 'mobile_topup',
+    methodDisplayName: 'Mobile Top-up',
+    payoutCurrency: 'DZD',
+    destinationType: 'mobile_topup',
+    destinationLabel: 'Phone',
+    destination: '05••••••21',
+    destinationContextLabel: 'Operator',
+    destinationContext: 'Djezzy',
+    amountUsd: '8',
+    state: 'processing',
+    createdAt: '2026-09-18T09:00:00.000Z',
+    processingAt: '2026-09-18T10:00:00.000Z',
+    paidAt: null,
+    failedAt: null,
+    payoutReference: null,
+    consistency: { valid: true, warnings: [] },
+  },
+]
+
+describe('withdrawal allocation readiness UI', () => {
+  it('renders exact parent/allocation totals, generic masked destinations, and lifecycle timestamps', () => {
+    const html = renderToStaticMarkup(
+      <WithdrawalAllocationsPanel parentAmountUsd="10.27" allocations={allocations} summary={summary} />,
+    )
+    expect(html).toContain('Parent total')
+    expect(html).toContain('$10.27')
+    expect(html).toContain('Remaining / unallocated')
+    expect(html).toContain('$0.00')
+    expect(html).toContain('Wallet: TQ8••••••••7Ks')
+    expect(html).toContain('Phone: 05••••••21')
+    expect(html).toContain('Network: TRC20')
+    expect(html).toContain('Operator: Djezzy')
+    expect(html).toContain('Not available in the current payout model')
+    expect(html).not.toMatch(/walletAddress|phoneNumber|destination_data|DATABASE_URL/)
+  })
+
+  it('renders a strong warning and blocks future payout presentation for inconsistent totals', () => {
+    const html = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27"
+      allocations={[{ ...allocations[0], amountUsd: '10' }]}
+      summary={{
+        ...summary,
+        valid: false,
+        actionSafe: false,
+        allocationCount: 1,
+        allocatedTotalUsd: '10',
+        remainingUnallocatedUsd: '0.27',
+        warnings: ['Allocation total does not exactly equal the parent withdrawal amount.'],
+      }}
+    />)
+    expect(html).toContain('Payout consistency warning')
+    expect(html).toContain('Action blocked')
+    expect(html).toContain('No payout operation should be offered')
+  })
+
+  it('renders historical methods from immutable snapshots and no payout action controls', () => {
+    const html = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27"
+      allocations={[{
+        ...allocations[0],
+        methodCode: 'retired_method',
+        methodDisplayName: 'Renamed historical method',
+        destinationType: 'account_identifier',
+        destinationLabel: 'Account identifier',
+        destination: '••••3057',
+        destinationContextLabel: null,
+        destinationContext: null,
+      }]}
+      summary={{ ...summary, allocationCount: 1 }}
+    />)
+    expect(html).toContain('Renamed historical method')
+    expect(html).toContain('Account identifier: ••••3057')
+    expect(html).not.toMatch(/Mark allocation paid|Mark allocation failed|Reveal payment destination/)
+  })
+})

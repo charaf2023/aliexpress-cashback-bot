@@ -9,6 +9,7 @@ export interface WithdrawalProcessingFacts {
   payoutExists: boolean
   supportedMethod: boolean
   destinationComplete: boolean
+  allocationStateReady?: boolean
 }
 
 export interface WithdrawalRejectionFacts {
@@ -34,6 +35,7 @@ export function describeWithdrawalProcessingEligibility(facts: WithdrawalProcess
   if (facts.payoutExists) warnings.push('A payout record already exists.')
   if (!facts.supportedMethod) warnings.push('The withdrawal method is not supported.')
   if (!facts.destinationComplete) warnings.push('Required payout destination data is incomplete.')
+  if (facts.allocationStateReady === false) warnings.push('Not every payout allocation is pending.')
   return {
     eligible: facts.status === 'requested' && warnings.length === 0,
     reasonCode: facts.status !== 'requested' ? 'not_requested' : warnings.length > 0 ? 'inconsistent' : 'eligible',

@@ -1,0 +1,110 @@
+import {
+  EMPTY_VALUE,
+  adminStatus,
+  formatAdminDate,
+  formatAdminUsd,
+} from './presentation'
+
+export interface WithdrawalAllocationView {
+  id: number
+  methodCode: string
+  methodDisplayName: string
+  payoutCurrency: string
+  destinationType: string
+  destinationLabel: string
+  destination: string
+  destinationContextLabel: string | null
+  destinationContext: string | null
+  amountUsd: string
+  state: string
+  createdAt: string
+  processingAt: string | null
+  paidAt: string | null
+  failedAt: string | null
+  payoutReference: string | null
+  consistency: { valid: boolean; warnings: string[] }
+}
+
+export interface WithdrawalAllocationSummaryView {
+  model: 'split' | 'legacy'
+  valid: boolean
+  actionSafe: boolean
+  allocationCount: number
+  allocatedTotalUsd: string
+  remainingUnallocatedUsd: string
+  overallocatedUsd: string
+  reservedCashbackUsd: string
+  stateSummary: string
+  warnings: string[]
+}
+
+function AllocationBadge({ value }: { value: string }) {
+  const presentation = adminStatus('allocation', value)
+  const className = presentation.known
+    ? value.replace(/[^a-z0-9]+/gi, '-').toLowerCase()
+    : 'unknown'
+  return <span className={`badge ${className}`}>{presentation.label}</span>
+}
+
+export function WithdrawalAllocationsPanel({
+  parentAmountUsd,
+  allocations,
+  summary,
+}: {
+  parentAmountUsd: string
+  allocations: WithdrawalAllocationView[]
+  summary: WithdrawalAllocationSummaryView
+}) {
+  if (summary.model === 'legacy') {
+    return <section className="status-panel block">
+      <h2>Payout allocations</h2>
+      <p className="inline-empty">Historical single-method withdrawal; no split payout allocations exist.</p>
+    </section>
+  }
+
+  return <section className="status-panel block allocation-panel">
+    <h2>Payout allocations</h2>
+    <div className="detail-grid allocation-summary">
+      <div><span>Parent total</span><strong>{formatAdminUsd(parentAmountUsd)}</strong></div>
+      <div><span>Allocated total</span><strong>{formatAdminUsd(summary.allocatedTotalUsd)}</strong></div>
+      <div><span>Remaining / unallocated</span><strong>{formatAdminUsd(summary.remainingUnallocatedUsd)}</strong></div>
+      <div><span>Over-allocated</span><strong>{formatAdminUsd(summary.overallocatedUsd)}</strong></div>
+      <div><span>Reserved cashback</span><strong>{formatAdminUsd(summary.reservedCashbackUsd)}</strong></div>
+      <div><span>Allocation count</span><strong>{summary.allocationCount}</strong></div>
+      <div><span>Allocation states</span><strong>{summary.stateSummary}</strong></div>
+      <div><span>Consistency</span><strong className={summary.valid ? 'consistency-valid' : 'consistency-invalid'}>{summary.valid ? 'Valid' : 'Action blocked'}</strong></div>
+    </div>
+    {!summary.valid && <div className="notice error allocation-warning" role="alert">
+      <strong>Payout consistency warning</strong>
+      <span>No payout operation should be offered for this withdrawal until every warning is resolved.</span>
+      <ul>{summary.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+    </div>}
+    {allocations.length === 0
+      ? <p className="inline-empty">No payout allocations.</p>
+      : <div className="table-shell allocation-table"><table>
+        <thead><tr>
+          <th>Allocation</th><th>Method</th><th>Allocated USD</th><th>Payout currency</th>
+          <th>Status</th><th>Masked destination</th><th>Created</th><th>Processing</th>
+          <th>Paid</th><th>Failed</th><th>Payout reference</th><th>Consistency</th>
+        </tr></thead>
+        <tbody>{allocations.map((allocation) => <tr key={allocation.id}>
+          <td className="primary">#{allocation.id}</td>
+          <td><strong>{allocation.methodDisplayName}</strong><small className="cell-note">{allocation.methodCode}</small></td>
+          <td>{formatAdminUsd(allocation.amountUsd)}</td>
+          <td>{allocation.payoutCurrency}</td>
+          <td><AllocationBadge value={allocation.state} /></td>
+          <td><strong>{allocation.destinationLabel}: {allocation.destination}</strong>
+            {allocation.destinationContextLabel && <small className="cell-note">{allocation.destinationContextLabel}: {allocation.destinationContext ?? EMPTY_VALUE}</small>}
+          </td>
+          <td>{formatAdminDate(allocation.createdAt)}</td>
+          <td>{formatAdminDate(allocation.processingAt)}</td>
+          <td>{formatAdminDate(allocation.paidAt)}</td>
+          <td>{formatAdminDate(allocation.failedAt)}</td>
+          <td>{allocation.payoutReference ?? 'Not available in the current payout model'}</td>
+          <td className={allocation.consistency.valid ? 'consistency-valid' : 'consistency-invalid'}>
+            {allocation.consistency.valid ? 'Valid' : allocation.consistency.warnings.join(' ')}
+          </td>
+        </tr>)}</tbody>
+      </table></div>}
+  </section>
+}
