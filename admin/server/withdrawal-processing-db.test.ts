@@ -65,6 +65,26 @@ function concurrentQuery(sql: string) {
 }
 const call = (key = 'request-key-00000001', actor = 'test-actor') => `set role admin_actions; select result_code from admin_actions_api.start_withdrawal_processing(1, '${actor}', 'operator@example.invalid', 'operations', 'test-correlation', '${key}', 'Begin synthetic processing');`
 const rejectCall = (key = 'reject-key-000000001', actor = 'finance-actor') => `set role admin_actions; select result_code from admin_actions_api.reject_withdrawal(1, '${actor}', 'finance@example.invalid', 'finance', 'reject-correlation', '${key}', 'Customer request reviewed and rejected');`
+const revealCall = (allocationId = 1) => `set role admin_actions; select result_code from admin_actions_api.reveal_withdrawal_allocation_destination(1,${allocationId},'access-subject-123','finance@example.invalid','finance','reveal-correlation','Preparing synthetic external payout');`
+function makeSplitProcessingFixture(type: 'usdt_wallet' | 'mobile_topup' = 'usdt_wallet') {
+  const destination = type === 'usdt_wallet'
+    ? `'{"walletAddress":"SYNTHETIC-NOT-A-WALLET","walletNetwork":"TRC20"}'::jsonb`
+    : `'{"phoneNumber":"0000000000","mobileOperator":"Synthetic Operator"}'::jsonb`
+  const display = type === 'usdt_wallet' ? 'USDT' : 'Mobile Top-up'
+  const currency = type === 'usdt_wallet' ? 'USDT' : 'DZD'
+  query(`begin;
+    update public.withdrawal_requests set status='processing', allocation_model='split',
+      payout_method='allocations', processing_at=now(), updated_at=now() where id=1;
+    insert into public.withdrawal_payout_allocations(
+      id, withdrawal_request_id, payment_method_id, method_code_snapshot,
+      method_display_name_snapshot, payout_currency_snapshot,
+      destination_type_snapshot, destination_data, amount_usd, state, processing_at
+    ) values (
+      1, 1, (select id from public.withdrawal_payment_methods where code='${type}'),
+      '${type}', '${display}', '${currency}', '${type}', ${destination},
+      5.1250003, 'processing', now()
+    ); commit;`)
+}
 const fixture = `
 truncate public.users cascade;
 delete from public.affiliate_orders;
@@ -89,7 +109,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     query('create role neondb_owner nologin; create role admin_readonly nologin;')
     const journal = JSON.parse(readFileSync(resolve('drizzle/meta/_journal.json'), 'utf8')) as { entries: Array<{ tag: string }> }
     for (const entry of journal.entries) query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
-    query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly;')
+    query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
   }, 90000)
   afterAll(() => {
     if (started) command('pg_ctl', ['-D', directory, '-m', 'immediate', '-w', 'stop'])
@@ -385,5 +405,69 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select has_function_privilege('public','admin_actions_api.reject_withdrawal(integer,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
     expect(query("select has_function_privilege('admin_actions','admin_actions_api.reject_withdrawal(integer,text,text,text,text,text,text)','EXECUTE');").output).toBe('t')
     expect(query("set role admin_readonly; update public.cashback_items set state='available' where false;", true).status).not.toBe(0)
+  })
+  it('reveals a valid processing USDT destination only after an atomic safe audit', () => {
+    makeSplitProcessingFixture()
+    const before = query("select md5(row_to_json(w)::text) from public.withdrawal_requests w where id=1;").output
+      + query("select md5(string_agg(row_to_json(a)::text,'|' order by id)) from public.withdrawal_payout_allocations a;").output
+      + query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output
+    expect(query(revealCall()).output).toBe('revealed')
+    const after = query("select md5(row_to_json(w)::text) from public.withdrawal_requests w where id=1;").output
+      + query("select md5(string_agg(row_to_json(a)::text,'|' order by id)) from public.withdrawal_payout_allocations a;").output
+      + query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output
+    expect(after).toBe(before)
+    expect(query("select count(*) from admin_actions_api.withdrawal_allocation_payouts;").output).toBe('0')
+    const audit = query("select before_state || '|' || after_state from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.destination_reveal';").output
+    expect(audit).toContain('destination_viewed=true')
+    expect(audit).not.toContain('SYNTHETIC-NOT-A-WALLET')
+    expect(audit).not.toContain('TRC20')
+  })
+  it('returns only the supported mobile destination shape', () => {
+    makeSplitProcessingFixture('mobile_topup')
+    const output = query("set role admin_actions; select destination_type || '|' || destination_data::text from admin_actions_api.reveal_withdrawal_allocation_destination(1,1,'access-subject-123','finance@example.invalid','finance','mobile-reveal-correlation','Preparing synthetic mobile top-up');").output
+    expect(output).toContain('mobile_topup')
+    expect(output).toContain('phoneNumber')
+    expect(output).toContain('mobileOperator')
+    expect(output).not.toContain('walletAddress')
+  })
+  it.each([
+    "update public.withdrawal_requests set status='requested';",
+    "update public.withdrawal_payout_allocations set state='failed';",
+    "update public.cashback_items set state='available' where id=1;",
+    "update public.withdrawal_payout_allocations set destination_data='{}'::jsonb;",
+  ])('denies ineligible or inconsistent reveal without returning sensitive data: %s', change => {
+    makeSplitProcessingFixture()
+    query(change)
+    expect(query(revealCall()).output).toBe('conflict')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where outcome='completed';").output).toBe('0')
+  })
+  it('enforces USDT nominal 1:1 evidence, one payout per allocation, and immutability', () => {
+    makeSplitProcessingFixture()
+    const base = "insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,evidence_type,external_reference,actor_type,actor_reference,actor_email_safe,request_id,idempotency_reference,paid_at) values "
+    expect(query(base + "(1,5.1250003,5.00,'USDT','crypto_transaction','SYNTHETIC-TX-BAD','cloudflare_access','access-subject-123','finance@example.invalid','bad-reference','evidence-key-00000001',now());", true).status).not.toBe(0)
+    query(base + "(1,5.1250003,5.1250003,'USDT','crypto_transaction','SYNTHETIC-TX-OK','cloudflare_access','access-subject-123','finance@example.invalid','good-reference','evidence-key-00000002',now());")
+    expect(query("select trim(trailing '.' from trim(trailing '0' from actual_payout_amount::text)) || '|' || actual_payout_currency from admin_actions_api.withdrawal_allocation_payouts;").output).toBe('5.1250003|USDT')
+    expect(query(base + "(1,5.1250003,5.1250003,'USDT','crypto_transaction','SYNTHETIC-TX-2','cloudflare_access','access-subject-456',null,'second-reference','evidence-key-00000003',now());", true).status).not.toBe(0)
+    expect(query("update admin_actions_api.withdrawal_allocation_payouts set actual_payout_amount=1;", true).status).not.toBe(0)
+    expect(query("delete from admin_actions_api.withdrawal_allocation_payouts;", true).status).not.toBe(0)
+  })
+  it('enforces exact PostgreSQL DZD rounding with zero tolerance', () => {
+    makeSplitProcessingFixture('mobile_topup')
+    const prefix = "insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,exchange_rate,exchange_rate_source,exchange_rate_quoted_at,evidence_type,actor_type,actor_reference,request_id,idempotency_reference,paid_at) values "
+    expect(query(prefix + "(1,5.1250003,1383.74,'DZD',270,'Synthetic quote',now(),'mobile_topup','cloudflare_access','access-subject-123','mobile-bad','mobile-evidence-key01',now());", true).status).not.toBe(0)
+    query(prefix + "(1,5.1250003,1383.75,'DZD',270,'Synthetic quote',now(),'mobile_topup','cloudflare_access','access-subject-123','mobile-good','mobile-evidence-key02',now());")
+    expect(query("select trim(trailing '.' from trim(trailing '0' from actual_payout_amount::text)) || '|' || trim(trailing '.' from trim(trailing '0' from exchange_rate::text)) from admin_actions_api.withdrawal_allocation_payouts;").output).toBe('1383.75|270')
+  })
+  it('keeps action/read roles away from evidence DML and PUBLIC away from reveal execution', () => {
+    makeSplitProcessingFixture()
+    expect(query("set role admin_actions; insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,evidence_type,actor_type,actor_reference,request_id,idempotency_reference,paid_at) values(1,5.1250003,5.1250003,'USDT','crypto_transaction','cloudflare_access','access-subject-123','request-safe','evidence-key-00000001',now());", true).status).not.toBe(0)
+    expect(query("set role admin_readonly; select count(*) from admin_actions_api.withdrawal_allocation_payouts;", true).status).not.toBe(0)
+    expect(query("set role admin_readonly; select count(*) from admin_actions_api.withdrawal_allocation_payout_safe;").output).toBe('0')
+    expect(query("select has_function_privilege('public','admin_actions_api.reveal_withdrawal_allocation_destination(integer,integer,text,text,text,text,text)','EXECUTE');").output).toBe('f')
+    expect(query("select has_function_privilege('admin_actions','admin_actions_api.reveal_withdrawal_allocation_destination(integer,integer,text,text,text,text,text)','EXECUTE');").output).toBe('t')
+  })
+  it('leaves the legacy parent payout schema and uniqueness intact', () => {
+    expect(query("select count(*) from information_schema.columns where table_schema='public' and table_name='withdrawal_payouts' and column_name='processed_by_admin_telegram_user_id';").output).toBe('1')
+    expect(query("select count(*) from pg_constraint where conrelid='public.withdrawal_payouts'::regclass and contype='u';").output).toBe('1')
   })
 })

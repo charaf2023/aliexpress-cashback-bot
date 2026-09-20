@@ -9,6 +9,7 @@ export const ADMIN_CAPABILITIES = [
   'withdrawal_reject',
   'withdrawal_fail',
   'withdrawal_pay',
+  'withdrawal_destination_reveal',
   'withdrawal_method_manage',
   'funding_create',
   'funding_cancel',
@@ -25,6 +26,7 @@ const capabilityRoles: Record<AdminCapability, readonly AdminRole[]> = {
   withdrawal_reject: ['finance'],
   withdrawal_fail: ['finance'],
   withdrawal_pay: ['finance'],
+  withdrawal_destination_reveal: ['finance'],
   withdrawal_method_manage: ['finance'],
   funding_create: ['finance'],
   funding_cancel: ['finance'],
@@ -48,7 +50,9 @@ export function actorFromAccessIdentity(identity: AccessIdentity): AdminActor {
     subject: identity.subject ?? 'unknown',
     email: identity.email,
     roles: [...new Set(roles)],
-    authenticatedAt: identity.issuedAt ?? null,
+    // Access application JWT issuance is not proof of a fresh interactive login.
+    // Sensitive routes must use verifyRecentAccessAuthentication separately.
+    authenticatedAt: null,
   }
 }
 

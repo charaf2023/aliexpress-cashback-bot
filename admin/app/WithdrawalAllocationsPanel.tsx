@@ -4,6 +4,7 @@ import {
   formatAdminDate,
   formatAdminUsd,
 } from './presentation'
+import { RevealAllocationDestination } from './RevealAllocationDestination'
 
 export interface WithdrawalAllocationView {
   id: number
@@ -21,7 +22,17 @@ export interface WithdrawalAllocationView {
   processingAt: string | null
   paidAt: string | null
   failedAt: string | null
-  payoutReference: string | null
+  payoutEvidence: {
+    actualPayoutAmount: string
+    actualPayoutCurrency: string
+    evidenceType: string
+    maskedExternalReference: string | null
+    actorType: string
+    actorEmail: string | null
+    paidAt: string
+  } | null
+  revealEligible: boolean
+  revealEligibilityReason: string
   consistency: { valid: boolean; warnings: string[] }
 }
 
@@ -50,10 +61,16 @@ export function WithdrawalAllocationsPanel({
   parentAmountUsd,
   allocations,
   summary,
+  withdrawalId,
+  canRevealDestination,
+  onRefresh,
 }: {
   parentAmountUsd: string
   allocations: WithdrawalAllocationView[]
   summary: WithdrawalAllocationSummaryView
+  withdrawalId: number
+  canRevealDestination: boolean
+  onRefresh: (message?: string) => void
 }) {
   if (summary.model === 'legacy') {
     return <section className="status-panel block">
@@ -85,7 +102,7 @@ export function WithdrawalAllocationsPanel({
         <thead><tr>
           <th>Allocation</th><th>Method</th><th>Allocated USD</th><th>Payout currency</th>
           <th>Status</th><th>Masked destination</th><th>Created</th><th>Processing</th>
-          <th>Paid</th><th>Failed</th><th>Payout reference</th><th>Consistency</th>
+          <th>Paid</th><th>Failed</th><th>Payout evidence</th><th>Sensitive access</th><th>Consistency</th>
         </tr></thead>
         <tbody>{allocations.map((allocation) => <tr key={allocation.id}>
           <td className="primary">#{allocation.id}</td>
@@ -100,7 +117,14 @@ export function WithdrawalAllocationsPanel({
           <td>{formatAdminDate(allocation.processingAt)}</td>
           <td>{formatAdminDate(allocation.paidAt)}</td>
           <td>{formatAdminDate(allocation.failedAt)}</td>
-          <td>{allocation.payoutReference ?? 'Not available in the current payout model'}</td>
+          <td>{allocation.payoutEvidence
+            ? <><strong>{allocation.payoutEvidence.actualPayoutAmount} {allocation.payoutEvidence.actualPayoutCurrency}</strong>
+              <small className="cell-note">Reference: {allocation.payoutEvidence.maskedExternalReference ?? EMPTY_VALUE}</small>
+              <small className="cell-note">Recorded: {formatAdminDate(allocation.payoutEvidence.paidAt)}</small></>
+            : 'Not recorded'}</td>
+          <td><RevealAllocationDestination withdrawalId={withdrawalId}
+            allocation={allocation} canReveal={canRevealDestination}
+            onClose={onRefresh} /></td>
           <td className={allocation.consistency.valid ? 'consistency-valid' : 'consistency-invalid'}>
             {allocation.consistency.valid ? 'Valid' : allocation.consistency.warnings.join(' ')}
           </td>

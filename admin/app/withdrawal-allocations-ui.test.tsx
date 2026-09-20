@@ -1,4 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   WithdrawalAllocationsPanel,
@@ -36,7 +38,9 @@ const allocations: WithdrawalAllocationView[] = [
     processingAt: '2026-09-18T10:00:00.000Z',
     paidAt: null,
     failedAt: null,
-    payoutReference: null,
+    payoutEvidence: null,
+    revealEligible: true,
+    revealEligibilityReason: 'eligible',
     consistency: { valid: true, warnings: [] },
   },
   {
@@ -55,7 +59,9 @@ const allocations: WithdrawalAllocationView[] = [
     processingAt: '2026-09-18T10:00:00.000Z',
     paidAt: null,
     failedAt: null,
-    payoutReference: null,
+    payoutEvidence: null,
+    revealEligible: true,
+    revealEligibilityReason: 'eligible',
     consistency: { valid: true, warnings: [] },
   },
 ]
@@ -63,7 +69,8 @@ const allocations: WithdrawalAllocationView[] = [
 describe('withdrawal allocation readiness UI', () => {
   it('renders exact parent/allocation totals, generic masked destinations, and lifecycle timestamps', () => {
     const html = renderToStaticMarkup(
-      <WithdrawalAllocationsPanel parentAmountUsd="10.27" allocations={allocations} summary={summary} />,
+      <WithdrawalAllocationsPanel parentAmountUsd="10.27" allocations={allocations} summary={summary}
+        withdrawalId={10} canRevealDestination={false} onRefresh={() => undefined} />,
     )
     expect(html).toContain('Parent total')
     expect(html).toContain('$10.27')
@@ -73,7 +80,7 @@ describe('withdrawal allocation readiness UI', () => {
     expect(html).toContain('Phone: 05••••••21')
     expect(html).toContain('Network: TRC20')
     expect(html).toContain('Operator: Djezzy')
-    expect(html).toContain('Not available in the current payout model')
+    expect(html).toContain('Not recorded')
     expect(html).not.toMatch(/walletAddress|phoneNumber|destination_data|DATABASE_URL/)
   })
 
@@ -90,6 +97,7 @@ describe('withdrawal allocation readiness UI', () => {
         remainingUnallocatedUsd: '0.27',
         warnings: ['Allocation total does not exactly equal the parent withdrawal amount.'],
       }}
+      withdrawalId={10} canRevealDestination={false} onRefresh={() => undefined}
     />)
     expect(html).toContain('Payout consistency warning')
     expect(html).toContain('Action blocked')
@@ -110,9 +118,31 @@ describe('withdrawal allocation readiness UI', () => {
         destinationContext: null,
       }]}
       summary={{ ...summary, allocationCount: 1 }}
+      withdrawalId={10} canRevealDestination={false} onRefresh={() => undefined}
     />)
     expect(html).toContain('Renamed historical method')
     expect(html).toContain('Account identifier: ••••3057')
     expect(html).not.toMatch(/Mark allocation paid|Mark allocation failed|Reveal payment destination/)
+  })
+
+  it('shows reveal only for finance-capable, server-eligible allocation presentation', () => {
+    const allowed = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27" allocations={allocations} summary={summary}
+      withdrawalId={10} canRevealDestination onRefresh={() => undefined} />)
+    expect(allowed).toContain('Reveal destination')
+    const ineligible = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27"
+      allocations={[{ ...allocations[0], revealEligible: false }]}
+      summary={summary} withdrawalId={10} canRevealDestination
+      onRefresh={() => undefined} />)
+    expect(ineligible).not.toContain('Reveal destination')
+  })
+
+  it('keeps sensitive response state out of browser persistence and URLs', () => {
+    const source = readFileSync(resolve('admin/app/RevealAllocationDestination.tsx'), 'utf8')
+    const api = readFileSync(resolve('admin/app/api.ts'), 'utf8')
+    expect(source).not.toMatch(/localStorage|sessionStorage|URLSearchParams/)
+    expect(api).toContain("cache: 'no-store'")
+    expect(source).not.toMatch(/Mark allocation paid|Mark allocation failed/)
   })
 })

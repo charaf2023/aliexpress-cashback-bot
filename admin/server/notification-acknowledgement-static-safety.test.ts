@@ -11,7 +11,7 @@ describe('Phase 3C.5 operational action boundary', () => {
   const actionService = source('./notification-actions.ts')
 
   it('preserves the notification routes alongside the two guarded withdrawal routes', () => {
-    expect(worker.match(/app\.post\(/g)).toHaveLength(6)
+    expect(worker.match(/app\.post\(/g)).toHaveLength(7)
     expect(worker).toContain('/api/admin/actions/notifications/:notificationId/retry')
     expect(worker).toContain('/api/admin/actions/notifications/:notificationId/acknowledge')
     expect(worker).toContain('/api/admin/actions/withdrawals/:withdrawalId/start-processing')
@@ -25,7 +25,7 @@ describe('Phase 3C.5 operational action boundary', () => {
   it('does not send Telegram messages or accept sensitive notification fields', () => {
     const combined = worker + actionService
     expect(combined).not.toMatch(/sendMessage|telegramBot|telegramChat|notificationPayload/i)
-    expect(worker).not.toMatch(/walletAddress|phoneNumber|destination/i)
+    expect(actionService).not.toMatch(/walletAddress|phoneNumber|destination/i)
   })
 
   it('uses only the isolated action database binding for both actions', () => {

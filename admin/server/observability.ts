@@ -1,9 +1,10 @@
 export interface AdminOperationalLog {
-  event: 'notification.detail' | 'notification.audit' | 'notification.retry' | 'notification.acknowledge' | 'withdrawal.start_processing' | 'withdrawal.reject'
+  event: 'notification.detail' | 'notification.audit' | 'notification.retry' | 'notification.acknowledge' | 'withdrawal.start_processing' | 'withdrawal.reject' | 'withdrawal.allocation.destination_reveal'
   requestId: string
   notificationId?: number
   withdrawalId?: number
-  outcome: 'success' | 'duplicate' | 'not_found' | 'conflict' | 'already_acknowledged' | 'wrong_state' | 'forbidden' | 'unavailable'
+  allocationId?: number
+  outcome: 'success' | 'duplicate' | 'not_found' | 'conflict' | 'already_acknowledged' | 'wrong_state' | 'forbidden' | 'recent_auth_required' | 'unavailable'
   durationMs: number
   actorCapability?: string
 }

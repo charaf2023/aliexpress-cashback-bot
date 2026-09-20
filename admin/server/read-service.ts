@@ -298,61 +298,67 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     where m.withdrawal_request_id = ${id} order by ci.id
   `)
   const allocations = await db.execute<Record<string, unknown>>(sql`
-    select id, withdrawal_request_id, method_code_snapshot, method_display_name_snapshot,
-      payout_currency_snapshot, destination_type_snapshot, amount_usd::text, state,
-      created_at, updated_at, processing_at, paid_at, failed_at, cancelled_at,
+    select a.id, a.withdrawal_request_id, a.method_code_snapshot, a.method_display_name_snapshot,
+      a.payout_currency_snapshot, a.destination_type_snapshot, a.amount_usd::text, a.state,
+      a.created_at, a.updated_at, a.processing_at, a.paid_at, a.failed_at, a.cancelled_at,
+      evidence.actual_payout_amount, evidence.actual_payout_currency, evidence.evidence_type,
+      evidence.masked_external_reference, evidence.actor_type,
+      evidence.actor_email_safe, evidence.paid_at as evidence_paid_at,
       case
-        when destination_type_snapshot = 'usdt_wallet' then
-          left(coalesce(destination_data->>'walletAddress',''), 3)
+        when a.destination_type_snapshot = 'usdt_wallet' then
+          left(coalesce(a.destination_data->>'walletAddress',''), 3)
             || repeat(chr(8226), 8)
-            || right(coalesce(destination_data->>'walletAddress',''), 3)
-        when destination_type_snapshot = 'mobile_topup' then
-          left(coalesce(destination_data->>'phoneNumber',''), 2)
+            || right(coalesce(a.destination_data->>'walletAddress',''), 3)
+        when a.destination_type_snapshot = 'mobile_topup' then
+          left(coalesce(a.destination_data->>'phoneNumber',''), 2)
             || repeat(chr(8226), 6)
-            || right(coalesce(destination_data->>'phoneNumber',''), 2)
-        when destination_type_snapshot = 'account_identifier' then
-          repeat(chr(8226), 4) || right(coalesce(destination_data->>'accountIdentifier',''), 4)
+            || right(coalesce(a.destination_data->>'phoneNumber',''), 2)
+        when a.destination_type_snapshot = 'account_identifier' then
+          repeat(chr(8226), 4) || right(coalesce(a.destination_data->>'accountIdentifier',''), 4)
         else 'Unavailable'
       end as masked_destination,
-      case when destination_type_snapshot='usdt_wallet' then destination_data->>'walletNetwork'
-        when destination_type_snapshot='mobile_topup' then destination_data->>'mobileOperator'
+      case when a.destination_type_snapshot='usdt_wallet' then a.destination_data->>'walletNetwork'
+        when a.destination_type_snapshot='mobile_topup' then a.destination_data->>'mobileOperator'
         else null end as destination_context
-      ,case when destination_type_snapshot='usdt_wallet' then 'Wallet'
-        when destination_type_snapshot='mobile_topup' then 'Phone'
-        when destination_type_snapshot='account_identifier' then 'Account identifier'
+      ,case when a.destination_type_snapshot='usdt_wallet' then 'Wallet'
+        when a.destination_type_snapshot='mobile_topup' then 'Phone'
+        when a.destination_type_snapshot='account_identifier' then 'Account identifier'
         else 'Destination' end as destination_label
-      ,case when destination_type_snapshot='usdt_wallet' then 'Network'
-        when destination_type_snapshot='mobile_topup' then 'Operator'
+      ,case when a.destination_type_snapshot='usdt_wallet' then 'Network'
+        when a.destination_type_snapshot='mobile_topup' then 'Operator'
         else null end as destination_context_label
-      ,amount_usd > 0 and amount_usd < 'Infinity'::numeric
-        and amount_usd <> 'NaN'::numeric as amount_valid
-      ,method_code_snapshot ~ '^[a-z][a-z0-9_]{1,31}$'
-        and length(btrim(method_display_name_snapshot)) between 1 and 80
-        and method_display_name_snapshot !~ '[[:cntrl:]]'
-        and payout_currency_snapshot ~ '^[A-Z0-9]{3,12}$'
-        and destination_type_snapshot in ('usdt_wallet','mobile_topup','account_identifier')
+      ,a.amount_usd > 0 and a.amount_usd < 'Infinity'::numeric
+        and a.amount_usd <> 'NaN'::numeric as amount_valid
+      ,a.method_code_snapshot ~ '^[a-z][a-z0-9_]{1,31}$'
+        and length(btrim(a.method_display_name_snapshot)) between 1 and 80
+        and a.method_display_name_snapshot !~ '[[:cntrl:]]'
+        and a.payout_currency_snapshot ~ '^[A-Z0-9]{3,12}$'
+        and a.destination_type_snapshot in ('usdt_wallet','mobile_topup','account_identifier')
         as method_snapshot_valid
       ,case
-        when destination_type_snapshot='usdt_wallet' then
-          jsonb_typeof(destination_data)='object'
-          and destination_data ?& array['walletNetwork','walletAddress']
-          and destination_data - array['walletNetwork','walletAddress'] = '{}'::jsonb
-          and length(btrim(coalesce(destination_data->>'walletNetwork',''))) between 2 and 64
-          and length(btrim(coalesce(destination_data->>'walletAddress',''))) between 8 and 256
-          and (destination_data->>'walletAddress') !~ '[[:space:]]'
-        when destination_type_snapshot='mobile_topup' then
-          jsonb_typeof(destination_data)='object'
-          and destination_data ?& array['phoneNumber','mobileOperator']
-          and destination_data - array['phoneNumber','mobileOperator'] = '{}'::jsonb
-          and length(btrim(coalesce(destination_data->>'phoneNumber',''))) between 6 and 32
-          and length(btrim(coalesce(destination_data->>'mobileOperator',''))) between 1 and 100
-        when destination_type_snapshot='account_identifier' then
-          jsonb_typeof(destination_data)='object'
-          and destination_data ? 'accountIdentifier'
-          and destination_data - 'accountIdentifier' = '{}'::jsonb
-          and length(btrim(coalesce(destination_data->>'accountIdentifier',''))) >= 4
+        when a.destination_type_snapshot='usdt_wallet' then
+          jsonb_typeof(a.destination_data)='object'
+          and a.destination_data ?& array['walletNetwork','walletAddress']
+          and a.destination_data - array['walletNetwork','walletAddress'] = '{}'::jsonb
+          and length(btrim(coalesce(a.destination_data->>'walletNetwork',''))) between 2 and 64
+          and length(btrim(coalesce(a.destination_data->>'walletAddress',''))) between 8 and 256
+          and (a.destination_data->>'walletAddress') !~ '[[:space:]]'
+        when a.destination_type_snapshot='mobile_topup' then
+          jsonb_typeof(a.destination_data)='object'
+          and a.destination_data ?& array['phoneNumber','mobileOperator']
+          and a.destination_data - array['phoneNumber','mobileOperator'] = '{}'::jsonb
+          and length(btrim(coalesce(a.destination_data->>'phoneNumber',''))) between 6 and 32
+          and length(btrim(coalesce(a.destination_data->>'mobileOperator',''))) between 1 and 100
+        when a.destination_type_snapshot='account_identifier' then
+          jsonb_typeof(a.destination_data)='object'
+          and a.destination_data ? 'accountIdentifier'
+          and a.destination_data - 'accountIdentifier' = '{}'::jsonb
+          and length(btrim(coalesce(a.destination_data->>'accountIdentifier',''))) >= 4
         else false end as destination_snapshot_valid
-    from withdrawal_payout_allocations where withdrawal_request_id=${id} order by id
+    from withdrawal_payout_allocations a
+    left join admin_actions_api.withdrawal_allocation_payout_safe evidence
+      on evidence.allocation_id = a.id
+    where a.withdrawal_request_id=${id} order by a.id
   `)
   const safeAllocations: SafeWithdrawalAllocation[] = allocations.rows.map((item) => ({
     id: count(item.id),
@@ -377,7 +383,17 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     paidAt: iso(item.paid_at),
     failedAt: iso(item.failed_at),
     cancelledAt: iso(item.cancelled_at),
-    payoutReference: null,
+    payoutEvidence: item.actual_payout_amount == null ? null : {
+      actualPayoutAmount: decimal(item.actual_payout_amount),
+      actualPayoutCurrency: String(item.actual_payout_currency),
+      evidenceType: String(item.evidence_type),
+      maskedExternalReference: item.masked_external_reference === null
+        ? null
+        : String(item.masked_external_reference),
+      actorType: String(item.actor_type),
+      actorEmail: item.actor_email_safe === null ? null : String(item.actor_email_safe),
+      paidAt: requiredIso(item.evidence_paid_at),
+    },
     amountValid: bool(item.amount_valid),
     methodSnapshotValid: bool(item.method_snapshot_valid),
     destinationSnapshotValid: bool(item.destination_snapshot_valid),
@@ -423,9 +439,9 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
   const splitActionSafe = !splitModel || (allocationConsistency.valid && allocationsPending)
   const audit = await db.execute<Record<string, unknown>>(sql`
     select occurred_at, actor_email, actor_role, action_type, request_id,
-      reason, outcome, before_state, after_state, error_category
+      reason, outcome, before_state, after_state, error_category, allocation_reference
     from admin_actions_api.withdrawal_action_audit_safe
-    where target_reference = ${String(id)}
+    where withdrawal_reference = ${String(id)}
     order by occurred_at desc, request_id desc limit 100
   `)
   return {
@@ -467,11 +483,33 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       currentAmount: item.current_amount === null ? null : decimal(item.current_amount),
       currency: item.source_currency === null ? null : String(item.source_currency),
     })),
-    allocations: safeAllocations.map((allocation) => ({
-      ...allocation,
-      consistency: allocationConsistency.allocationConsistency[allocation.id]
-        ?? { valid: false, warnings: ['Allocation consistency could not be determined.'] },
-    })),
+    allocations: safeAllocations.map((allocation) => {
+      const consistency = allocationConsistency.allocationConsistency[allocation.id]
+        ?? { valid: false, warnings: ['Allocation consistency could not be determined.'] }
+      const supportedDestination = ['usdt_wallet', 'mobile_topup'].includes(allocation.destinationType)
+      const revealEligible = String(row.status) === 'processing'
+        && allocation.state === 'processing'
+        && allocationConsistency.valid
+        && consistency.valid
+        && supportedDestination
+        && allocation.payoutEvidence === null
+      return {
+        ...allocation,
+        consistency,
+        revealEligible,
+        revealEligibilityReason: revealEligible
+          ? 'eligible'
+          : String(row.status) !== 'processing'
+            ? 'parent_not_processing'
+            : allocation.state !== 'processing'
+              ? 'allocation_not_processing'
+              : !supportedDestination
+                ? 'unsupported_destination'
+                : allocation.payoutEvidence !== null
+                  ? 'payout_already_recorded'
+                  : 'inconsistent',
+      }
+    }),
     allocationSummary: {
       model: allocationConsistency.model,
       valid: allocationConsistency.valid,
@@ -487,6 +525,7 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     actionHistory: audit.rows.map(entry => ({
       occurredAt: iso(entry.occurred_at), actor: entry.actor_email === null ? 'Authenticated admin' : String(entry.actor_email),
       actorRole: String(entry.actor_role), actionType: String(entry.action_type), requestId: String(entry.request_id),
+      allocationId: entry.allocation_reference == null ? null : count(entry.allocation_reference),
       reason: entry.reason === null ? '' : String(entry.reason), outcome: String(entry.outcome),
       beforeState: entry.before_state === null ? null : String(entry.before_state),
       afterState: entry.after_state === null ? null : String(entry.after_state),

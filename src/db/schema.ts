@@ -426,6 +426,55 @@ export const withdrawalPayoutAllocations = pgTable(
   ],
 )
 
+export const withdrawalAllocationPayouts = adminActionsApi.table(
+  'withdrawal_allocation_payouts',
+  {
+    id: serial('id').primaryKey(),
+    allocationId: integer('allocation_id')
+      .notNull()
+      .unique()
+      .references(() => withdrawalPayoutAllocations.id),
+    allocatedUsdSnapshot: numeric('allocated_usd_snapshot', {
+      mode: 'string',
+      precision: 42,
+      scale: 12,
+    }).notNull(),
+    actualPayoutAmount: numeric('actual_payout_amount', {
+      mode: 'string',
+      precision: 42,
+      scale: 12,
+    }).notNull(),
+    actualPayoutCurrency: text('actual_payout_currency').notNull(),
+    exchangeRate: numeric('exchange_rate', {
+      mode: 'string',
+      precision: 30,
+      scale: 12,
+    }),
+    exchangeRateSource: text('exchange_rate_source'),
+    exchangeRateQuotedAt: timestamp('exchange_rate_quoted_at', {
+      withTimezone: true,
+    }),
+    evidenceType: text('evidence_type').notNull(),
+    externalReference: text('external_reference'),
+    actorType: text('actor_type').notNull(),
+    actorReference: text('actor_reference').notNull(),
+    actorEmailSafe: text('actor_email_safe'),
+    requestId: text('request_id').notNull(),
+    idempotencyReference: text('idempotency_reference').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    paidAt: timestamp('paid_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index('withdrawal_allocation_payouts_paid_at_idx').on(table.paidAt),
+    index('withdrawal_allocation_payouts_external_reference_idx').on(
+      table.actualPayoutCurrency,
+      table.externalReference,
+    ),
+  ],
+)
+
 export const withdrawalPayouts = pgTable(
   'withdrawal_payouts',
   {
@@ -526,6 +575,10 @@ export type WithdrawalPayoutAllocation =
   typeof withdrawalPayoutAllocations.$inferSelect
 export type NewWithdrawalPayoutAllocation =
   typeof withdrawalPayoutAllocations.$inferInsert
+export type WithdrawalAllocationPayout =
+  typeof withdrawalAllocationPayouts.$inferSelect
+export type NewWithdrawalAllocationPayout =
+  typeof withdrawalAllocationPayouts.$inferInsert
 export type WithdrawalRequestItem =
   typeof withdrawalRequestItems.$inferSelect
 export type NewWithdrawalRequestItem =

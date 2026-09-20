@@ -193,6 +193,7 @@ interface WithdrawalDetail extends WithdrawalRow {
   currency:string;processingAt:string|null;rejectedAt:string|null;mappedSnapshotTotalUsd:string;mappedCurrentTotalUsd:string;reservedCashbackUsd:string;payoutExists:boolean
   startProcessingEligible:boolean;canStartProcessing:boolean;processingEligibilityReason:string
   rejectionEligible:boolean;canReject:boolean;rejectionEligibilityReason:string;cashbackReleased:boolean;consistencyWarnings:string[]
+  canRevealDestination:boolean
   mappedItems:Array<{number:number;state:string;snapshotAmountUsd:string;currentAmount:string|null;currency:string|null}>
   allocationModel:string;allocations:WithdrawalAllocationView[];allocationSummary:WithdrawalAllocationSummaryView
   actionHistory:NotificationAuditEntry[]
@@ -222,9 +223,12 @@ function WithdrawalDetailPage(){
       <section className="status-panel block"><h2>Mapped cashback</h2>{data.mappedItems.length===0?<InlineEmpty text="No mapped cashback items."/>:<DataTable heads={['Item','Current state','Snapshot (USD)','Current amount']}>
         {data.mappedItems.map(item=><tr key={item.number}><td>{item.number}</td><td><Badge domain="cashback" value={item.state}/></td><td>{usd(item.snapshotAmountUsd)}</td><td>{formatAdminAmount(item.currentAmount,item.currency)}</td></tr>)}
       </DataTable>}</section>
-      <WithdrawalAllocationsPanel parentAmountUsd={data.amountUsd} allocations={data.allocations} summary={data.allocationSummary}/>
-      <section className="status-panel block"><h2>Admin withdrawal history</h2>{data.actionHistory.length===0?<InlineEmpty text="No web-admin withdrawal action recorded."/>:<DataTable heads={['Time','Actor','Role','Outcome','Reason','Before','After','Reference']}>
-        {data.actionHistory.map(entry=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
+      <WithdrawalAllocationsPanel parentAmountUsd={data.amountUsd} allocations={data.allocations}
+        summary={data.allocationSummary} withdrawalId={data.id}
+        canRevealDestination={data.canRevealDestination}
+        onRefresh={text=>{if(text)setMessage(text);setRefreshKey(value=>value+1)}}/>
+      <section className="status-panel block"><h2>Admin withdrawal history</h2>{data.actionHistory.length===0?<InlineEmpty text="No web-admin withdrawal action recorded."/>:<DataTable heads={['Time','Action','Allocation','Actor','Role','Outcome','Reason','Before','After','Reference']}>
+        {data.actionHistory.map(entry=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actionType}</td><td>{entry.allocationId===null?EMPTY_VALUE:'#'+entry.allocationId}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
       </DataTable>}</section>
     </>}</AsyncState>
   </>
@@ -410,7 +414,7 @@ interface NotificationDetail extends NotificationRow {
   lockState:string
   staleLockMinutes:number
 }
-interface NotificationAuditEntry { occurredAt:string;actor:string;actorRole:string;actionType:string;requestId:string;reason:string;outcome:string;beforeState:string|null;afterState:string|null;errorCategory:string|null }
+interface NotificationAuditEntry { occurredAt:string;actor:string;actorRole:string;actionType:string;requestId:string;reason:string;outcome:string;beforeState:string|null;afterState:string|null;errorCategory:string|null;allocationId?:number|null }
 const RETRY_REASON_LABELS:Record<string,string>={eligible:'Failed after the automatic retry ceiling; one manual retry is available.',pending:'Automatic delivery is still pending.',sending:'The worker is currently delivering this notification.',sent:'This notification was already sent.',automatic_retries_not_exhausted:'Automatic delivery attempts are not exhausted.',manual_retry_used:'The one manual retry has already been used.',acknowledged:'This terminal failure has been acknowledged.',retry_limit_exceeded:'The bounded retry limit has been reached.',unknown_state:'This state is not supported for manual retry.'}
 const ACKNOWLEDGEMENT_REASON_LABELS:Record<string,string>={eligible:'The manual retry was used and the final delivery attempt failed.',already_acknowledged:'This failure has already been acknowledged.',pending:'Delivery is pending.',sending:'Delivery is in progress.',sent:'The notification was sent.',locked:'The notification is locked by the worker.',retry_path_not_exhausted:'The manual retry path is not exhausted.',unknown_state:'This state cannot be acknowledged.'}
 function NotificationDetailPage(){

@@ -36,7 +36,15 @@ export interface SafeWithdrawalAllocation {
   paidAt: string | null
   failedAt: string | null
   cancelledAt: string | null
-  payoutReference: null
+  payoutEvidence: {
+    actualPayoutAmount: string
+    actualPayoutCurrency: string
+    evidenceType: string
+    maskedExternalReference: string | null
+    actorType: string
+    actorEmail: string | null
+    paidAt: string
+  } | null
   amountValid: boolean
   methodSnapshotValid: boolean
   destinationSnapshotValid: boolean
@@ -108,6 +116,12 @@ export function describeAllocationConsistency(
   }
   if (allocation.state === 'paid' && allocation.paidAt === null) {
     warnings.push('Paid allocation has no paid timestamp.')
+  }
+  if (allocation.state === 'paid' && allocation.payoutEvidence === null) {
+    warnings.push('Paid allocation has no allocation-scoped payout evidence.')
+  }
+  if (allocation.state !== 'paid' && allocation.payoutEvidence !== null) {
+    warnings.push('Payout evidence exists for an allocation not recorded as paid.')
   }
   if (allocation.state === 'failed' && allocation.failedAt === null) {
     warnings.push('Failed allocation has no failed timestamp.')

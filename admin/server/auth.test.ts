@@ -9,6 +9,7 @@ import {
   clearAccessKeyResolverCacheForTests,
   getAccessKeyResolver,
   verifyAccessJwt,
+  verifyRecentAccessAuthentication,
 } from './auth'
 import { createAdminApp } from '../worker'
 
@@ -119,5 +120,71 @@ describe('Cloudflare Access JWT verification', () => {
     })
     expect(response.status).toBe(403)
     await expect(response.json()).resolves.toEqual({ error: 'forbidden' })
+  })
+})
+
+describe('recent Cloudflare Access authentication', () => {
+  const identity = {
+    email: 'verified-admin@example.test',
+    subject: 'stable-access-subject',
+    groups: ['finance'],
+    issuedAt: 1,
+  }
+  const request = new Request('https://admin.example.test/action', {
+    headers: { Cookie: 'CF_Authorization=aaa.bbb.ccc' },
+  })
+  const response = (value: unknown) => async () => new Response(JSON.stringify(value), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  })
+
+  it('accepts a fresh login timestamp bound to the verified Access subject', async () => {
+    await expect(verifyRecentAccessAuthentication(request, identity, {
+      CF_ACCESS_TEAM_DOMAIN: issuer,
+    }, {
+      nowEpochSeconds: 10_000,
+      fetcher: response({
+        user_uuid: identity.subject,
+        email: identity.email,
+        iat: 9_800,
+        service_token_status: false,
+      }),
+    })).resolves.toEqual({ authenticatedAt: 9_800 })
+  })
+
+  it('rejects stale login even when the application JWT was issued recently', async () => {
+    await expect(verifyRecentAccessAuthentication(request, {
+      ...identity,
+      issuedAt: 9_999,
+    }, { CF_ACCESS_TEAM_DOMAIN: issuer }, {
+      nowEpochSeconds: 10_000,
+      fetcher: response({
+        user_uuid: identity.subject,
+        email: identity.email,
+        iat: 9_699,
+        service_token_status: false,
+      }),
+    })).rejects.toThrow('Recent Access authentication is required.')
+  })
+
+  it.each([
+    [{ user_uuid: 'another-subject', email: identity.email, iat: 9_900 }, 'subject mismatch'],
+    [{ user_uuid: identity.subject, email: identity.email, iat: 9_900, service_token_status: true }, 'service token'],
+    [{ user_uuid: identity.subject, email: identity.email }, 'missing login time'],
+  ])('fails closed for %s (%s)', async (body, _label) => {
+    await expect(verifyRecentAccessAuthentication(request, identity, {
+      CF_ACCESS_TEAM_DOMAIN: issuer,
+    }, { nowEpochSeconds: 10_000, fetcher: response(body) })).rejects.toThrow()
+  })
+
+  it('rejects a missing Access authorization cookie without calling identity service', async () => {
+    let called = false
+    await expect(verifyRecentAccessAuthentication(
+      new Request('https://admin.example.test/action'),
+      identity,
+      { CF_ACCESS_TEAM_DOMAIN: issuer },
+      { fetcher: async () => { called = true; return new Response('{}') } },
+    )).rejects.toThrow()
+    expect(called).toBe(false)
   })
 })

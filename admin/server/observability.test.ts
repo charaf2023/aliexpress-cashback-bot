@@ -16,6 +16,6 @@ describe('admin notification observability', () => {
 
   it('does not define sensitive logging fields', () => {
     const source = readFileSync(fileURLToPath(new URL('./observability.ts', import.meta.url)), 'utf8')
-    expect(source).not.toMatch(/csrf|jwt|authorization|database_url|payload|destination/i)
+    expect(source).not.toMatch(/^\s*(?:csrf|jwt|authorization|database_url|payload|destination)\??:/im)
   })
 })

@@ -141,6 +141,13 @@
       "when": 1789693200000,
       "tag": "0019_split_withdrawal_processing",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1789797600000,
+      "tag": "0020_allocation_payout_evidence_reveal",
+      "breakpoints": true
     }
   ]
 }

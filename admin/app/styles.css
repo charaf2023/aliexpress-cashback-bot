@@ -133,6 +133,16 @@ body { margin: 0; min-width: 320px; }
 .action-dialog dd{margin:0;overflow-wrap:anywhere}
 .action-dialog label{display:block;margin-bottom:8px}
 .action-dialog textarea{width:100%;min-height:96px;box-sizing:border-box;border:1px solid #c8d0d9;padding:10px;font:inherit}
+.dialog-backdrop{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:20px;background:rgba(15,23,42,.55)}
+.confirmation-dialog{max-width:580px;width:100%;max-height:calc(100vh - 40px);overflow:auto;border:1px solid #d7dce2;border-radius:10px;padding:24px;background:#fff;box-shadow:0 24px 70px #0f172a55}
+.confirmation-dialog dl{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:20px 0}
+.confirmation-dialog dd{margin:0;overflow-wrap:anywhere}
+.confirmation-dialog label{display:grid;gap:8px;margin:16px 0}
+.confirmation-dialog textarea{width:100%;min-height:96px;border:1px solid #c8d0d9;padding:10px;font:inherit}
+.dialog-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.revealed-destination{display:grid;gap:8px;padding:16px;border:1px solid #e4ddc5;background:#fffcf1}
+.revealed-destination strong{overflow-wrap:anywhere;user-select:text}
+.form-error{color:#a84848}
 .danger-button{border:1px solid #b42318;background:#fff;color:#b42318;border-radius:8px;padding:9px 13px;font-weight:700}
 .danger-button:hover,.danger-button:focus-visible{background:#fff4f2;box-shadow:0 0 0 3px #f044381f}
 .danger-button:disabled{opacity:.55;cursor:not-allowed}

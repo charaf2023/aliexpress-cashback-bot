@@ -1,7 +1,9 @@
 export class AdminApiError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly code?: string) {
     super(
-      status === 403
+      code === 'recent_auth_required'
+        ? 'A fresh Cloudflare Access login is required before revealing a payout destination.'
+        : status === 403
         ? 'Authentication required.'
         : status === 404
           ? 'The requested admin record was not found.'
@@ -31,6 +33,45 @@ export interface PageResult<T> {
 
 export async function adminPost<T>(path: string, body: unknown, csrfToken: string): Promise<T> {
   const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(body) })
-  if (!response.ok) throw new AdminApiError(response.status)
+  if (!response.ok) {
+    let code: string | undefined
+    try {
+      const value = await response.json() as { error?: unknown }
+      if (typeof value.error === 'string') code = value.error
+    } catch {
+      // Error responses are deliberately reduced to status/code only.
+    }
+    throw new AdminApiError(response.status, code)
+  }
+  return response.json() as Promise<T>
+}
+
+export async function adminSensitivePost<T>(
+  path: string,
+  body: unknown,
+  csrfToken: string,
+): Promise<T> {
+  const response = await fetch(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    let code: string | undefined
+    try {
+      const value = await response.json() as { error?: unknown }
+      if (typeof value.error === 'string') code = value.error
+    } catch {
+      // Never retain an arbitrary sensitive-route error response.
+    }
+    throw new AdminApiError(response.status, code)
+  }
   return response.json() as Promise<T>
 }

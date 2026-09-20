@@ -82,7 +82,7 @@ describe('safe withdrawal detail read model', () => {
     expect(result?.allocations[0]).toMatchObject({
       destinationLabel: 'Wallet', destination: 'TQ8\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u20227Ks',
       destinationContextLabel: 'Network', destinationContext: 'TRC20',
-      processingAt: '2026-09-15T10:05:00.000Z', payoutReference: null,
+      processingAt: '2026-09-15T10:05:00.000Z', payoutEvidence: null,
       consistency: { valid: true, warnings: [] },
     })
     const serialized = JSON.stringify(result)

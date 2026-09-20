@@ -27,7 +27,7 @@ function allocation(
     paidAt: null,
     failedAt: null,
     cancelledAt: null,
-    payoutReference: null,
+    payoutEvidence: null,
     amountValid: true,
     methodSnapshotValid: true,
     destinationSnapshotValid: true,
@@ -113,7 +113,15 @@ describe('withdrawal payout allocation readiness model', () => {
   })
 
   it('presents paid plus processing and paid plus failed as explicit partial outcomes', () => {
-    const paid = allocation({ id: 1, amountUsd: '2.27', state: 'paid', paidAt: '2026-09-18T10:02:00.000Z' })
+    const paid = allocation({
+      id: 1, amountUsd: '2.27', state: 'paid', paidAt: '2026-09-18T10:02:00.000Z',
+      payoutEvidence: {
+        actualPayoutAmount: '2.27', actualPayoutCurrency: 'USDT',
+        evidenceType: 'crypto_transaction', maskedExternalReference: 'masked',
+        actorType: 'cloudflare_access', actorEmail: null,
+        paidAt: '2026-09-18T10:02:00.000Z',
+      },
+    })
     const processing = allocation({ id: 2, amountUsd: '8', state: 'processing' })
     expect(consistency([paid, processing]).stateSummary).toBe('Partially paid; payout handling continues')
 
