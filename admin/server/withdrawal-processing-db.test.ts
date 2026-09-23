@@ -71,6 +71,11 @@ const markUsdtPaidCall = (
   key = 'usdt-paid-key-0000001', actor = 'finance-actor',
   allocated = '5.1250003', actual = allocated, reference = paidReference,
 ) => `set role admin_actions; select result_code from admin_actions_api.mark_usdt_allocation_paid(1,1,'${actor}','finance@example.invalid','finance','usdt-paid-correlation','${key}','External transfer confirmed','${allocated}','${actual}','${reference}');`
+const markMobilePaidCall = (
+  key = 'mobile-paid-key-000001', actor = 'finance-actor',
+  allocated = '5.1250003', rate = '270', actual = '1383.75',
+  reference: string | null = 'SAFE-MOBILE-REFERENCE-001',
+) => `set role admin_actions; select result_code from admin_actions_api.mark_mobile_allocation_paid(1,1,'${actor}','finance@example.invalid','finance','mobile-paid-correlation','${key}','External mobile top-up confirmed','${allocated}','${rate}','Synthetic operator quote','2026-09-23T10:00:00Z'::timestamptz,'${actual}',${reference === null ? 'null' : `'${reference}'`},true);`
 function makeSplitProcessingFixture(type: 'usdt_wallet' | 'mobile_topup' = 'usdt_wallet') {
   const destination = type === 'usdt_wallet'
     ? `'{"walletAddress":"SYNTHETIC-NOT-A-WALLET","walletNetwork":"TRC20"}'::jsonb`
@@ -571,5 +576,108 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role admin_readonly; update public.withdrawal_payout_allocations set state='paid' where false;", true).status).not.toBe(0)
     expect(query("select has_function_privilege('public','admin_actions_api.mark_usdt_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
     expect(query("select has_function_privilege('admin_actions','admin_actions_api.mark_usdt_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text)','EXECUTE');").output).toBe('t')
+  })
+  it('atomically records exact mobile evidence and changes only the allocation to paid', async () => {
+    makeSplitProcessingFixture('mobile_topup')
+    const parentBefore = query("select md5(row_to_json(w)::text) from public.withdrawal_requests w where id=1;").output
+    const cashbackBefore = query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output
+    expect(query(markMobilePaidCall()).output).toBe('paid_recorded')
+    expect(query("select state || '|' || (paid_at is not null)::text from public.withdrawal_payout_allocations where id=1;").output).toBe('paid|true')
+    expect(query("select trim(trailing '.' from trim(trailing '0' from actual_payout_amount::text)) || '|' || actual_payout_currency || '|' || evidence_type || '|' || trim(trailing '.' from trim(trailing '0' from exchange_rate::text)) from admin_actions_api.withdrawal_allocation_payouts;").output).toBe('1383.75|DZD|mobile_topup|270')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query("select md5(row_to_json(w)::text) from public.withdrawal_requests w where id=1;").output).toBe(parentBefore)
+    expect(query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output).toBe(cashbackBefore)
+    expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
+    expect(query('select count(*) from public.withdrawal_payouts;').output).toBe('0')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.mark_paid_mobile' and outcome='completed';").output).toBe('1')
+    expect(query("select status from admin_actions_api.admin_action_idempotency where action_type='withdrawal.allocation.mark_paid_mobile';").output).toBe('completed')
+    const audit = query("select before_state || '|' || after_state from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.mark_paid_mobile';").output
+    expect(audit).toContain('allocation_state=processing')
+    expect(audit).toContain('actual_dzd=1383.75')
+    expect(audit).toContain('reference_suffix=CE-001')
+    expect(audit).not.toContain('0000000000')
+    expect(audit).not.toContain('Synthetic Operator')
+    const detail = await getWithdrawalDetail(1, { DATABASE_URL: 'never-used' })
+    expect(detail?.status).toBe('processing')
+    expect(detail?.allocations[0]).toMatchObject({ state: 'paid', markPaidMobileEligible: false })
+    expect(detail?.allocations[0].payoutEvidence).toMatchObject({
+      actualPayoutAmount: '1383.750000000000', actualPayoutCurrency: 'DZD',
+      exchangeRate: '270', exchangeRateSource: 'Synthetic operator quote',
+    })
+  })
+  it('enforces exact PostgreSQL DZD calculation with zero tolerance and optional references', () => {
+    makeSplitProcessingFixture('mobile_topup')
+    expect(query(markMobilePaidCall('mobile-paid-key-low0001', 'finance-actor', '5.1250003', '270', '1383.74')).output).toBe('conflict')
+    expect(query(markMobilePaidCall('mobile-paid-key-high001', 'finance-actor', '5.1250003', '270', '1383.76')).output).toBe('conflict')
+    expect(query(markMobilePaidCall('mobile-paid-key-valid01', 'finance-actor', '5.1250003', '270', '1383.75', null)).output).toBe('paid_recorded')
+    expect(query("select actual_payout_amount::text || '|' || (external_reference is null)::text from admin_actions_api.withdrawal_allocation_payouts;").output).toBe('1383.750000000000|true')
+  })
+  it.each(['pending','paid','failed','cancelled'])('denies mobile payout recording from %s', state => {
+    makeSplitProcessingFixture('mobile_topup')
+    query(`update public.withdrawal_payout_allocations set state='${state}', paid_at=${state === 'paid' ? 'now()' : 'null'}, failed_at=${state === 'failed' ? 'now()' : 'null'}, cancelled_at=${state === 'cancelled' ? 'now()' : 'null'};`)
+    expect(query(markMobilePaidCall()).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('0')
+  })
+  it.each([
+    "update public.withdrawal_requests set status='requested';",
+    "update public.withdrawal_payout_allocations set method_code_snapshot='usdt_wallet';",
+    "update public.withdrawal_payout_allocations set payout_currency_snapshot='USDT';",
+    "update public.cashback_items set state='available' where id=1;",
+    "update public.withdrawal_payout_allocations set destination_data='{}'::jsonb;",
+    "insert into public.withdrawal_payouts(withdrawal_request_id,payout_method,accounting_amount_usd,actual_payout_currency,actual_payout_amount,processed_by_admin_telegram_user_id,paid_at) values(1,'mobile_topup',5.1250003,'DZD',1383.75,'SYNTHETIC-ADMIN',now());",
+  ])('denies inconsistent mobile payout without partial mutation: %s', change => {
+    makeSplitProcessingFixture('mobile_topup')
+    query(change)
+    expect(query(markMobilePaidCall()).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('0')
+    expect(query("select count(*) from public.withdrawal_payout_allocations where state='paid';").output).toBe('0')
+  })
+  it('denies USDT allocations, unsafe evidence, and unconfirmed direct calls', () => {
+    makeSplitProcessingFixture()
+    expect(query(markMobilePaidCall()).output).toBe('conflict')
+    query(fixture)
+    makeSplitProcessingFixture('mobile_topup')
+    expect(query(markMobilePaidCall().replace("'Synthetic operator quote'", "'X'") , true).status).not.toBe(0)
+    expect(query(markMobilePaidCall().replace(',true);', ',false);'), true).status).not.toBe(0)
+  })
+  it('makes mobile replays and concurrent administrators unable to create a second payout', async () => {
+    makeSplitProcessingFixture('mobile_topup')
+    expect(query(markMobilePaidCall()).output).toBe('paid_recorded')
+    expect(query(markMobilePaidCall()).output).toBe('duplicate')
+    expect(query(markMobilePaidCall('mobile-paid-key-other01', 'other-finance')).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('1')
+    query(fixture)
+    makeSplitProcessingFixture('mobile_topup')
+    const results = await Promise.all([
+      concurrentQuery(markMobilePaidCall('mobile-paid-key-race001', 'finance-one')),
+      concurrentQuery(markMobilePaidCall('mobile-paid-key-race002', 'finance-two')),
+    ])
+    expect(results.sort()).toEqual(['conflict', 'paid_recorded'])
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('1')
+  })
+  it.each([
+    ["alter table admin_actions_api.withdrawal_allocation_payouts add constraint simulated_mobile_evidence_failure check(actual_payout_currency <> 'DZD');", 'alter table admin_actions_api.withdrawal_allocation_payouts drop constraint simulated_mobile_evidence_failure;'],
+    ["alter table public.withdrawal_payout_allocations add constraint simulated_mobile_paid_state_failure check(state <> 'paid');", 'alter table public.withdrawal_payout_allocations drop constraint simulated_mobile_paid_state_failure;'],
+    ["alter table admin_actions_api.admin_action_audit add constraint simulated_mobile_paid_audit_failure check(action_type <> 'withdrawal.allocation.mark_paid_mobile');", 'alter table admin_actions_api.admin_action_audit drop constraint simulated_mobile_paid_audit_failure;'],
+    ["alter table admin_actions_api.admin_action_idempotency add constraint simulated_mobile_paid_finalize_failure check(status <> 'completed');", 'alter table admin_actions_api.admin_action_idempotency drop constraint simulated_mobile_paid_finalize_failure;'],
+  ])('rolls back every mobile payout-recording side effect when an atomic step fails', (setup, cleanup) => {
+    makeSplitProcessingFixture('mobile_topup')
+    query(setup)
+    try {
+      expect(query(markMobilePaidCall(), true).status).not.toBe(0)
+      expect(query("select state from public.withdrawal_payout_allocations where id=1;").output).toBe('processing')
+      expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('0')
+      expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.mark_paid_mobile';").output).toBe('0')
+      expect(query("select count(*) from admin_actions_api.admin_action_idempotency where action_type='withdrawal.allocation.mark_paid_mobile';").output).toBe('0')
+    } finally { query(cleanup) }
+  })
+  it('keeps mobile payout DML denied and grants only the hardened function', () => {
+    makeSplitProcessingFixture('mobile_topup')
+    expect(query("set role admin_actions; update public.withdrawal_payout_allocations set state='paid' where false;", true).status).not.toBe(0)
+    expect(query("set role admin_actions; insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,exchange_rate,exchange_rate_source,exchange_rate_quoted_at,evidence_type,actor_type,actor_reference,request_id,idempotency_reference,paid_at) values(1,5.1250003,1383.75,'DZD',270,'Synthetic quote',now(),'mobile_topup','cloudflare_access','access-subject-123','request-safe','evidence-key-00000001',now());", true).status).not.toBe(0)
+    expect(query("set role admin_readonly; update public.withdrawal_payout_allocations set state='paid' where false;", true).status).not.toBe(0)
+    const signature = 'admin_actions_api.mark_mobile_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text,timestamp with time zone,text,text,boolean)'
+    expect(query(`select has_function_privilege('public','${signature}','EXECUTE');`).output).toBe('f')
+    expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('t')
   })
 })

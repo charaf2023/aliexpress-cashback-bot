@@ -12,6 +12,7 @@ import { parseRejectWithdrawalBody, rejectWithdrawal } from './server/withdrawal
 import { configureWithdrawalMethod, parseMethodConfigurationBody, parseMethodToggleBody, setWithdrawalMethodEnabled } from './server/payment-method-actions'
 import { parseDestinationRevealBody, revealWithdrawalAllocationDestination } from './server/destination-reveal'
 import { markUsdtAllocationPaid, parseMarkUsdtAllocationPaidBody } from './server/allocation-paid-usdt'
+import { markMobileAllocationPaid, parseMarkMobileAllocationPaidBody } from './server/allocation-paid-mobile'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -378,6 +379,70 @@ export function createAdminApp(
       return c.json({ error: 'unavailable' }, 503)
     }
   })
+  app.post('/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-mobile', async (c) => {
+    c.header('Cache-Control', 'no-store, private')
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'withdrawal_pay')) return c.json({ error: 'forbidden' }, 403)
+    const httpCheck = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!httpCheck.ok) return c.json({ error: httpCheck.error }, 403)
+    const withdrawalId = positiveId(c.req.param('withdrawalId'))
+    const allocationId = positiveId(c.req.param('allocationId'))
+    if (!withdrawalId || withdrawalId > 2147483647
+      || !allocationId || allocationId > 2147483647) {
+      return c.json({ error: 'invalid_request' }, 400)
+    }
+    let body: unknown
+    try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    const parsed = parseMarkMobileAllocationPaidBody(body)
+    if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
+    const actorCapability = actor.roles.join(',') || 'read_only'
+    try {
+      await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env)
+    } catch {
+      logAdminOperationalEvent({
+        event: 'withdrawal.allocation.mark_paid_mobile', requestId,
+        withdrawalId, allocationId, outcome: 'recent_auth_required',
+        durationMs: Date.now() - startedAt, actorCapability,
+      })
+      return c.json({ error: 'recent_auth_required' }, 403)
+    }
+    try {
+      const result = await markMobileAllocationPaid({
+        withdrawalId, allocationId, actorSubject: actor.subject,
+        actorEmail: actor.email, actorRole: 'finance', requestId, ...parsed,
+      }, c.env)
+      const outcome = result.resultCode === 'paid_recorded' ? 'success' : result.resultCode
+      logAdminOperationalEvent({
+        event: 'withdrawal.allocation.mark_paid_mobile', requestId,
+        withdrawalId, allocationId, outcome,
+        durationMs: Date.now() - startedAt, actorCapability,
+      })
+      if (result.resultCode === 'not_found') return c.json({ error: 'not_found' }, 404)
+      if (result.resultCode === 'conflict') return c.json({ error: 'conflict' }, 409)
+      return c.json({
+        status: result.resultCode,
+        withdrawalId,
+        allocationId,
+        resultingState: result.resultingState,
+        paidAt: result.paidAt,
+        actualPayoutAmount: result.actualPayoutAmount,
+        actualPayoutCurrency: result.actualPayoutCurrency,
+        exchangeRate: result.exchangeRate,
+        exchangeRateSource: result.exchangeRateSource,
+        exchangeRateQuotedAt: result.exchangeRateQuotedAt,
+        maskedExternalReference: result.maskedExternalReference,
+      })
+    } catch {
+      logAdminOperationalEvent({
+        event: 'withdrawal.allocation.mark_paid_mobile', requestId,
+        withdrawalId, allocationId, outcome: 'unavailable',
+        durationMs: Date.now() - startedAt, actorCapability,
+      })
+      return c.json({ error: 'unavailable' }, 503)
+    }
+  })
   app.get('/api/admin/withdrawal-methods', async (c) => {
     try {
       const actor = actorFromAccessIdentity(c.get('accessIdentity'))
@@ -475,6 +540,7 @@ export function createAdminApp(
         canReject: hasCapability(actor, 'withdrawal_reject'),
         canRevealDestination: hasCapability(actor, 'withdrawal_destination_reveal'),
         canMarkPaidUsdt: hasCapability(actor, 'withdrawal_pay'),
+        canMarkPaidMobile: hasCapability(actor, 'withdrawal_pay'),
       })
     }
     catch { console.error('Admin withdrawal detail read failed.'); return c.json({ error: 'unavailable' }, 503) }

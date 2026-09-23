@@ -7,6 +7,7 @@ import {
 } from './presentation'
 import { RevealAllocationDestination } from './RevealAllocationDestination'
 import { MarkUsdtAllocationPaid } from './MarkUsdtAllocationPaid'
+import { MarkMobileAllocationPaid } from './MarkMobileAllocationPaid'
 
 export interface WithdrawalAllocationView {
   id: number
@@ -29,6 +30,9 @@ export interface WithdrawalAllocationView {
     actualPayoutCurrency: string
     evidenceType: string
     maskedExternalReference: string | null
+    exchangeRate: string | null
+    exchangeRateSource: string | null
+    exchangeRateQuotedAt: string | null
     actorType: string
     actorEmail: string | null
     paidAt: string
@@ -37,6 +41,8 @@ export interface WithdrawalAllocationView {
   revealEligibilityReason: string
   markPaidUsdtEligible: boolean
   markPaidUsdtEligibilityReason: string
+  markPaidMobileEligible: boolean
+  markPaidMobileEligibilityReason: string
   consistency: { valid: boolean; warnings: string[] }
 }
 
@@ -68,6 +74,7 @@ export function WithdrawalAllocationsPanel({
   withdrawalId,
   canRevealDestination,
   canMarkPaidUsdt,
+  canMarkPaidMobile,
   onRefresh,
 }: {
   parentAmountUsd: string
@@ -76,6 +83,7 @@ export function WithdrawalAllocationsPanel({
   withdrawalId: number
   canRevealDestination: boolean
   canMarkPaidUsdt: boolean
+  canMarkPaidMobile: boolean
   onRefresh: (message?: string) => void
 }) {
   if (summary.model === 'legacy') {
@@ -126,6 +134,9 @@ export function WithdrawalAllocationsPanel({
           <td>{allocation.payoutEvidence
             ? <><strong>{formatAdminAmount(allocation.payoutEvidence.actualPayoutAmount, allocation.payoutEvidence.actualPayoutCurrency)}</strong>
               <small className="cell-note">Reference: {allocation.payoutEvidence.maskedExternalReference ?? EMPTY_VALUE}</small>
+              {allocation.payoutEvidence.exchangeRate && <small className="cell-note">Rate: {allocation.payoutEvidence.exchangeRate} DZD/USD</small>}
+              {allocation.payoutEvidence.exchangeRateSource && <small className="cell-note">Rate source: {allocation.payoutEvidence.exchangeRateSource}</small>}
+              {allocation.payoutEvidence.exchangeRateQuotedAt && <small className="cell-note">Rate quoted: {formatAdminDate(allocation.payoutEvidence.exchangeRateQuotedAt)}</small>}
               <small className="cell-note">Recorded: {formatAdminDate(allocation.payoutEvidence.paidAt)}</small></>
             : 'Not recorded'}</td>
           <td><RevealAllocationDestination withdrawalId={withdrawalId}
@@ -133,7 +144,10 @@ export function WithdrawalAllocationsPanel({
             onClose={onRefresh} /></td>
           <td><MarkUsdtAllocationPaid withdrawalId={withdrawalId}
             allocation={allocation} canMarkPaid={canMarkPaidUsdt}
-            onRefresh={onRefresh} /></td>
+            onRefresh={onRefresh} />
+            <MarkMobileAllocationPaid withdrawalId={withdrawalId}
+              allocation={allocation} canMarkPaid={canMarkPaidMobile}
+              onRefresh={onRefresh} /></td>
           <td className={allocation.consistency.valid ? 'consistency-valid' : 'consistency-invalid'}>
             {allocation.consistency.valid ? 'Valid' : allocation.consistency.warnings.join(' ')}
           </td>

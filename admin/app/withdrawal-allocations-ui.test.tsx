@@ -43,6 +43,8 @@ const allocations: WithdrawalAllocationView[] = [
     revealEligibilityReason: 'eligible',
     markPaidUsdtEligible: true,
     markPaidUsdtEligibilityReason: 'eligible',
+    markPaidMobileEligible: false,
+    markPaidMobileEligibilityReason: 'wrong_method',
     consistency: { valid: true, warnings: [] },
   },
   {
@@ -66,6 +68,8 @@ const allocations: WithdrawalAllocationView[] = [
     revealEligibilityReason: 'eligible',
     markPaidUsdtEligible: false,
     markPaidUsdtEligibilityReason: 'wrong_method',
+    markPaidMobileEligible: true,
+    markPaidMobileEligibilityReason: 'eligible',
     consistency: { valid: true, warnings: [] },
   },
 ]
@@ -74,7 +78,7 @@ describe('withdrawal allocation readiness UI', () => {
   it('renders exact parent/allocation totals, generic masked destinations, and lifecycle timestamps', () => {
     const html = renderToStaticMarkup(
       <WithdrawalAllocationsPanel parentAmountUsd="10.27" allocations={allocations} summary={summary}
-        withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} onRefresh={() => undefined} />,
+        withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} canMarkPaidMobile={false} onRefresh={() => undefined} />,
     )
     expect(html).toContain('Parent total')
     expect(html).toContain('$10.27')
@@ -101,7 +105,7 @@ describe('withdrawal allocation readiness UI', () => {
         remainingUnallocatedUsd: '0.27',
         warnings: ['Allocation total does not exactly equal the parent withdrawal amount.'],
       }}
-      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} onRefresh={() => undefined}
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} canMarkPaidMobile={false} onRefresh={() => undefined}
     />)
     expect(html).toContain('Payout consistency warning')
     expect(html).toContain('Action blocked')
@@ -124,7 +128,7 @@ describe('withdrawal allocation readiness UI', () => {
         markPaidUsdtEligibilityReason: 'wrong_method',
       }]}
       summary={{ ...summary, allocationCount: 1 }}
-      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} onRefresh={() => undefined}
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} canMarkPaidMobile={false} onRefresh={() => undefined}
     />)
     expect(html).toContain('Renamed historical method')
     expect(html).toContain('Account identifier: ••••3057')
@@ -134,12 +138,12 @@ describe('withdrawal allocation readiness UI', () => {
   it('shows reveal only for finance-capable, server-eligible allocation presentation', () => {
     const allowed = renderToStaticMarkup(<WithdrawalAllocationsPanel
       parentAmountUsd="10.27" allocations={allocations} summary={summary}
-      withdrawalId={10} canRevealDestination canMarkPaidUsdt={false} onRefresh={() => undefined} />)
+      withdrawalId={10} canRevealDestination canMarkPaidUsdt={false} canMarkPaidMobile={false} onRefresh={() => undefined} />)
     expect(allowed).toContain('Reveal destination')
     const ineligible = renderToStaticMarkup(<WithdrawalAllocationsPanel
       parentAmountUsd="10.27"
       allocations={[{ ...allocations[0], revealEligible: false }]}
-      summary={summary} withdrawalId={10} canRevealDestination canMarkPaidUsdt={false}
+      summary={summary} withdrawalId={10} canRevealDestination canMarkPaidUsdt={false} canMarkPaidMobile={false}
       onRefresh={() => undefined} />)
     expect(ineligible).not.toContain('Reveal destination')
   })
@@ -147,13 +151,13 @@ describe('withdrawal allocation readiness UI', () => {
   it('shows the paid-recording control only for finance-capable server-eligible USDT allocations', () => {
     const allowed = renderToStaticMarkup(<WithdrawalAllocationsPanel
       parentAmountUsd="10.27" allocations={allocations} summary={summary}
-      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt canMarkPaidMobile={false}
       onRefresh={() => undefined} />)
     expect(allowed).toContain('Mark paid')
     const ineligible = renderToStaticMarkup(<WithdrawalAllocationsPanel
       parentAmountUsd="10.27"
       allocations={[{ ...allocations[0], markPaidUsdtEligible: false }]}
-      summary={summary} withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt
+      summary={summary} withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt canMarkPaidMobile={false}
       onRefresh={() => undefined} />)
     expect(ineligible).not.toContain('Mark paid')
   })
@@ -164,5 +168,19 @@ describe('withdrawal allocation readiness UI', () => {
     expect(source).not.toMatch(/localStorage|sessionStorage|URLSearchParams/)
     expect(api).toContain("cache: 'no-store'")
     expect(source).not.toMatch(/Mark allocation paid|Mark allocation failed/)
+  })
+
+  it('shows the mobile paid-recording control only for finance-capable server-eligible allocations', () => {
+    const allowed = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27" allocations={allocations} summary={summary}
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} canMarkPaidMobile
+      onRefresh={() => undefined} />)
+    expect(allowed).toContain('Mark paid')
+    const ineligible = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27"
+      allocations={[{ ...allocations[1], markPaidMobileEligible: false }]}
+      summary={summary} withdrawalId={10} canRevealDestination={false}
+      canMarkPaidUsdt={false} canMarkPaidMobile onRefresh={() => undefined} />)
+    expect(ineligible).not.toContain('Mark paid')
   })
 })

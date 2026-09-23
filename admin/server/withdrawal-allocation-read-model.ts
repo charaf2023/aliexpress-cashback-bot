@@ -41,6 +41,9 @@ export interface SafeWithdrawalAllocation {
     actualPayoutCurrency: string
     evidenceType: string
     maskedExternalReference: string | null
+    exchangeRate: string | null
+    exchangeRateSource: string | null
+    exchangeRateQuotedAt: string | null
     actorType: string
     actorEmail: string | null
     paidAt: string

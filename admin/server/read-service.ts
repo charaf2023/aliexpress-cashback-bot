@@ -48,6 +48,11 @@ function decimal(value: unknown): string {
   return normalizeExactDecimalResult(value, '0')
 }
 
+function compactDecimal(value: unknown): string {
+  const exact = decimal(value)
+  return exact.includes('.') ? exact.replace(/0+$/, '').replace(/\.$/, '') : exact
+}
+
 function count(value: unknown): number {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value
   if (typeof value === 'string' && /^\d+$/.test(value)) return Number(value)
@@ -302,7 +307,8 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       a.payout_currency_snapshot, a.destination_type_snapshot, a.amount_usd::text, a.state,
       a.created_at, a.updated_at, a.processing_at, a.paid_at, a.failed_at, a.cancelled_at,
       evidence.actual_payout_amount, evidence.actual_payout_currency, evidence.evidence_type,
-      evidence.masked_external_reference, evidence.actor_type,
+      evidence.masked_external_reference, evidence.exchange_rate,
+      evidence.exchange_rate_source, evidence.exchange_rate_quoted_at, evidence.actor_type,
       evidence.actor_email_safe, evidence.paid_at as evidence_paid_at,
       case
         when a.destination_type_snapshot = 'usdt_wallet' then
@@ -390,6 +396,11 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       maskedExternalReference: item.masked_external_reference === null
         ? null
         : String(item.masked_external_reference),
+      exchangeRate: item.exchange_rate === null ? null : compactDecimal(item.exchange_rate),
+      exchangeRateSource: item.exchange_rate_source === null
+        ? null
+        : String(item.exchange_rate_source),
+      exchangeRateQuotedAt: iso(item.exchange_rate_quoted_at),
       actorType: String(item.actor_type),
       actorEmail: item.actor_email_safe === null ? null : String(item.actor_email_safe),
       paidAt: requiredIso(item.evidence_paid_at),
@@ -501,6 +512,14 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         && allocation.destinationType === 'usdt_wallet'
         && allocation.payoutCurrency === 'USDT'
         && allocation.payoutEvidence === null
+      const markPaidMobileEligible = String(row.status) === 'processing'
+        && allocation.state === 'processing'
+        && allocationConsistency.valid
+        && consistency.valid
+        && allocation.methodCode === 'mobile_topup'
+        && allocation.destinationType === 'mobile_topup'
+        && allocation.payoutCurrency === 'DZD'
+        && allocation.payoutEvidence === null
       return {
         ...allocation,
         consistency,
@@ -526,6 +545,20 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
               : allocation.methodCode !== 'usdt_wallet'
                 || allocation.destinationType !== 'usdt_wallet'
                 || allocation.payoutCurrency !== 'USDT'
+                ? 'wrong_method'
+                : allocation.payoutEvidence !== null
+                  ? 'payout_already_recorded'
+                  : 'inconsistent',
+        markPaidMobileEligible,
+        markPaidMobileEligibilityReason: markPaidMobileEligible
+          ? 'eligible'
+          : String(row.status) !== 'processing'
+            ? 'parent_not_processing'
+            : allocation.state !== 'processing'
+              ? 'allocation_not_processing'
+              : allocation.methodCode !== 'mobile_topup'
+                || allocation.destinationType !== 'mobile_topup'
+                || allocation.payoutCurrency !== 'DZD'
                 ? 'wrong_method'
                 : allocation.payoutEvidence !== null
                   ? 'payout_already_recorded'

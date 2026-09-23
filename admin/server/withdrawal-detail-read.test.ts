@@ -84,6 +84,7 @@ describe('safe withdrawal detail read model', () => {
       destinationContextLabel: 'Network', destinationContext: 'TRC20',
       processingAt: '2026-09-15T10:05:00.000Z', payoutEvidence: null,
       markPaidUsdtEligible: true, markPaidUsdtEligibilityReason: 'eligible',
+      markPaidMobileEligible: false, markPaidMobileEligibilityReason: 'wrong_method',
       consistency: { valid: true, warnings: [] },
     })
     const serialized = JSON.stringify(result)
@@ -91,6 +92,7 @@ describe('safe withdrawal detail read model', () => {
     expect(serialized).not.toMatch(/destination_data|walletAddress|phone_number/)
     expect(result?.allocations[1]).toMatchObject({
       markPaidUsdtEligible: false, markPaidUsdtEligibilityReason: 'wrong_method',
+      markPaidMobileEligible: true, markPaidMobileEligibilityReason: 'eligible',
     })
   })
   it('returns not-found without additional queries', async () => {

@@ -1,5 +1,5 @@
 export interface AdminOperationalLog {
-  event: 'notification.detail' | 'notification.audit' | 'notification.retry' | 'notification.acknowledge' | 'withdrawal.start_processing' | 'withdrawal.reject' | 'withdrawal.allocation.destination_reveal' | 'withdrawal.allocation.mark_paid_usdt'
+  event: 'notification.detail' | 'notification.audit' | 'notification.retry' | 'notification.acknowledge' | 'withdrawal.start_processing' | 'withdrawal.reject' | 'withdrawal.allocation.destination_reveal' | 'withdrawal.allocation.mark_paid_usdt' | 'withdrawal.allocation.mark_paid_mobile'
   requestId: string
   notificationId?: number
   withdrawalId?: number

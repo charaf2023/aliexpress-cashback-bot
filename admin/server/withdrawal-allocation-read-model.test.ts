@@ -118,6 +118,7 @@ describe('withdrawal payout allocation readiness model', () => {
       payoutEvidence: {
         actualPayoutAmount: '2.27', actualPayoutCurrency: 'USDT',
         evidenceType: 'crypto_transaction', maskedExternalReference: 'masked',
+        exchangeRate: null, exchangeRateSource: null, exchangeRateQuotedAt: null,
         actorType: 'cloudflare_access', actorEmail: null,
         paidAt: '2026-09-18T10:02:00.000Z',
       },
