@@ -2,7 +2,7 @@ export class AdminApiError extends Error {
   constructor(readonly status: number, readonly code?: string) {
     super(
       code === 'recent_auth_required'
-        ? 'A fresh Cloudflare Access login is required before revealing a payout destination.'
+        ? 'A fresh Cloudflare Access login is required for this sensitive financial action.'
         : status === 403
         ? 'Authentication required.'
         : status === 404

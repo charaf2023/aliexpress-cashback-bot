@@ -66,6 +66,11 @@ function concurrentQuery(sql: string) {
 const call = (key = 'request-key-00000001', actor = 'test-actor') => `set role admin_actions; select result_code from admin_actions_api.start_withdrawal_processing(1, '${actor}', 'operator@example.invalid', 'operations', 'test-correlation', '${key}', 'Begin synthetic processing');`
 const rejectCall = (key = 'reject-key-000000001', actor = 'finance-actor') => `set role admin_actions; select result_code from admin_actions_api.reject_withdrawal(1, '${actor}', 'finance@example.invalid', 'finance', 'reject-correlation', '${key}', 'Customer request reviewed and rejected');`
 const revealCall = (allocationId = 1) => `set role admin_actions; select result_code from admin_actions_api.reveal_withdrawal_allocation_destination(1,${allocationId},'access-subject-123','finance@example.invalid','finance','reveal-correlation','Preparing synthetic external payout');`
+const paidReference = 'a'.repeat(64)
+const markUsdtPaidCall = (
+  key = 'usdt-paid-key-0000001', actor = 'finance-actor',
+  allocated = '5.1250003', actual = allocated, reference = paidReference,
+) => `set role admin_actions; select result_code from admin_actions_api.mark_usdt_allocation_paid(1,1,'${actor}','finance@example.invalid','finance','usdt-paid-correlation','${key}','External transfer confirmed','${allocated}','${actual}','${reference}');`
 function makeSplitProcessingFixture(type: 'usdt_wallet' | 'mobile_topup' = 'usdt_wallet') {
   const destination = type === 'usdt_wallet'
     ? `'{"walletAddress":"SYNTHETIC-NOT-A-WALLET","walletNetwork":"TRC20"}'::jsonb`
@@ -469,5 +474,102 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   it('leaves the legacy parent payout schema and uniqueness intact', () => {
     expect(query("select count(*) from information_schema.columns where table_schema='public' and table_name='withdrawal_payouts' and column_name='processed_by_admin_telegram_user_id';").output).toBe('1')
     expect(query("select count(*) from pg_constraint where conrelid='public.withdrawal_payouts'::regclass and contype='u';").output).toBe('1')
+  })
+  it('atomically records exact USDT evidence and changes only the allocation to paid', async () => {
+    makeSplitProcessingFixture()
+    const parentBefore = query("select md5(row_to_json(w)::text) from public.withdrawal_requests w where id=1;").output
+    const cashbackBefore = query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output
+    expect(query(markUsdtPaidCall()).output).toBe('paid_recorded')
+    expect(query("select state || '|' || (paid_at is not null)::text from public.withdrawal_payout_allocations where id=1;").output).toBe('paid|true')
+    expect(query("select trim(trailing '.' from trim(trailing '0' from actual_payout_amount::text)) || '|' || actual_payout_currency || '|' || evidence_type || '|' || actor_type from admin_actions_api.withdrawal_allocation_payouts;").output).toBe('5.1250003|USDT|crypto_transaction|cloudflare_access')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query("select md5(row_to_json(w)::text) from public.withdrawal_requests w where id=1;").output).toBe(parentBefore)
+    expect(query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output).toBe(cashbackBefore)
+    expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
+    expect(query('select count(*) from public.withdrawal_payouts;').output).toBe('0')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.mark_paid_usdt' and outcome='completed';").output).toBe('1')
+    expect(query("select status from admin_actions_api.admin_action_idempotency where action_type='withdrawal.allocation.mark_paid_usdt';").output).toBe('completed')
+    const audit = query("select before_state || '|' || after_state from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.mark_paid_usdt';").output
+    expect(audit).toContain('allocation_state=processing')
+    expect(audit).toContain('allocation_state=paid')
+    expect(audit).toContain('reference_suffix=aaaaaa')
+    expect(audit).not.toContain('SYNTHETIC-NOT-A-WALLET')
+    const detail = await getWithdrawalDetail(1, { DATABASE_URL: 'never-used' })
+    expect(detail?.status).toBe('processing')
+    expect(detail?.allocations[0]).toMatchObject({ state: 'paid', markPaidUsdtEligible: false })
+    expect(detail?.allocations[0].payoutEvidence).toMatchObject({ actualPayoutAmount: '5.125000300000', actualPayoutCurrency: 'USDT' })
+  })
+  it('enforces the exact 2.27 USD to 2.27 USDT nominal rule with PostgreSQL numeric', () => {
+    makeSplitProcessingFixture()
+    query("begin; update public.cashback_items set cashback_amount=case id when 1 then 1.27 else 1 end; update public.withdrawal_request_items set cashback_amount_usd=case cashback_item_id when 1 then 1.27 else 1 end; update public.withdrawal_requests set requested_amount_usd=2.27; update public.withdrawal_payout_allocations set amount_usd=2.27; commit;")
+    expect(query(markUsdtPaidCall('usdt-paid-key-mismatch1', 'finance-actor', '2.27', '2.26')).output).toBe('conflict')
+    expect(query(markUsdtPaidCall('usdt-paid-key-mismatch2', 'finance-actor', '2.27', '2.28')).output).toBe('conflict')
+    expect(query(markUsdtPaidCall('usdt-paid-key-valid001', 'finance-actor', '2.27', '2.27')).output).toBe('paid_recorded')
+    expect(query("select actual_payout_amount::text from admin_actions_api.withdrawal_allocation_payouts;").output).toBe('2.270000000000')
+  })
+  it.each(['pending','paid','failed','cancelled'])('denies USDT payout recording from %s', state => {
+    makeSplitProcessingFixture()
+    query(`update public.withdrawal_payout_allocations set state='${state}', paid_at=${state === 'paid' ? 'now()' : 'null'}, failed_at=${state === 'failed' ? 'now()' : 'null'}, cancelled_at=${state === 'cancelled' ? 'now()' : 'null'};`)
+    expect(query(markUsdtPaidCall()).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('0')
+  })
+  it.each([
+    "update public.withdrawal_requests set status='requested';",
+    "update public.withdrawal_payout_allocations set method_code_snapshot='different_usdt';",
+    "update public.cashback_items set state='available' where id=1;",
+    "update public.withdrawal_payout_allocations set destination_data='{}'::jsonb;",
+    "insert into public.withdrawal_payouts(withdrawal_request_id,payout_method,accounting_amount_usd,actual_payout_currency,actual_payout_amount,processed_by_admin_telegram_user_id,paid_at) values(1,'usdt_wallet',5.1250003,'USDT',5.1250003,'SYNTHETIC-ADMIN',now());",
+  ])('denies inconsistent USDT payout without partial mutation: %s', change => {
+    makeSplitProcessingFixture()
+    query(change)
+    expect(query(markUsdtPaidCall()).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('0')
+    expect(query("select count(*) from public.withdrawal_payout_allocations where state='paid';").output).toBe('0')
+  })
+  it('denies non-USDT allocations and network-invalid transaction references', () => {
+    makeSplitProcessingFixture('mobile_topup')
+    expect(query(markUsdtPaidCall()).output).toBe('conflict')
+    query(fixture)
+    makeSplitProcessingFixture()
+    expect(query(markUsdtPaidCall('usdt-paid-key-badref01', 'finance-actor', '5.1250003', '5.1250003', 'not-a-trc20-hash')).output).toBe('conflict')
+  })
+  it('makes replays and concurrent administrators unable to create a second payout', async () => {
+    makeSplitProcessingFixture()
+    expect(query(markUsdtPaidCall()).output).toBe('paid_recorded')
+    expect(query(markUsdtPaidCall()).output).toBe('duplicate')
+    expect(query(markUsdtPaidCall('usdt-paid-key-other001', 'other-finance')).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('1')
+    query(fixture)
+    makeSplitProcessingFixture()
+    const results = await Promise.all([
+      concurrentQuery(markUsdtPaidCall('usdt-paid-key-race0001', 'finance-one')),
+      concurrentQuery(markUsdtPaidCall('usdt-paid-key-race0002', 'finance-two')),
+    ])
+    expect(results.sort()).toEqual(['conflict', 'paid_recorded'])
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('1')
+  })
+  it.each([
+    ["alter table admin_actions_api.withdrawal_allocation_payouts add constraint simulated_evidence_failure check(actual_payout_currency <> 'USDT');", 'alter table admin_actions_api.withdrawal_allocation_payouts drop constraint simulated_evidence_failure;'],
+    ["alter table public.withdrawal_payout_allocations add constraint simulated_paid_state_failure check(state <> 'paid');", 'alter table public.withdrawal_payout_allocations drop constraint simulated_paid_state_failure;'],
+    ["alter table admin_actions_api.admin_action_audit add constraint simulated_paid_audit_failure check(action_type <> 'withdrawal.allocation.mark_paid_usdt');", 'alter table admin_actions_api.admin_action_audit drop constraint simulated_paid_audit_failure;'],
+    ["alter table admin_actions_api.admin_action_idempotency add constraint simulated_paid_finalize_failure check(status <> 'completed');", 'alter table admin_actions_api.admin_action_idempotency drop constraint simulated_paid_finalize_failure;'],
+  ])('rolls back every payout-recording side effect when an atomic step fails', (setup, cleanup) => {
+    makeSplitProcessingFixture()
+    query(setup)
+    try {
+      expect(query(markUsdtPaidCall(), true).status).not.toBe(0)
+      expect(query("select state from public.withdrawal_payout_allocations where id=1;").output).toBe('processing')
+      expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('0')
+      expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.mark_paid_usdt';").output).toBe('0')
+      expect(query("select count(*) from admin_actions_api.admin_action_idempotency where action_type='withdrawal.allocation.mark_paid_usdt';").output).toBe('0')
+    } finally { query(cleanup) }
+  })
+  it('keeps direct payout DML denied and grants only the hardened function', () => {
+    makeSplitProcessingFixture()
+    expect(query("set role admin_actions; update public.withdrawal_payout_allocations set state='paid' where false;", true).status).not.toBe(0)
+    expect(query("set role admin_actions; insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,evidence_type,actor_type,actor_reference,request_id,idempotency_reference,paid_at) values(1,5.1250003,5.1250003,'USDT','crypto_transaction','cloudflare_access','access-subject-123','request-safe','evidence-key-00000001',now());", true).status).not.toBe(0)
+    expect(query("set role admin_readonly; update public.withdrawal_payout_allocations set state='paid' where false;", true).status).not.toBe(0)
+    expect(query("select has_function_privilege('public','admin_actions_api.mark_usdt_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
+    expect(query("select has_function_privilege('admin_actions','admin_actions_api.mark_usdt_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text)','EXECUTE');").output).toBe('t')
   })
 })

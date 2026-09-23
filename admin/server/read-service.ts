@@ -493,6 +493,14 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         && consistency.valid
         && supportedDestination
         && allocation.payoutEvidence === null
+      const markPaidUsdtEligible = String(row.status) === 'processing'
+        && allocation.state === 'processing'
+        && allocationConsistency.valid
+        && consistency.valid
+        && allocation.methodCode === 'usdt_wallet'
+        && allocation.destinationType === 'usdt_wallet'
+        && allocation.payoutCurrency === 'USDT'
+        && allocation.payoutEvidence === null
       return {
         ...allocation,
         consistency,
@@ -505,6 +513,20 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
               ? 'allocation_not_processing'
               : !supportedDestination
                 ? 'unsupported_destination'
+                : allocation.payoutEvidence !== null
+                  ? 'payout_already_recorded'
+                  : 'inconsistent',
+        markPaidUsdtEligible,
+        markPaidUsdtEligibilityReason: markPaidUsdtEligible
+          ? 'eligible'
+          : String(row.status) !== 'processing'
+            ? 'parent_not_processing'
+            : allocation.state !== 'processing'
+              ? 'allocation_not_processing'
+              : allocation.methodCode !== 'usdt_wallet'
+                || allocation.destinationType !== 'usdt_wallet'
+                || allocation.payoutCurrency !== 'USDT'
+                ? 'wrong_method'
                 : allocation.payoutEvidence !== null
                   ? 'payout_already_recorded'
                   : 'inconsistent',

@@ -148,6 +148,13 @@
       "when": 1789797600000,
       "tag": "0020_allocation_payout_evidence_reveal",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1790078400000,
+      "tag": "0021_mark_usdt_allocation_paid",
+      "breakpoints": true
     }
   ]
 }

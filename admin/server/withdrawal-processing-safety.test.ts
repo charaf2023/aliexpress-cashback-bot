@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 const source = (path: string) => readFileSync(resolve(path), 'utf8')
 const migration = source('drizzle/0015_start_withdrawal_processing.sql')
 describe('Phase 3C.7 static financial/security boundary', () => {
-  it('contains the existing actions plus the one read-sensitive reveal route', () => {
+  it('contains the existing actions plus reveal and one USDT evidence-recording route', () => {
     const worker = source('admin/worker.ts')
     const routes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(routes).toEqual([
@@ -13,6 +13,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
       '/api/admin/actions/withdrawals/:withdrawalId/start-processing',
       '/api/admin/actions/withdrawals/:withdrawalId/reject',
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/reveal-destination',
+      '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-usdt',
     ])
   })
   it('hardens the isolated function and grants only minimal column DML to the NOLOGIN owner', () => {

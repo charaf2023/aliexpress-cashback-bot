@@ -60,9 +60,10 @@ describe('Phase 3C.9 exact split withdrawal foundation',()=>{
     expect(worker).not.toContain('/delete')
   })
 
-  it('does not add payout-completion or allocation-failure actions',()=>{
+  it('adds only the guarded USDT paid action and no allocation-failure action',()=>{
     const worker=source('../worker.ts')
-    expect(worker).not.toMatch(/actions\/withdrawals\/[^'`]*\/(?:paid|failed|mark-paid|mark-failed)/)
+    expect(worker).toContain('/allocations/:allocationId/mark-paid-usdt')
+    expect(worker).not.toMatch(/actions\/withdrawals\/[^'`]*\/(?:failed|mark-failed)/)
     expect(worker).not.toMatch(/actions\/withdrawal-allocations/)
   })
 })

@@ -41,6 +41,8 @@ const allocations: WithdrawalAllocationView[] = [
     payoutEvidence: null,
     revealEligible: true,
     revealEligibilityReason: 'eligible',
+    markPaidUsdtEligible: true,
+    markPaidUsdtEligibilityReason: 'eligible',
     consistency: { valid: true, warnings: [] },
   },
   {
@@ -62,6 +64,8 @@ const allocations: WithdrawalAllocationView[] = [
     payoutEvidence: null,
     revealEligible: true,
     revealEligibilityReason: 'eligible',
+    markPaidUsdtEligible: false,
+    markPaidUsdtEligibilityReason: 'wrong_method',
     consistency: { valid: true, warnings: [] },
   },
 ]
@@ -70,7 +74,7 @@ describe('withdrawal allocation readiness UI', () => {
   it('renders exact parent/allocation totals, generic masked destinations, and lifecycle timestamps', () => {
     const html = renderToStaticMarkup(
       <WithdrawalAllocationsPanel parentAmountUsd="10.27" allocations={allocations} summary={summary}
-        withdrawalId={10} canRevealDestination={false} onRefresh={() => undefined} />,
+        withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} onRefresh={() => undefined} />,
     )
     expect(html).toContain('Parent total')
     expect(html).toContain('$10.27')
@@ -97,7 +101,7 @@ describe('withdrawal allocation readiness UI', () => {
         remainingUnallocatedUsd: '0.27',
         warnings: ['Allocation total does not exactly equal the parent withdrawal amount.'],
       }}
-      withdrawalId={10} canRevealDestination={false} onRefresh={() => undefined}
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} onRefresh={() => undefined}
     />)
     expect(html).toContain('Payout consistency warning')
     expect(html).toContain('Action blocked')
@@ -116,9 +120,11 @@ describe('withdrawal allocation readiness UI', () => {
         destination: '••••3057',
         destinationContextLabel: null,
         destinationContext: null,
+        markPaidUsdtEligible: false,
+        markPaidUsdtEligibilityReason: 'wrong_method',
       }]}
       summary={{ ...summary, allocationCount: 1 }}
-      withdrawalId={10} canRevealDestination={false} onRefresh={() => undefined}
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false} onRefresh={() => undefined}
     />)
     expect(html).toContain('Renamed historical method')
     expect(html).toContain('Account identifier: ••••3057')
@@ -128,14 +134,28 @@ describe('withdrawal allocation readiness UI', () => {
   it('shows reveal only for finance-capable, server-eligible allocation presentation', () => {
     const allowed = renderToStaticMarkup(<WithdrawalAllocationsPanel
       parentAmountUsd="10.27" allocations={allocations} summary={summary}
-      withdrawalId={10} canRevealDestination onRefresh={() => undefined} />)
+      withdrawalId={10} canRevealDestination canMarkPaidUsdt={false} onRefresh={() => undefined} />)
     expect(allowed).toContain('Reveal destination')
     const ineligible = renderToStaticMarkup(<WithdrawalAllocationsPanel
       parentAmountUsd="10.27"
       allocations={[{ ...allocations[0], revealEligible: false }]}
-      summary={summary} withdrawalId={10} canRevealDestination
+      summary={summary} withdrawalId={10} canRevealDestination canMarkPaidUsdt={false}
       onRefresh={() => undefined} />)
     expect(ineligible).not.toContain('Reveal destination')
+  })
+
+  it('shows the paid-recording control only for finance-capable server-eligible USDT allocations', () => {
+    const allowed = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27" allocations={allocations} summary={summary}
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt
+      onRefresh={() => undefined} />)
+    expect(allowed).toContain('Mark paid')
+    const ineligible = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27"
+      allocations={[{ ...allocations[0], markPaidUsdtEligible: false }]}
+      summary={summary} withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt
+      onRefresh={() => undefined} />)
+    expect(ineligible).not.toContain('Mark paid')
   })
 
   it('keeps sensitive response state out of browser persistence and URLs', () => {
