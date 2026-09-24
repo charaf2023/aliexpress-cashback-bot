@@ -15,7 +15,7 @@ import { markUsdtAllocationPaid, parseMarkUsdtAllocationPaidBody } from './serve
 import { markMobileAllocationPaid, parseMarkMobileAllocationPaidBody } from './server/allocation-paid-mobile'
 import { markAllocationFailed, parseMarkAllocationFailedBody } from './server/allocation-failed'
 import { parseRetryFailedAllocationBody, retryFailedAllocation } from './server/allocation-retry'
-import { parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
+import { enqueueReplacementNotification, parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -562,6 +562,9 @@ export function createAdminApp(
       logAdminOperationalEvent({ event:'withdrawal.allocation.replacement_requested', requestId, withdrawalId, allocationId, outcome, durationMs:Date.now()-startedAt, actorCapability })
       if (result.resultCode === 'not_found') return c.json({ error:'not_found' },404)
       if (result.resultCode === 'conflict') return c.json({ error:'conflict' },409)
+      if (result.resultCode === 'replacement_requested' && result.requestId) {
+        try { await enqueueReplacementNotification(result.requestId, c.env) } catch { /* request remains durable; bot can surface it through support */ }
+      }
       return c.json({ status: result.resultCode, withdrawalId, allocationId, replacementRequestId: result.requestId, amountUsd: result.amountUsd, expiresAt: result.expiresAt })
     } catch { logAdminOperationalEvent({ event:'withdrawal.allocation.replacement_requested', requestId, withdrawalId, allocationId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability }); return c.json({ error:'unavailable' },503) }
   })

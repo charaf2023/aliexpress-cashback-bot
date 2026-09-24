@@ -60,8 +60,21 @@ import {
 } from '../withdrawals/payment-methods'
 import { compareExactUsd } from '../withdrawals/exact-decimal'
 import {
+  clearReplacementDraft,
+  confirmReplacement,
+  getActiveReplacementDraft,
+  getReplacementRequestForCustomer,
+  listEnabledReplacementMethods,
+  saveReplacementDraft,
+  type ReplacementMethod,
+} from '../withdrawals/replacement-bot'
+import {
   createWithdrawalRequest,
   hasActiveWithdrawalRequest,
+  normalizeMobileOperator,
+  normalizeMobilePhoneNumber,
+  normalizeUsdtNetwork,
+  normalizeUsdtWalletAddress,
   type CreateWithdrawalRequestInput,
   type CreateWithdrawalRequestResult,
   type WithdrawalEnv,
@@ -201,6 +214,10 @@ const WITHDRAWAL_CONFIRM_KEYBOARD: TelegramInlineKeyboardMarkup = {
   ],
 }
 
+const REPLACEMENT_CANCEL_KEYBOARD: TelegramInlineKeyboardMarkup = {
+  inline_keyboard: [[{ text: 'Cancel replacement', callback_data: 'replace:cancel' }]],
+}
+
 export type TelegramHandlerEnv = TelegramEnv &
   DatabaseEnv &
   AffiliateLinkEnv &
@@ -254,6 +271,13 @@ export interface TelegramUpdateResult {
     | 'withdrawal_no_draft'
     | 'withdrawal_invalid_input'
     | 'withdrawal_error'
+    | 'replacement_methods'
+    | 'replacement_destination'
+    | 'replacement_summary'
+    | 'replacement_completed'
+    | 'replacement_expired'
+    | 'replacement_cancelled'
+    | 'replacement_error'
     | 'myid'
     | 'preview_history'
     | 'preview_history_unauthorized'
@@ -336,6 +360,49 @@ function result(responseType: TelegramUpdateResult['responseType']): TelegramUpd
 
 function unhandled(): TelegramUpdateResult {
   return { handled: false, responseSent: false, responseType: null }
+}
+
+function replacementMethodsKeyboard(requestId: number, methods: readonly ReplacementMethod[]): TelegramInlineKeyboardMarkup {
+  return { inline_keyboard: [
+    ...methods.map((method) => [{ text: method.displayName, callback_data: `replace:method:${requestId}:${method.id}` }]),
+    [{ text: 'Cancel replacement', callback_data: `replace:cancel:${requestId}` }],
+  ] }
+}
+
+function maskReplacementDestination(data: Record<string, string>): string {
+  return Object.entries(data).map(([key, value]) => {
+    const normalized = value.trim()
+    const visible = normalized.length <= 4 ? normalized : `${normalized.slice(0, 3)}••••${normalized.slice(-2)}`
+    return `${key}: ${visible}`
+  }).join('\n')
+}
+
+function replacementDestinationPrompt(method: ReplacementMethod, amountUsd: string): string {
+  return method.destinationType === 'usdt_wallet'
+    ? `Replacement amount: $${formatUsdForDisplay(amountUsd)}\n\n${method.displayName}\nSend the network (for example, TRC20), then send the wallet address.`
+    : `Replacement amount: $${formatUsdForDisplay(amountUsd)}\n\n${method.displayName}\nSend the phone number, then the mobile operator.`
+}
+
+async function startReplacementFlow(
+  requestId: number,
+  telegramReference: string,
+  chatId: string,
+  env: TelegramHandlerEnv,
+  transport: TelegramMessageTransport,
+): Promise<TelegramUpdateResult> {
+  const request = await getReplacementRequestForCustomer(requestId, telegramReference, env)
+  if (!request || request.status === 'expired') {
+    await transport.sendMessage(chatId, 'This replacement request has expired or is no longer available.')
+    return result('replacement_expired')
+  }
+  if (request.status !== 'pending_customer') {
+    await transport.sendMessage(chatId, 'This replacement request has already been completed or cancelled.')
+    return result('replacement_error')
+  }
+  const methods = await listEnabledReplacementMethods(env)
+  if (methods.length === 0) throw new Error('No enabled replacement methods.')
+  await transport.sendMessage(chatId, `We couldn’t complete one part of your withdrawal.\n\nAmount needing a new payout method: $${formatUsdForDisplay(request.amountUsd)}\n\nChoose a new payment method. The amount is fixed and cashback remains reserved.`, { replyMarkup: replacementMethodsKeyboard(requestId, methods) })
+  return result('replacement_methods')
 }
 
 function createTelegramBalanceText(
@@ -1097,6 +1164,52 @@ export async function handleTelegramUpdate(
       }
     }
 
+    const telegramReference = normalizeTelegramUserId(callback.from.id)
+    const replacementStart = /^replace:start:(\d+)$/.exec(callback.data)
+    if (replacementStart && telegramReference) {
+      return startReplacementFlow(Number(replacementStart[1]), telegramReference, chatId, env, messageTransport)
+    }
+    const replacementMethod = /^replace:method:(\d+):(\d+)$/.exec(callback.data)
+    if (replacementMethod && telegramReference) {
+      const requestId = Number(replacementMethod[1])
+      const methodId = Number(replacementMethod[2])
+      const request = await getReplacementRequestForCustomer(requestId, telegramReference, env)
+      const methods = await listEnabledReplacementMethods(env)
+      const method = methods.find((item) => item.id === methodId)
+      if (!request || request.status !== 'pending_customer' || !method) {
+        await messageTransport.sendMessage(chatId, 'This replacement request is no longer available or that method is disabled.')
+        return result('replacement_error')
+      }
+      const saved = await saveReplacementDraft(requestId, telegramReference, methodId, {}, env)
+      if (saved !== 'saved') throw new Error('Replacement draft could not be saved.')
+      await messageTransport.sendMessage(chatId, replacementDestinationPrompt(method, request.amountUsd), { replyMarkup: { inline_keyboard: [[{ text: 'Cancel replacement', callback_data: `replace:cancel:${requestId}` }]] } })
+      return result('replacement_destination')
+    }
+    const replacementConfirm = /^replace:confirm:(\d+)$/.exec(callback.data)
+    if (replacementConfirm && telegramReference) {
+      const requestId = Number(replacementConfirm[1])
+      const draft = await getActiveReplacementDraft(telegramReference, env)
+      const request = await getReplacementRequestForCustomer(requestId, telegramReference, env)
+      if (!draft || draft.requestId !== requestId || !request || request.status !== 'pending_customer') {
+        await messageTransport.sendMessage(chatId, 'This replacement request has expired or is no longer available.')
+        return result('replacement_expired')
+      }
+      const confirmation = await confirmReplacement(requestId, telegramReference, draft.paymentMethodId, draft.destinationData, crypto.randomUUID(), env)
+      if (confirmation.code === 'created' || confirmation.code === 'duplicate') {
+        await messageTransport.sendMessage(chatId, `Your new payout method has been saved for the $${formatUsdForDisplay(request.amountUsd)} payout.\n\nIt is now waiting for processing.`, { replyMarkup: MAIN_MENU_KEYBOARD })
+        return result('replacement_completed')
+      }
+      await messageTransport.sendMessage(chatId, 'The replacement could not be completed. Please choose the method and destination again or wait for support.')
+      return result('replacement_error')
+    }
+    const replacementCancel = /^replace:cancel(?::(\d+))?$/.exec(callback.data)
+    if (replacementCancel && telegramReference) {
+      const requestId = replacementCancel[1] ? Number(replacementCancel[1]) : (await getActiveReplacementDraft(telegramReference, env))?.requestId
+      if (requestId) await clearReplacementDraft(requestId, telegramReference, env)
+      await messageTransport.sendMessage(chatId, 'Replacement setup cancelled. The failed payout remains unchanged.', { replyMarkup: MAIN_MENU_KEYBOARD })
+      return result('replacement_cancelled')
+    }
+
     try {
       return await handleWithdrawalCallback(
         callback,
@@ -1225,6 +1338,64 @@ export async function handleTelegramUpdate(
   }
 
   const telegramUser = await findOrCreateTelegramUser(message.from, env)
+  const telegramReference = normalizeTelegramUserId(message.from.id)
+
+  if (command === '/replace' && telegramReference) {
+    const rawRequestId = text.split(/\s+/, 2)[1]
+    const requestId = rawRequestId && /^\d+$/.test(rawRequestId) ? Number(rawRequestId) : 0
+    if (!requestId) {
+      await messageTransport.sendMessage(chatId, 'Please use the replacement button from your support message.')
+      return result('replacement_error')
+    }
+    return startReplacementFlow(requestId, telegramReference, chatId, env, messageTransport)
+  }
+
+  if (telegramReference) {
+    const replacementDraft = await getActiveReplacementDraft(telegramReference, env)
+    if (replacementDraft) {
+      const request = await getReplacementRequestForCustomer(replacementDraft.requestId, telegramReference, env)
+      const methods = await listEnabledReplacementMethods(env)
+      const method = methods.find((item) => item.id === replacementDraft.paymentMethodId)
+      if (!request || request.status !== 'pending_customer' || !method) {
+        await messageTransport.sendMessage(chatId, 'This replacement request has expired or the selected method is no longer enabled.')
+        return result('replacement_expired')
+      }
+      try {
+        let destination = replacementDraft.destinationData
+        if (method.destinationType === 'usdt_wallet') {
+          if (!destination.walletNetwork) {
+            destination = { walletNetwork: normalizeUsdtNetwork(text) }
+            await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
+            await messageTransport.sendMessage(chatId, 'Now send the USDT wallet address.', { replyMarkup: REPLACEMENT_CANCEL_KEYBOARD })
+            return result('replacement_destination')
+          }
+          if (!destination.walletAddress) {
+            destination = { walletNetwork: normalizeUsdtNetwork(destination.walletNetwork), walletAddress: normalizeUsdtWalletAddress(text) }
+            await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
+            await messageTransport.sendMessage(chatId, `Replacement amount: $${formatUsdForDisplay(request.amountUsd)}\n\nMethod: ${method.displayName}\nNetwork: ${destination.walletNetwork}\nWallet: ${maskReplacementDestination({ walletAddress: destination.walletAddress })}`, { replyMarkup: { inline_keyboard: [[{ text: 'Confirm replacement', callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: 'Change method', callback_data: `replace:start:${replacementDraft.requestId}` }, { text: 'Cancel', callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
+            return result('replacement_summary')
+          }
+        } else {
+          if (!destination.phoneNumber) {
+            destination = { phoneNumber: normalizeMobilePhoneNumber(text) }
+            await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
+            await messageTransport.sendMessage(chatId, 'Now send the mobile operator name.', { replyMarkup: REPLACEMENT_CANCEL_KEYBOARD })
+            return result('replacement_destination')
+          }
+          if (!destination.mobileOperator) {
+            destination = { phoneNumber: normalizeMobilePhoneNumber(destination.phoneNumber), mobileOperator: normalizeMobileOperator(text) }
+            await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
+            await messageTransport.sendMessage(chatId, `Replacement amount: $${formatUsdForDisplay(request.amountUsd)}\n\nMethod: ${method.displayName}\n${maskReplacementDestination(destination)}`, { replyMarkup: { inline_keyboard: [[{ text: 'Confirm replacement', callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: 'Change method', callback_data: `replace:start:${replacementDraft.requestId}` }, { text: 'Cancel', callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
+            return result('replacement_summary')
+          }
+        }
+      } catch {
+        await messageTransport.sendMessage(chatId, 'That destination is not valid. Please send it again or cancel the replacement.', { replyMarkup: REPLACEMENT_CANCEL_KEYBOARD })
+        return result('replacement_error')
+      }
+    }
+  }
+
   const draftLookup = await getWithdrawalDraftForUser(
     telegramUser.id,
     env,

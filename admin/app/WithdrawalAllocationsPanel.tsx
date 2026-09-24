@@ -10,6 +10,7 @@ import { MarkUsdtAllocationPaid } from './MarkUsdtAllocationPaid'
 import { MarkMobileAllocationPaid } from './MarkMobileAllocationPaid'
 import { MarkAllocationFailed } from './MarkAllocationFailed'
 import { RetryFailedAllocation } from './RetryFailedAllocation'
+import { RequestAllocationReplacement } from './RequestAllocationReplacement'
 import { CONFIRMED_UNPAID_FAILURE_LABELS, isConfirmedUnpaidFailureCategory } from '../shared/allocation-failure'
 
 export interface WithdrawalAllocationView {
@@ -210,6 +211,8 @@ export function WithdrawalAllocationsPanel({
               onRefresh={onRefresh} />
             <RetryFailedAllocation withdrawalId={withdrawalId}
               allocation={allocation} canRetry={Boolean(canMarkFailed)} onRefresh={onRefresh} />
+            <RequestAllocationReplacement withdrawalId={withdrawalId}
+              allocation={allocation} canRequest={Boolean(canMarkFailed)} onRefresh={onRefresh} />
           </td>
           <td className={allocation.consistency.valid ? 'consistency-valid' : 'consistency-invalid'}>
             {allocation.consistency.valid ? 'Valid' : allocation.consistency.warnings.join(' ')}

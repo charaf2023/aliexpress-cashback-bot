@@ -24,3 +24,9 @@ export async function requestAllocationReplacement(input: {
   if (!row) throw new Error('Replacement request returned no result.')
   return { resultCode: String(row.result_code), requestId: row.replacement_request_id == null ? null : Number(row.replacement_request_id), amountUsd: row.amount_usd == null ? null : String(row.amount_usd), expiresAt: row.expires_at instanceof Date ? row.expires_at.toISOString() : row.expires_at == null ? null : String(row.expires_at) }
 }
+
+export async function enqueueReplacementNotification(requestId: number, env: AdminActionDatabaseEnv): Promise<string> {
+  const db = createActionDatabase(env)
+  const result = await db.execute<Record<string, unknown>>(sql`select admin_actions_api.enqueue_replacement_notification(${requestId}::integer) as result_code`)
+  return String(result.rows[0]?.result_code ?? 'conflict')
+}

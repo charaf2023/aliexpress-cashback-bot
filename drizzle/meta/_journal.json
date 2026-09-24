@@ -191,12 +191,26 @@
       "tag": "0026_bot_replacement_security_boundary",
       "breakpoints": true
     },
-    {
-      "idx": 27,
+      {
+        "idx": 27,
       "version": "7",
       "when": 1790596800000,
       "tag": "0027_request_allocation_replacement",
-      "breakpoints": true
-    }
+        "breakpoints": true
+      },
+      {
+        "idx": 28,
+        "version": "7",
+        "when": 1790683200000,
+        "tag": "0028_bot_replacement_ux",
+        "breakpoints": true
+      },
+      {
+        "idx": 29,
+        "version": "7",
+        "when": 1790769600000,
+        "tag": "0029_replacement_notification",
+        "breakpoints": true
+      }
   ]
 }
