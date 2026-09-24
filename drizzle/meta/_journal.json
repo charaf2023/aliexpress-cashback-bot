@@ -162,6 +162,13 @@
       "when": 1790164800000,
       "tag": "0022_mark_mobile_allocation_paid",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1790251200000,
+      "tag": "0023_mark_allocation_failed",
+      "breakpoints": true
     }
   ]
 }

@@ -6,6 +6,11 @@ import {
   isPositiveExactUsd,
   normalizeExactUsd,
 } from '../../src/withdrawals/exact-decimal'
+export {
+  CONFIRMED_UNPAID_FAILURE_CATEGORIES,
+  isConfirmedUnpaidFailureCategory,
+  type ConfirmedUnpaidFailureCategory,
+} from '../shared/allocation-failure'
 
 export const ALLOCATION_STATES = [
   'pending',
@@ -16,25 +21,6 @@ export const ALLOCATION_STATES = [
 ] as const
 
 export type AllocationState = typeof ALLOCATION_STATES[number]
-
-export const CONFIRMED_UNPAID_FAILURE_CATEGORIES = [
-  'provider_rejected',
-  'invalid_destination',
-  'customer_unreachable',
-  'transfer_not_initiated',
-  'provider_cancelled',
-  'technical_failure_confirmed_unpaid',
-  'other_confirmed_unpaid',
-] as const
-
-export type ConfirmedUnpaidFailureCategory =
-  typeof CONFIRMED_UNPAID_FAILURE_CATEGORIES[number]
-
-export function isConfirmedUnpaidFailureCategory(
-  value: string,
-): value is ConfirmedUnpaidFailureCategory {
-  return (CONFIRMED_UNPAID_FAILURE_CATEGORIES as readonly string[]).includes(value)
-}
 
 export interface SafeWithdrawalAllocation {
   id: number
@@ -66,6 +52,13 @@ export interface SafeWithdrawalAllocation {
     actorType: string
     actorEmail: string | null
     paidAt: string
+  } | null
+  failureRecord: {
+    category: string
+    reason: string
+    actorEmail: string | null
+    requestId: string
+    failedAt: string
   } | null
   amountValid: boolean
   methodSnapshotValid: boolean
@@ -177,6 +170,9 @@ export function describeAllocationConsistency(
   }
   if (allocation.state === 'failed' && allocation.failedAt === null) {
     warnings.push('Failed allocation has no failed timestamp.')
+  }
+  if (allocation.state === 'failed' && allocation.failureRecord === null) {
+    warnings.push('Failed allocation has no immutable failure event.')
   }
   if (allocation.state === 'cancelled' && allocation.cancelledAt === null) {
     warnings.push('Cancelled allocation has no cancellation timestamp.')

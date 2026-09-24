@@ -76,6 +76,10 @@ const markMobilePaidCall = (
   allocated = '5.1250003', rate = '270', actual = '1383.75',
   reference: string | null = 'SAFE-MOBILE-REFERENCE-001',
 ) => `set role admin_actions; select result_code from admin_actions_api.mark_mobile_allocation_paid(1,1,'${actor}','finance@example.invalid','finance','mobile-paid-correlation','${key}','External mobile top-up confirmed','${allocated}','${rate}','Synthetic operator quote','2026-09-23T10:00:00Z'::timestamptz,'${actual}',${reference === null ? 'null' : `'${reference}'`},true);`
+const markFailedCall = (
+  key = 'failed-key-000000001', actor = 'finance-actor',
+  category = 'provider_rejected', confirmed = true,
+) => `set role admin_actions; select result_code from admin_actions_api.mark_allocation_failed(1,1,'${actor}','finance@example.invalid','finance','failed-correlation','${key}','Provider confirmed that no value was delivered','${category}',${confirmed});`
 function makeSplitProcessingFixture(type: 'usdt_wallet' | 'mobile_topup' = 'usdt_wallet') {
   const destination = type === 'usdt_wallet'
     ? `'{"walletAddress":"SYNTHETIC-NOT-A-WALLET","walletNetwork":"TRC20"}'::jsonb`
@@ -677,6 +681,128 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role admin_actions; insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,exchange_rate,exchange_rate_source,exchange_rate_quoted_at,evidence_type,actor_type,actor_reference,request_id,idempotency_reference,paid_at) values(1,5.1250003,1383.75,'DZD',270,'Synthetic quote',now(),'mobile_topup','cloudflare_access','access-subject-123','request-safe','evidence-key-00000001',now());", true).status).not.toBe(0)
     expect(query("set role admin_readonly; update public.withdrawal_payout_allocations set state='paid' where false;", true).status).not.toBe(0)
     const signature = 'admin_actions_api.mark_mobile_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text,timestamp with time zone,text,text,boolean)'
+    expect(query(`select has_function_privilege('public','${signature}','EXECUTE');`).output).toBe('f')
+    expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('t')
+  })
+  it.each(['usdt_wallet', 'mobile_topup'] as const)('atomically records a confirmed-unpaid %s failure without moving parent money', async type => {
+    makeSplitProcessingFixture(type)
+    const parentBefore = query("select md5(row_to_json(w)::text) from public.withdrawal_requests w where id=1;").output
+    const cashbackBefore = query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output
+    expect(query(markFailedCall()).output).toBe('failed_recorded')
+    expect(query("select state || '|' || (failed_at is not null)::text from public.withdrawal_payout_allocations where id=1;").output).toBe('failed|true')
+    expect(query("select failure_category || '|' || reason || '|' || actor_type from admin_actions_api.withdrawal_allocation_failure_events;").output)
+      .toBe('provider_rejected|Provider confirmed that no value was delivered|cloudflare_access')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('0')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query("select md5(row_to_json(w)::text) from public.withdrawal_requests w where id=1;").output).toBe(parentBefore)
+    expect(query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output).toBe(cashbackBefore)
+    expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.mark_failed' and outcome='completed';").output).toBe('1')
+    expect(query("select status from admin_actions_api.admin_action_idempotency where action_type='withdrawal.allocation.mark_failed';").output).toBe('completed')
+    const detail = await getWithdrawalDetail(1, { DATABASE_URL: 'never-used' })
+    expect(detail?.status).toBe('processing')
+    expect(detail?.allocations[0]).toMatchObject({
+      state: 'failed', markFailedEligible: false,
+      failureRecord: { category: 'provider_rejected', reason: 'Provider confirmed that no value was delivered' },
+    })
+    expect(JSON.stringify(detail)).not.toMatch(/SYNTHETIC-NOT-A-WALLET|0000000000/)
+  })
+  it.each(['pending','paid','failed','cancelled'])('denies confirmed-unpaid transition from %s', state => {
+    makeSplitProcessingFixture()
+    query(`update public.withdrawal_payout_allocations set state='${state}', paid_at=${state === 'paid' ? 'now()' : 'null'}, failed_at=${state === 'failed' ? 'now()' : 'null'}, cancelled_at=${state === 'cancelled' ? 'now()' : 'null'};`)
+    expect(query(markFailedCall()).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output).toBe('0')
+  })
+  it.each([
+    'unknown', 'uncertain', 'timeout', 'pending', 'maybe_paid', 'custom_category', '',
+  ])('rejects non-confirmed-unpaid failure category %s', category => {
+    makeSplitProcessingFixture()
+    expect(query(markFailedCall('failed-key-category01', 'finance-actor', category), true).status).not.toBe(0)
+    expect(query("select state from public.withdrawal_payout_allocations where id=1;").output).toBe('processing')
+  })
+  it('requires the explicit no-value-delivered attestation', () => {
+    makeSplitProcessingFixture()
+    expect(query(markFailedCall('failed-key-attest0001', 'finance-actor', 'provider_rejected', false), true).status).not.toBe(0)
+    expect(query("select state from public.withdrawal_payout_allocations where id=1;").output).toBe('processing')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output).toBe('0')
+  })
+  it.each([
+    "update public.withdrawal_requests set status='requested';",
+    "update public.cashback_items set state='available' where id=1;",
+    "update public.withdrawal_payout_allocations set destination_data='{}'::jsonb;",
+    "update public.cashback_claims set user_id=2 where id=1;",
+    "insert into public.withdrawal_payouts(withdrawal_request_id,payout_method,accounting_amount_usd,actual_payout_currency,actual_payout_amount,processed_by_admin_telegram_user_id,paid_at) values(1,'usdt_wallet',5.1250003,'USDT',5.1250003,'SYNTHETIC-ADMIN',now());",
+  ])('denies inconsistent allocation failure without partial state: %s', change => {
+    makeSplitProcessingFixture()
+    query(change)
+    expect(query(markFailedCall()).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output).toBe('0')
+    expect(query("select count(*) from public.withdrawal_payout_allocations where state='failed';").output).toBe('0')
+  })
+  it('denies failure whenever payout evidence exists', () => {
+    makeSplitProcessingFixture()
+    expect(query(markUsdtPaidCall()).output).toBe('paid_recorded')
+    query("update public.withdrawal_payout_allocations set state='processing', paid_at=null;")
+    expect(query(markFailedCall()).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output).toBe('0')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output).toBe('1')
+  })
+  it('makes replays and simultaneous failure decisions produce one immutable event', async () => {
+    makeSplitProcessingFixture()
+    expect(query(markFailedCall()).output).toBe('failed_recorded')
+    expect(query(markFailedCall()).output).toBe('duplicate')
+    expect(query(markFailedCall('failed-key-other00001', 'other-finance')).output).toBe('conflict')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output).toBe('1')
+    query(fixture)
+    makeSplitProcessingFixture()
+    const results = await Promise.all([
+      concurrentQuery(markFailedCall('failed-key-race000001', 'finance-one')),
+      concurrentQuery(markFailedCall('failed-key-race000002', 'finance-two')),
+    ])
+    expect(results.sort()).toEqual(['conflict', 'failed_recorded'])
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output).toBe('1')
+  })
+  it.each(['usdt_wallet', 'mobile_topup'] as const)('serializes Paid-vs-Failed for %s with no mixed state', async type => {
+    makeSplitProcessingFixture(type)
+    const paid = type === 'usdt_wallet'
+      ? markUsdtPaidCall('paid-vs-failed-usdt01', 'finance-paid')
+      : markMobilePaidCall('paid-vs-failed-mobile1', 'finance-paid')
+    const results = await Promise.all([
+      concurrentQuery(paid),
+      concurrentQuery(markFailedCall('failed-vs-paid-key001', 'finance-failed')),
+    ])
+    expect(results).toContain('conflict')
+    expect(results.some(value => value === 'paid_recorded' || value === 'failed_recorded')).toBe(true)
+    const state = query("select state from public.withdrawal_payout_allocations where id=1;").output
+    const payouts = query('select count(*) from admin_actions_api.withdrawal_allocation_payouts;').output
+    const failures = query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output
+    expect(state === 'paid' ? `${payouts}|${failures}` : `${payouts}|${failures}`).toBe(state === 'paid' ? '1|0' : '0|1')
+  })
+  it.each([
+    ["alter table admin_actions_api.withdrawal_allocation_failure_events add constraint simulated_failure_event_failure check(failure_category <> 'provider_rejected');", 'alter table admin_actions_api.withdrawal_allocation_failure_events drop constraint simulated_failure_event_failure;'],
+    ["alter table public.withdrawal_payout_allocations add constraint simulated_failed_state_failure check(state <> 'failed');", 'alter table public.withdrawal_payout_allocations drop constraint simulated_failed_state_failure;'],
+    ["alter table admin_actions_api.admin_action_audit add constraint simulated_failed_audit_failure check(action_type <> 'withdrawal.allocation.mark_failed');", 'alter table admin_actions_api.admin_action_audit drop constraint simulated_failed_audit_failure;'],
+    ["alter table admin_actions_api.admin_action_idempotency add constraint simulated_failed_finalize_failure check(status <> 'completed');", 'alter table admin_actions_api.admin_action_idempotency drop constraint simulated_failed_finalize_failure;'],
+  ])('rolls back every failure-recording side effect when an atomic step fails', (setup, cleanup) => {
+    makeSplitProcessingFixture()
+    query(setup)
+    try {
+      expect(query(markFailedCall(), true).status).not.toBe(0)
+      expect(query("select state from public.withdrawal_payout_allocations where id=1;").output).toBe('processing')
+      expect(query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output).toBe('0')
+      expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.mark_failed';").output).toBe('0')
+      expect(query("select count(*) from admin_actions_api.admin_action_idempotency where action_type='withdrawal.allocation.mark_failed';").output).toBe('0')
+    } finally { query(cleanup) }
+  })
+  it('keeps failure history immutable and app roles isolated behind the function', () => {
+    makeSplitProcessingFixture()
+    expect(query("set role admin_actions; update public.withdrawal_payout_allocations set state='failed' where false;", true).status).not.toBe(0)
+    expect(query("set role admin_actions; insert into admin_actions_api.withdrawal_allocation_failure_events(allocation_id,failure_category,reason,actor_type,actor_reference,request_id,idempotency_reference) values(1,'provider_rejected','Synthetic reason','cloudflare_access','access-subject-123','request-safe','failure-key-00000001');", true).status).not.toBe(0)
+    expect(query("set role admin_readonly; update admin_actions_api.withdrawal_allocation_failure_safe set reason='changed' where false;", true).status).not.toBe(0)
+    expect(query(markFailedCall()).output).toBe('failed_recorded')
+    expect(query("update admin_actions_api.withdrawal_allocation_failure_events set reason='changed';", true).status).not.toBe(0)
+    expect(query("delete from admin_actions_api.withdrawal_allocation_failure_events;", true).status).not.toBe(0)
+    const signature = 'admin_actions_api.mark_allocation_failed(integer,integer,text,text,text,text,text,text,text,boolean)'
     expect(query(`select has_function_privilege('public','${signature}','EXECUTE');`).output).toBe('f')
     expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('t')
   })

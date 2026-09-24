@@ -10,9 +10,10 @@ describe('Phase 3C.13 static payout safety', () => {
   const action = source('admin/server/allocation-paid-mobile.ts')
   const frontend = source('admin/app/MarkMobileAllocationPaid.tsx')
 
-  it('exposes one mobile-only action without provider execution or failed/finalization routes', () => {
+  it('exposes one mobile-only paid action without provider execution or finalization routes', () => {
     expect(worker.match(/mark-paid-mobile/g)).toHaveLength(1)
-    expect(worker).not.toMatch(/mark-failed|finalize-withdrawal|provider.*send/i)
+    expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
+    expect(worker).not.toMatch(/finalize-withdrawal|provider.*send/i)
     expect(action).not.toMatch(/TELEGRAM_BOT_TOKEN|fetch\(|walletAddress|phoneNumber/)
     expect(frontend).toContain('This does not send mobile credit.')
   })

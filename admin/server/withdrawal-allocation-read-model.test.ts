@@ -31,6 +31,7 @@ function allocation(
     failedAt: null,
     cancelledAt: null,
     payoutEvidence: null,
+    failureRecord: null,
     amountValid: true,
     methodSnapshotValid: true,
     destinationSnapshotValid: true,
@@ -138,7 +139,8 @@ describe('withdrawal payout allocation readiness model', () => {
     const processing = allocation({ id: 2, amountUsd: '8', state: 'processing' })
     expect(consistency([paid, processing]).stateSummary).toBe('Partially paid; payout handling continues')
 
-    const failed = allocation({ id: 2, amountUsd: '8', state: 'failed', failedAt: '2026-09-18T10:03:00.000Z' })
+    const failed = allocation({ id: 2, amountUsd: '8', state: 'failed', failedAt: '2026-09-18T10:03:00.000Z',
+      failureRecord: { category: 'provider_rejected', reason: 'Provider confirmed no delivery.', actorEmail: 'finance@example.invalid', requestId: 'request-failed-1', failedAt: '2026-09-18T10:03:00.000Z' } })
     expect(consistency([paid, failed]).stateSummary).toBe('Partial success requires reconciliation')
     expect(consistency([paid, failed])).toMatchObject({
       reconciliationState: 'requires_reconciliation',
@@ -226,7 +228,8 @@ describe('withdrawal payout allocation readiness model', () => {
   })
 
   it('models failed as confirmed unpaid and recovery-required without releasing parent cashback', () => {
-    const failed = allocation({ state: 'failed', failedAt: '2026-09-18T10:03:00.000Z' })
+    const failed = allocation({ state: 'failed', failedAt: '2026-09-18T10:03:00.000Z',
+      failureRecord: { category: 'provider_rejected', reason: 'Provider confirmed no delivery.', actorEmail: 'finance@example.invalid', requestId: 'request-failed-2', failedAt: '2026-09-18T10:03:00.000Z' } })
     expect(describeAllocationReconciliation({
       withdrawalStatus: 'processing', allocation: failed,
       parentConsistencyValid: true, allocationConsistencyValid: true,

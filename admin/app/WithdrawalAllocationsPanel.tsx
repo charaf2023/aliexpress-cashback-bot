@@ -8,6 +8,8 @@ import {
 import { RevealAllocationDestination } from './RevealAllocationDestination'
 import { MarkUsdtAllocationPaid } from './MarkUsdtAllocationPaid'
 import { MarkMobileAllocationPaid } from './MarkMobileAllocationPaid'
+import { MarkAllocationFailed } from './MarkAllocationFailed'
+import { CONFIRMED_UNPAID_FAILURE_LABELS, isConfirmedUnpaidFailureCategory } from '../shared/allocation-failure'
 
 export interface WithdrawalAllocationView {
   id: number
@@ -37,12 +39,21 @@ export interface WithdrawalAllocationView {
     actorEmail: string | null
     paidAt: string
   } | null
+  failureRecord: {
+    category: string
+    reason: string
+    actorEmail: string | null
+    requestId: string
+    failedAt: string
+  } | null
   revealEligible: boolean
   revealEligibilityReason: string
   markPaidUsdtEligible: boolean
   markPaidUsdtEligibilityReason: string
   markPaidMobileEligible: boolean
   markPaidMobileEligibilityReason: string
+  markFailedEligible: boolean
+  markFailedEligibilityReason: string
   reconciliation: {
     state: 'pending' | 'processing' | 'paid' | 'failed_confirmed_unpaid' | 'cancelled' | 'unknown'
     label: string
@@ -87,6 +98,7 @@ export function WithdrawalAllocationsPanel({
   canRevealDestination,
   canMarkPaidUsdt,
   canMarkPaidMobile,
+  canMarkFailed,
   onRefresh,
 }: {
   parentAmountUsd: string
@@ -96,6 +108,7 @@ export function WithdrawalAllocationsPanel({
   canRevealDestination: boolean
   canMarkPaidUsdt: boolean
   canMarkPaidMobile: boolean
+  canMarkFailed?: boolean
   onRefresh: (message?: string) => void
 }) {
   if (summary.model === 'legacy') {
@@ -122,7 +135,7 @@ export function WithdrawalAllocationsPanel({
     <div className="notice allocation-reconciliation-notice">
       <strong>Failure means confirmed no value delivered.</strong>
       <span>If a provider timed out, a transaction reference is missing, or the payment outcome is uncertain, keep the allocation Processing and reconcile it. Do not treat uncertainty as failure.</span>
-      <span>No allocation-failure, retry, replacement, cashback-release, or parent-finalization action is available in this phase.</span>
+      <span>Mark Failed is available only after an explicit finance attestation that no value was delivered. Retry, replacement, cashback release, and parent finalization remain unavailable.</span>
     </div>
     {!summary.valid && <div className="notice error allocation-warning" role="alert">
       <strong>Payout consistency warning</strong>
@@ -160,9 +173,18 @@ export function WithdrawalAllocationsPanel({
             : 'Not recorded'}</td>
           <td><strong>{allocation.reconciliation.label}</strong>
             <small className="cell-note">{allocation.reconciliation.guidance}</small>
-            <small className="cell-note">Future failure decision: {allocation.reconciliation.failurePotentiallyEligible
-              ? 'Potentially eligible only after confirmed-unpaid finance attestation'
+            <small className="cell-note">Failure decision: {allocation.markFailedEligible
+              ? 'Eligible only after confirmed-unpaid finance attestation'
               : 'Not eligible'}</small>
+            {allocation.failureRecord && <>
+              <small className="cell-note">Category: {isConfirmedUnpaidFailureCategory(allocation.failureRecord.category)
+                ? CONFIRMED_UNPAID_FAILURE_LABELS[allocation.failureRecord.category]
+                : 'Unknown'}</small>
+              <small className="cell-note">Reason: {allocation.failureRecord.reason}</small>
+              <small className="cell-note">Failed: {formatAdminDate(allocation.failureRecord.failedAt)}</small>
+              <small className="cell-note">Actor: {allocation.failureRecord.actorEmail ?? 'Authenticated finance administrator'}</small>
+              <small className="cell-note">Cashback remains reserved. Recovery must be handled separately.</small>
+            </>}
           </td>
           <td><RevealAllocationDestination withdrawalId={withdrawalId}
             allocation={allocation} canReveal={canRevealDestination}
@@ -172,6 +194,9 @@ export function WithdrawalAllocationsPanel({
             onRefresh={onRefresh} />
             <MarkMobileAllocationPaid withdrawalId={withdrawalId}
               allocation={allocation} canMarkPaid={canMarkPaidMobile}
+              onRefresh={onRefresh} />
+            <MarkAllocationFailed withdrawalId={withdrawalId}
+              allocation={allocation} canMarkFailed={Boolean(canMarkFailed)}
               onRefresh={onRefresh} /></td>
           <td className={allocation.consistency.valid ? 'consistency-valid' : 'consistency-invalid'}>
             {allocation.consistency.valid ? 'Valid' : allocation.consistency.warnings.join(' ')}

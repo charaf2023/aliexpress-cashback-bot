@@ -43,12 +43,15 @@ const allocations: WithdrawalAllocationView[] = [
     paidAt: null,
     failedAt: null,
     payoutEvidence: null,
+    failureRecord: null,
     revealEligible: true,
     revealEligibilityReason: 'eligible',
     markPaidUsdtEligible: true,
     markPaidUsdtEligibilityReason: 'eligible',
     markPaidMobileEligible: false,
     markPaidMobileEligibilityReason: 'wrong_method',
+    markFailedEligible: true,
+    markFailedEligibilityReason: 'eligible',
     reconciliation: {
       state: 'processing',
       label: 'Processing — outcome must be certain',
@@ -76,12 +79,15 @@ const allocations: WithdrawalAllocationView[] = [
     paidAt: null,
     failedAt: null,
     payoutEvidence: null,
+    failureRecord: null,
     revealEligible: true,
     revealEligibilityReason: 'eligible',
     markPaidUsdtEligible: false,
     markPaidUsdtEligibilityReason: 'wrong_method',
     markPaidMobileEligible: true,
     markPaidMobileEligibilityReason: 'eligible',
+    markFailedEligible: true,
+    markFailedEligibilityReason: 'eligible',
     reconciliation: {
       state: 'processing',
       label: 'Processing — outcome must be certain',
@@ -111,7 +117,7 @@ describe('withdrawal allocation readiness UI', () => {
     expect(html).toContain('Not recorded')
     expect(html).toContain('Failure means confirmed no value delivered.')
     expect(html).toContain('uncertain, keep the allocation Processing')
-    expect(html).toContain('Potentially eligible only after confirmed-unpaid finance attestation')
+    expect(html).toContain('Eligible only after confirmed-unpaid finance attestation')
     expect(html).not.toMatch(/walletAddress|phoneNumber|destination_data|DATABASE_URL/)
   })
 
@@ -158,7 +164,7 @@ describe('withdrawal allocation readiness UI', () => {
     expect(html).not.toMatch(/Mark allocation paid|Mark allocation failed|Reveal payment destination/)
   })
 
-  it('presents paid and failed reconciliation states without adding failure controls', () => {
+  it('presents paid and failed reconciliation states with safe immutable failure history', () => {
     const paid = {
       ...allocations[0],
       state: 'paid',
@@ -176,6 +182,13 @@ describe('withdrawal allocation readiness UI', () => {
       ...allocations[1],
       state: 'failed',
       failedAt: '2026-09-18T10:11:00.000Z',
+      failureRecord: {
+        category: 'provider_rejected', reason: 'Provider confirmed no delivery.',
+        actorEmail: 'finance@example.invalid', requestId: 'request-failed-1',
+        failedAt: '2026-09-18T10:11:00.000Z',
+      },
+      markFailedEligible: false,
+      markFailedEligibilityReason: 'allocation_not_processing',
       reconciliation: {
         state: 'failed_confirmed_unpaid' as const,
         label: 'Failed — confirmed unpaid',
@@ -198,6 +211,9 @@ describe('withdrawal allocation readiness UI', () => {
     expect(html).toContain('Paid evidence recorded')
     expect(html).toContain('Failed — confirmed unpaid')
     expect(html).toContain('paid value must not be released')
+    expect(html).toContain('Provider rejected before delivery')
+    expect(html).toContain('Provider confirmed no delivery.')
+    expect(html).toContain('Cashback remains reserved. Recovery must be handled separately.')
     expect(html).not.toMatch(/Mark failed|Retry failed allocation|Release cashback|Finalize withdrawal/)
   })
 
@@ -248,5 +264,20 @@ describe('withdrawal allocation readiness UI', () => {
       summary={summary} withdrawalId={10} canRevealDestination={false}
       canMarkPaidUsdt={false} canMarkPaidMobile onRefresh={() => undefined} />)
     expect(ineligible).not.toContain('Mark paid')
+  })
+
+  it('shows one generic Mark failed control only for finance-capable, server-eligible allocations', () => {
+    const allowed = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27" allocations={allocations} summary={summary}
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false}
+      canMarkPaidMobile={false} canMarkFailed onRefresh={() => undefined} />)
+    expect(allowed.match(/Mark failed/g)).toHaveLength(2)
+    const ineligible = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27"
+      allocations={allocations.map(allocation => ({ ...allocation, markFailedEligible: false }))}
+      summary={summary} withdrawalId={10} canRevealDestination={false}
+      canMarkPaidUsdt={false} canMarkPaidMobile={false} canMarkFailed
+      onRefresh={() => undefined} />)
+    expect(ineligible).not.toContain('Mark failed')
   })
 })

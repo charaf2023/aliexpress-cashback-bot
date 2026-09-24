@@ -475,6 +475,32 @@ export const withdrawalAllocationPayouts = adminActionsApi.table(
   ],
 )
 
+export const withdrawalAllocationFailureEvents = adminActionsApi.table(
+  'withdrawal_allocation_failure_events',
+  {
+    id: serial('id').primaryKey(),
+    allocationId: integer('allocation_id')
+      .notNull()
+      .references(() => withdrawalPayoutAllocations.id),
+    failureCategory: text('failure_category').notNull(),
+    reason: text('reason').notNull(),
+    actorType: text('actor_type').notNull(),
+    actorReference: text('actor_reference').notNull(),
+    actorEmailSafe: text('actor_email_safe'),
+    requestId: text('request_id').notNull(),
+    idempotencyReference: text('idempotency_reference').notNull(),
+    failedAt: timestamp('failed_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex('withdrawal_allocation_failure_events_idempotency_unique')
+      .on(table.allocationId, table.idempotencyReference),
+    index('withdrawal_allocation_failure_events_allocation_failed_idx')
+      .on(table.allocationId, table.failedAt),
+  ],
+)
+
 export const withdrawalPayouts = pgTable(
   'withdrawal_payouts',
   {

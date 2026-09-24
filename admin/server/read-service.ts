@@ -311,6 +311,9 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       evidence.masked_external_reference, evidence.exchange_rate,
       evidence.exchange_rate_source, evidence.exchange_rate_quoted_at, evidence.actor_type,
       evidence.actor_email_safe, evidence.paid_at as evidence_paid_at,
+      failure.failure_category, failure.reason as failure_reason,
+      failure.actor_email_safe as failure_actor_email_safe,
+      failure.request_id as failure_request_id, failure.failed_at as failure_recorded_at,
       case
         when a.destination_type_snapshot = 'usdt_wallet' then
           left(coalesce(a.destination_data->>'walletAddress',''), 3)
@@ -365,6 +368,12 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     from withdrawal_payout_allocations a
     left join admin_actions_api.withdrawal_allocation_payout_safe evidence
       on evidence.allocation_id = a.id
+    left join lateral (
+      select f.failure_category, f.reason, f.actor_email_safe, f.request_id, f.failed_at
+      from admin_actions_api.withdrawal_allocation_failure_safe f
+      where f.allocation_id = a.id
+      order by f.failed_at desc, f.id desc limit 1
+    ) failure on true
     where a.withdrawal_request_id=${id} order by a.id
   `)
   const safeAllocations: SafeWithdrawalAllocation[] = allocations.rows.map((item) => ({
@@ -405,6 +414,15 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       actorType: String(item.actor_type),
       actorEmail: item.actor_email_safe === null ? null : String(item.actor_email_safe),
       paidAt: requiredIso(item.evidence_paid_at),
+    },
+    failureRecord: item.failure_category == null ? null : {
+      category: String(item.failure_category),
+      reason: String(item.failure_reason),
+      actorEmail: item.failure_actor_email_safe === null
+        ? null
+        : String(item.failure_actor_email_safe),
+      requestId: String(item.failure_request_id),
+      failedAt: requiredIso(item.failure_recorded_at),
     },
     amountValid: bool(item.amount_valid),
     methodSnapshotValid: bool(item.method_snapshot_valid),
@@ -527,6 +545,7 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         parentConsistencyValid: allocationConsistency.valid,
         allocationConsistencyValid: consistency.valid,
       })
+      const markFailedEligible = reconciliation.failurePotentiallyEligible
       return {
         ...allocation,
         consistency,
@@ -571,6 +590,10 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
                 : allocation.payoutEvidence !== null
                   ? 'payout_already_recorded'
                   : 'inconsistent',
+        markFailedEligible,
+        markFailedEligibilityReason: markFailedEligible
+          ? 'eligible'
+          : reconciliation.failureEligibilityReason,
       }
     }),
     allocationSummary: {

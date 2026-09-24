@@ -10,15 +10,15 @@ describe('Phase 3C.12 static financial boundary', () => {
   const action = source('admin/server/allocation-paid-usdt.ts')
   const frontend = source('admin/app/MarkUsdtAllocationPaid.tsx')
 
-  it('preserves exactly one USDT route alongside one mobile route and no failed route', () => {
+  it('preserves exactly one USDT route alongside one mobile and one generic failed route', () => {
     const paidRoutes = worker.match(/app\.post\([^\n]*allocations[^\n]*mark-paid/gi) ?? []
     expect(paidRoutes).toHaveLength(2)
     expect(worker).toContain('/allocations/:allocationId/mark-paid-usdt')
     expect(worker).toContain('/allocations/:allocationId/mark-paid-mobile')
-    expect(worker).not.toMatch(/allocations\/:allocationId\/(?:mark-failed|failed|fail)/i)
+    expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     const literalRoutes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
-    expect(literalRoutes).toHaveLength(7)
-    expect(worker.match(/app\.post\(/g)).toHaveLength(9)
+    expect(literalRoutes).toHaveLength(8)
+    expect(worker.match(/app\.post\(/g)).toHaveLength(10)
   })
 
   it('hardens one narrow function without direct login-role DML or dynamic SQL', () => {
