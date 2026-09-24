@@ -51,7 +51,7 @@ const counts = {
 
 console.log(JSON.stringify({ findings, counts, changedNames }, null, 2))
 if (Object.values(findings).some(Boolean)
-  || counts.operationalPostRoutes !== 13
+  || counts.operationalPostRoutes !== 14
   || paidRoutes.length !== 2
   || failedRoutes.length !== 1
   || counts.allocationRetryRoutes.length !== 1

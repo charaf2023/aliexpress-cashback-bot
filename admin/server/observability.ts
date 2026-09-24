@@ -1,10 +1,10 @@
 export interface AdminOperationalLog {
-  event: 'notification.detail' | 'notification.audit' | 'notification.retry' | 'notification.acknowledge' | 'withdrawal.start_processing' | 'withdrawal.reject' | 'withdrawal.allocation.destination_reveal' | 'withdrawal.allocation.mark_paid_usdt' | 'withdrawal.allocation.mark_paid_mobile' | 'withdrawal.allocation.mark_failed' | 'withdrawal.allocation.retry_failed'
+  event: 'notification.detail' | 'notification.audit' | 'notification.retry' | 'notification.acknowledge' | 'withdrawal.start_processing' | 'withdrawal.reject' | 'withdrawal.allocation.destination_reveal' | 'withdrawal.allocation.mark_paid_usdt' | 'withdrawal.allocation.mark_paid_mobile' | 'withdrawal.allocation.mark_failed' | 'withdrawal.allocation.retry_failed' | 'withdrawal.allocation.replacement_requested'
   requestId: string
   notificationId?: number
   withdrawalId?: number
   allocationId?: number
-  outcome: 'success' | 'duplicate' | 'not_found' | 'conflict' | 'already_acknowledged' | 'wrong_state' | 'forbidden' | 'recent_auth_required' | 'unavailable'
+  outcome: 'success' | 'duplicate' | 'not_found' | 'conflict' | 'already_acknowledged' | 'wrong_state' | 'forbidden' | 'recent_auth_required' | 'unavailable' | 'replacement_requested'
   durationMs: number
   actorCapability?: string
 }
