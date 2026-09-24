@@ -17,6 +17,25 @@ export const ALLOCATION_STATES = [
 
 export type AllocationState = typeof ALLOCATION_STATES[number]
 
+export const CONFIRMED_UNPAID_FAILURE_CATEGORIES = [
+  'provider_rejected',
+  'invalid_destination',
+  'customer_unreachable',
+  'transfer_not_initiated',
+  'provider_cancelled',
+  'technical_failure_confirmed_unpaid',
+  'other_confirmed_unpaid',
+] as const
+
+export type ConfirmedUnpaidFailureCategory =
+  typeof CONFIRMED_UNPAID_FAILURE_CATEGORIES[number]
+
+export function isConfirmedUnpaidFailureCategory(
+  value: string,
+): value is ConfirmedUnpaidFailureCategory {
+  return (CONFIRMED_UNPAID_FAILURE_CATEGORIES as readonly string[]).includes(value)
+}
+
 export interface SafeWithdrawalAllocation {
   id: number
   withdrawalRequestId: number
@@ -82,8 +101,38 @@ export interface WithdrawalAllocationConsistency {
   overallocatedUsd: string
   reservedCashbackUsd: string
   stateSummary: string
+  reconciliationState: 'not_applicable' | 'inconsistent' | 'pending' | 'processing'
+    | 'partial_success' | 'requires_reconciliation' | 'all_paid_ready'
+  reconciliationSummary: string
+  parentFinalizationEligible: boolean
+  parentFinalizationReason: 'eligible' | 'legacy_model' | 'parent_not_processing'
+    | 'inconsistent' | 'allocations_not_all_paid' | 'payout_evidence_missing'
   warnings: string[]
   allocationConsistency: Record<number, AllocationConsistency>
+}
+
+export interface AllocationReconciliationPresentation {
+  state: 'pending' | 'processing' | 'paid' | 'failed_confirmed_unpaid'
+    | 'cancelled' | 'unknown'
+  label: string
+  guidance: string
+  failurePotentiallyEligible: boolean
+  failureEligibilityReason: 'potentially_eligible' | 'parent_not_processing'
+    | 'allocation_not_processing' | 'payout_evidence_present' | 'inconsistent'
+  requiresRecovery: boolean
+}
+
+function reconciliationPresentationState(
+  value: string,
+): AllocationReconciliationPresentation['state'] {
+  switch (value) {
+    case 'pending': return 'pending'
+    case 'processing': return 'processing'
+    case 'paid': return 'paid'
+    case 'failed': return 'failed_confirmed_unpaid'
+    case 'cancelled': return 'cancelled'
+    default: return 'unknown'
+  }
 }
 
 function knownAllocationState(value: string): value is AllocationState {
@@ -169,6 +218,152 @@ function stateSummary(allocations: SafeWithdrawalAllocation[]): string {
   return allocations.length === 0 ? 'No payout allocations' : 'Mixed allocation states'
 }
 
+function describeParentReconciliation(
+  input: WithdrawalAllocationConsistencyInput,
+  valid: boolean,
+): Pick<WithdrawalAllocationConsistency,
+  'reconciliationState' | 'reconciliationSummary'
+  | 'parentFinalizationEligible' | 'parentFinalizationReason'> {
+  const paid = input.allocations.filter((allocation) => allocation.state === 'paid').length
+  const failed = input.allocations.filter((allocation) => allocation.state === 'failed').length
+  const processing = input.allocations.filter((allocation) => allocation.state === 'processing').length
+  const everyPaid = input.allocations.length > 0 && paid === input.allocations.length
+  const everyPaidWithEvidence = everyPaid
+    && input.allocations.every((allocation) => allocation.payoutEvidence !== null)
+
+  if (input.allocationModel !== 'split') return {
+    reconciliationState: 'not_applicable',
+    reconciliationSummary: 'Historical single-method withdrawal',
+    parentFinalizationEligible: false,
+    parentFinalizationReason: 'legacy_model',
+  }
+  if (!valid) return {
+    reconciliationState: 'inconsistent',
+    reconciliationSummary: 'Resolve consistency warnings before any financial decision',
+    parentFinalizationEligible: false,
+    parentFinalizationReason: everyPaid && !everyPaidWithEvidence
+      ? 'payout_evidence_missing'
+      : 'inconsistent',
+  }
+  if (input.withdrawalStatus !== 'processing') return {
+    reconciliationState: input.allocations.every((allocation) => allocation.state === 'pending')
+      ? 'pending'
+      : 'inconsistent',
+    reconciliationSummary: 'Parent withdrawal is not in payout processing',
+    parentFinalizationEligible: false,
+    parentFinalizationReason: 'parent_not_processing',
+  }
+  if (everyPaidWithEvidence) return {
+    reconciliationState: 'all_paid_ready',
+    reconciliationSummary: 'All payout legs have immutable paid evidence; future parent finalization may be considered',
+    parentFinalizationEligible: true,
+    parentFinalizationReason: 'eligible',
+  }
+  if (failed > 0) return {
+    reconciliationState: 'requires_reconciliation',
+    reconciliationSummary: paid > 0
+      ? 'Partial success requires reconciliation; paid value must not be released'
+      : 'One or more confirmed-unpaid payout legs require recovery',
+    parentFinalizationEligible: false,
+    parentFinalizationReason: 'allocations_not_all_paid',
+  }
+  if (paid > 0) return {
+    reconciliationState: 'partial_success',
+    reconciliationSummary: 'Some payout legs are paid; unresolved legs remain reserved and processing',
+    parentFinalizationEligible: false,
+    parentFinalizationReason: 'allocations_not_all_paid',
+  }
+  return {
+    reconciliationState: processing > 0 ? 'processing' : 'pending',
+    reconciliationSummary: processing > 0
+      ? 'Payout handling is in progress; uncertain outcomes must remain processing'
+      : 'Payout handling has not started',
+    parentFinalizationEligible: false,
+    parentFinalizationReason: 'allocations_not_all_paid',
+  }
+}
+
+/**
+ * Informational presentation only. A future failure action must repeat its
+ * state/evidence checks under database locks and require an explicit finance
+ * attestation that no value was delivered.
+ */
+export function describeAllocationReconciliation(input: {
+  withdrawalStatus: string
+  allocation: SafeWithdrawalAllocation
+  parentConsistencyValid: boolean
+  allocationConsistencyValid: boolean
+}): AllocationReconciliationPresentation {
+  const { allocation } = input
+  const base = {
+    failurePotentiallyEligible: false,
+    requiresRecovery: false,
+  }
+  if (allocation.state === 'paid') return allocation.payoutEvidence === null
+    ? {
+        ...base,
+        state: 'paid',
+        label: 'Inconsistent paid state',
+        guidance: 'The allocation is marked paid without immutable payout evidence. Block financial actions and investigate.',
+        failureEligibilityReason: 'inconsistent',
+      }
+    : {
+        ...base,
+        state: 'paid',
+        label: 'Paid evidence recorded',
+        guidance: 'This allocation delivered value and is never failure-eligible.',
+        failureEligibilityReason: 'payout_evidence_present',
+      }
+  if (allocation.payoutEvidence !== null) return {
+    ...base,
+    state: reconciliationPresentationState(allocation.state),
+    label: 'Inconsistent payout evidence',
+    guidance: 'Payout evidence exists outside the paid state. Block financial actions and investigate.',
+    failureEligibilityReason: 'payout_evidence_present',
+  }
+  if (allocation.state === 'failed') return {
+    ...base,
+    state: 'failed_confirmed_unpaid',
+    label: 'Failed — confirmed unpaid',
+    guidance: 'No value was delivered. Keep parent cashback reserved until a guarded recovery is completed.',
+    failureEligibilityReason: 'allocation_not_processing',
+    requiresRecovery: true,
+  }
+  if (allocation.state !== 'processing') return {
+    ...base,
+    state: reconciliationPresentationState(allocation.state),
+    label: allocation.state === 'pending'
+      ? 'Not yet processing'
+      : allocation.state === 'cancelled'
+        ? 'Cancelled'
+        : 'Unknown allocation state',
+    guidance: 'A confirmed-unpaid decision is only relevant while an allocation is processing.',
+    failureEligibilityReason: 'allocation_not_processing',
+  }
+  if (input.withdrawalStatus !== 'processing') return {
+    ...base,
+    state: 'processing',
+    label: 'Parent not processing',
+    guidance: 'The allocation and parent lifecycle do not permit a failure decision.',
+    failureEligibilityReason: 'parent_not_processing',
+  }
+  if (!input.parentConsistencyValid || !input.allocationConsistencyValid) return {
+    ...base,
+    state: 'processing',
+    label: 'Consistency review required',
+    guidance: 'Resolve consistency warnings. If payment outcome is uncertain, keep this allocation processing.',
+    failureEligibilityReason: 'inconsistent',
+  }
+  return {
+    state: 'processing',
+    label: 'Processing — outcome must be certain',
+    guidance: 'Potential future failure eligibility requires proof that no value was delivered. An uncertain outcome must remain processing.',
+    failurePotentiallyEligible: true,
+    failureEligibilityReason: 'potentially_eligible',
+    requiresRecovery: false,
+  }
+}
+
 /**
  * Informational read model only. Future payout procedures must recheck every
  * invariant under database locks and must not trust this presentation result.
@@ -187,6 +382,7 @@ export function describeWithdrawalAllocationConsistency(
       overallocatedUsd: '0',
       reservedCashbackUsd: input.reservedCashbackUsd,
       stateSummary: 'Historical single-method withdrawal',
+      ...describeParentReconciliation(input, input.allocations.length === 0),
       warnings: input.allocations.length === 0
         ? []
         : ['Historical single-method withdrawal unexpectedly contains payout allocations.'],
@@ -247,6 +443,7 @@ export function describeWithdrawalAllocationConsistency(
   }
 
   const uniqueWarnings = Array.from(new Set(warnings))
+  const reconciliation = describeParentReconciliation(input, uniqueWarnings.length === 0)
   return {
     model: 'split',
     valid: uniqueWarnings.length === 0,
@@ -258,6 +455,7 @@ export function describeWithdrawalAllocationConsistency(
     overallocatedUsd,
     reservedCashbackUsd: input.reservedCashbackUsd,
     stateSummary: stateSummary(input.allocations),
+    ...reconciliation,
     warnings: uniqueWarnings,
     allocationConsistency,
   }

@@ -3,6 +3,7 @@ import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { normalizeExactDecimalResult } from '../../src/cashback/balance'
 import { describeWithdrawalProcessingEligibility, describeWithdrawalRejectionEligibility } from './withdrawal-read-model'
 import {
+  describeAllocationReconciliation,
   describeWithdrawalAllocationConsistency,
   type SafeWithdrawalAllocation,
 } from './withdrawal-allocation-read-model'
@@ -520,9 +521,16 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         && allocation.destinationType === 'mobile_topup'
         && allocation.payoutCurrency === 'DZD'
         && allocation.payoutEvidence === null
+      const reconciliation = describeAllocationReconciliation({
+        withdrawalStatus: String(row.status),
+        allocation,
+        parentConsistencyValid: allocationConsistency.valid,
+        allocationConsistencyValid: consistency.valid,
+      })
       return {
         ...allocation,
         consistency,
+        reconciliation,
         revealEligible,
         revealEligibilityReason: revealEligible
           ? 'eligible'
@@ -575,6 +583,10 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       overallocatedUsd: allocationConsistency.overallocatedUsd,
       reservedCashbackUsd: allocationConsistency.reservedCashbackUsd,
       stateSummary: allocationConsistency.stateSummary,
+      reconciliationState: allocationConsistency.reconciliationState,
+      reconciliationSummary: allocationConsistency.reconciliationSummary,
+      parentFinalizationEligible: allocationConsistency.parentFinalizationEligible,
+      parentFinalizationReason: allocationConsistency.parentFinalizationReason,
       warnings: allocationConsistency.warnings,
     },
     actionHistory: audit.rows.map(entry => ({

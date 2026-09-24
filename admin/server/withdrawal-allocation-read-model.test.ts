@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CONFIRMED_UNPAID_FAILURE_CATEGORIES,
   describeAllocationConsistency,
+  describeAllocationReconciliation,
   describeWithdrawalAllocationConsistency,
+  isConfirmedUnpaidFailureCategory,
   type SafeWithdrawalAllocation,
 } from './withdrawal-allocation-read-model'
 
@@ -52,6 +55,15 @@ function consistency(allocations: SafeWithdrawalAllocation[], requestedAmountUsd
 }
 
 describe('withdrawal payout allocation readiness model', () => {
+  it('accepts only controlled confirmed-unpaid failure categories', () => {
+    for (const category of CONFIRMED_UNPAID_FAILURE_CATEGORIES) {
+      expect(isConfirmedUnpaidFailureCategory(category)).toBe(true)
+    }
+    expect(isConfirmedUnpaidFailureCategory('unknown')).toBe(false)
+    expect(isConfirmedUnpaidFailureCategory('payment_outcome_uncertain')).toBe(false)
+    expect(isConfirmedUnpaidFailureCategory('provider_timeout')).toBe(false)
+  })
+
   it('preserves exact totals across multiple allocations without floating point', () => {
     const result = consistency([
       allocation({ id: 1, amountUsd: '2.27' }),
@@ -128,6 +140,106 @@ describe('withdrawal payout allocation readiness model', () => {
 
     const failed = allocation({ id: 2, amountUsd: '8', state: 'failed', failedAt: '2026-09-18T10:03:00.000Z' })
     expect(consistency([paid, failed]).stateSummary).toBe('Partial success requires reconciliation')
+    expect(consistency([paid, failed])).toMatchObject({
+      reconciliationState: 'requires_reconciliation',
+      parentFinalizationEligible: false,
+      parentFinalizationReason: 'allocations_not_all_paid',
+      reservedCashbackUsd: '10.27',
+    })
+  })
+
+  it('distinguishes all-processing, partial success, and exact all-paid readiness', () => {
+    const firstPaid = allocation({
+      id: 1, amountUsd: '2.27', state: 'paid', paidAt: '2026-09-18T10:02:00.000Z',
+      payoutEvidence: {
+        actualPayoutAmount: '2.27', actualPayoutCurrency: 'USDT',
+        evidenceType: 'crypto_transaction', maskedExternalReference: 'masked',
+        exchangeRate: null, exchangeRateSource: null, exchangeRateQuotedAt: null,
+        actorType: 'cloudflare_access', actorEmail: null,
+        paidAt: '2026-09-18T10:02:00.000Z',
+      },
+    })
+    const secondProcessing = allocation({ id: 2, amountUsd: '8' })
+    expect(consistency([allocation({ id: 1, amountUsd: '2.27' }), secondProcessing])).toMatchObject({
+      reconciliationState: 'processing', parentFinalizationEligible: false,
+    })
+    expect(consistency([firstPaid, secondProcessing])).toMatchObject({
+      reconciliationState: 'partial_success', parentFinalizationEligible: false,
+    })
+
+    const secondPaid = allocation({
+      id: 2, amountUsd: '8', methodCode: 'mobile_topup', methodDisplayName: 'Mobile Top-up',
+      payoutCurrency: 'DZD', destinationType: 'mobile_topup', destinationLabel: 'Phone',
+      destination: '05\u2022\u2022\u2022\u2022\u2022\u202221', destinationContextLabel: 'Operator', destinationContext: 'Djezzy',
+      state: 'paid', paidAt: '2026-09-18T10:03:00.000Z',
+      payoutEvidence: {
+        actualPayoutAmount: '2120', actualPayoutCurrency: 'DZD', evidenceType: 'mobile_topup',
+        maskedExternalReference: null, exchangeRate: '265', exchangeRateSource: 'Finance quote',
+        exchangeRateQuotedAt: '2026-09-18T10:00:00.000Z', actorType: 'cloudflare_access',
+        actorEmail: null, paidAt: '2026-09-18T10:03:00.000Z',
+      },
+    })
+    expect(consistency([firstPaid, secondPaid])).toMatchObject({
+      stateSummary: 'All payout legs recorded as paid',
+      reconciliationState: 'all_paid_ready',
+      parentFinalizationEligible: true,
+      parentFinalizationReason: 'eligible',
+      reservedCashbackUsd: '10.27',
+    })
+  })
+
+  it('keeps uncertain outcomes processing and makes payout evidence failure-ineligible', () => {
+    const processing = allocation()
+    expect(describeAllocationReconciliation({
+      withdrawalStatus: 'processing', allocation: processing,
+      parentConsistencyValid: true, allocationConsistencyValid: true,
+    })).toMatchObject({
+      state: 'processing',
+      failurePotentiallyEligible: true,
+      failureEligibilityReason: 'potentially_eligible',
+    })
+
+    const paidEvidence = {
+      actualPayoutAmount: '2.27', actualPayoutCurrency: 'USDT',
+      evidenceType: 'crypto_transaction', maskedExternalReference: 'masked',
+      exchangeRate: null, exchangeRateSource: null, exchangeRateQuotedAt: null,
+      actorType: 'cloudflare_access', actorEmail: null,
+      paidAt: '2026-09-18T10:02:00.000Z',
+    }
+    expect(describeAllocationReconciliation({
+      withdrawalStatus: 'processing',
+      allocation: allocation({ payoutEvidence: paidEvidence }),
+      parentConsistencyValid: false, allocationConsistencyValid: false,
+    })).toMatchObject({
+      failurePotentiallyEligible: false,
+      failureEligibilityReason: 'payout_evidence_present',
+    })
+    expect(describeAllocationReconciliation({
+      withdrawalStatus: 'processing',
+      allocation: allocation({ state: 'paid', paidAt: '2026-09-18T10:02:00.000Z' }),
+      parentConsistencyValid: false, allocationConsistencyValid: false,
+    })).toMatchObject({
+      label: 'Inconsistent paid state',
+      failurePotentiallyEligible: false,
+      failureEligibilityReason: 'inconsistent',
+    })
+  })
+
+  it('models failed as confirmed unpaid and recovery-required without releasing parent cashback', () => {
+    const failed = allocation({ state: 'failed', failedAt: '2026-09-18T10:03:00.000Z' })
+    expect(describeAllocationReconciliation({
+      withdrawalStatus: 'processing', allocation: failed,
+      parentConsistencyValid: true, allocationConsistencyValid: true,
+    })).toMatchObject({
+      state: 'failed_confirmed_unpaid',
+      failurePotentiallyEligible: false,
+      requiresRecovery: true,
+    })
+    expect(consistency([failed], '2.27')).toMatchObject({
+      reconciliationState: 'requires_reconciliation',
+      parentFinalizationEligible: false,
+      reservedCashbackUsd: '2.27',
+    })
   })
 
   it('blocks payout readiness when reserved cashback or legacy payout evidence is inconsistent', () => {

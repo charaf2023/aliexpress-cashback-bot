@@ -18,6 +18,10 @@ const summary: WithdrawalAllocationSummaryView = {
   overallocatedUsd: '0',
   reservedCashbackUsd: '10.27',
   stateSummary: 'All payout legs are processing',
+  reconciliationState: 'processing',
+  reconciliationSummary: 'Payout handling is in progress; uncertain outcomes must remain processing',
+  parentFinalizationEligible: false,
+  parentFinalizationReason: 'allocations_not_all_paid',
   warnings: [],
 }
 
@@ -45,6 +49,14 @@ const allocations: WithdrawalAllocationView[] = [
     markPaidUsdtEligibilityReason: 'eligible',
     markPaidMobileEligible: false,
     markPaidMobileEligibilityReason: 'wrong_method',
+    reconciliation: {
+      state: 'processing',
+      label: 'Processing — outcome must be certain',
+      guidance: 'Potential future failure eligibility requires proof that no value was delivered. An uncertain outcome must remain processing.',
+      failurePotentiallyEligible: true,
+      failureEligibilityReason: 'potentially_eligible',
+      requiresRecovery: false,
+    },
     consistency: { valid: true, warnings: [] },
   },
   {
@@ -70,6 +82,14 @@ const allocations: WithdrawalAllocationView[] = [
     markPaidUsdtEligibilityReason: 'wrong_method',
     markPaidMobileEligible: true,
     markPaidMobileEligibilityReason: 'eligible',
+    reconciliation: {
+      state: 'processing',
+      label: 'Processing — outcome must be certain',
+      guidance: 'Potential future failure eligibility requires proof that no value was delivered. An uncertain outcome must remain processing.',
+      failurePotentiallyEligible: true,
+      failureEligibilityReason: 'potentially_eligible',
+      requiresRecovery: false,
+    },
     consistency: { valid: true, warnings: [] },
   },
 ]
@@ -89,6 +109,9 @@ describe('withdrawal allocation readiness UI', () => {
     expect(html).toContain('Network: TRC20')
     expect(html).toContain('Operator: Djezzy')
     expect(html).toContain('Not recorded')
+    expect(html).toContain('Failure means confirmed no value delivered.')
+    expect(html).toContain('uncertain, keep the allocation Processing')
+    expect(html).toContain('Potentially eligible only after confirmed-unpaid finance attestation')
     expect(html).not.toMatch(/walletAddress|phoneNumber|destination_data|DATABASE_URL/)
   })
 
@@ -133,6 +156,49 @@ describe('withdrawal allocation readiness UI', () => {
     expect(html).toContain('Renamed historical method')
     expect(html).toContain('Account identifier: ••••3057')
     expect(html).not.toMatch(/Mark allocation paid|Mark allocation failed|Reveal payment destination/)
+  })
+
+  it('presents paid and failed reconciliation states without adding failure controls', () => {
+    const paid = {
+      ...allocations[0],
+      state: 'paid',
+      paidAt: '2026-09-18T10:10:00.000Z',
+      reconciliation: {
+        state: 'paid' as const,
+        label: 'Paid evidence recorded',
+        guidance: 'This allocation delivered value and is never failure-eligible.',
+        failurePotentiallyEligible: false,
+        failureEligibilityReason: 'payout_evidence_present',
+        requiresRecovery: false,
+      },
+    }
+    const failed = {
+      ...allocations[1],
+      state: 'failed',
+      failedAt: '2026-09-18T10:11:00.000Z',
+      reconciliation: {
+        state: 'failed_confirmed_unpaid' as const,
+        label: 'Failed — confirmed unpaid',
+        guidance: 'No value was delivered. Keep parent cashback reserved until a guarded recovery is completed.',
+        failurePotentiallyEligible: false,
+        failureEligibilityReason: 'allocation_not_processing',
+        requiresRecovery: true,
+      },
+    }
+    const html = renderToStaticMarkup(<WithdrawalAllocationsPanel
+      parentAmountUsd="10.27" allocations={[paid, failed]}
+      summary={{
+        ...summary,
+        stateSummary: 'Partial success requires reconciliation',
+        reconciliationState: 'requires_reconciliation',
+        reconciliationSummary: 'Partial success requires reconciliation; paid value must not be released',
+      }}
+      withdrawalId={10} canRevealDestination={false} canMarkPaidUsdt={false}
+      canMarkPaidMobile={false} onRefresh={() => undefined} />)
+    expect(html).toContain('Paid evidence recorded')
+    expect(html).toContain('Failed — confirmed unpaid')
+    expect(html).toContain('paid value must not be released')
+    expect(html).not.toMatch(/Mark failed|Retry failed allocation|Release cashback|Finalize withdrawal/)
   })
 
   it('shows reveal only for finance-capable, server-eligible allocation presentation', () => {

@@ -43,6 +43,14 @@ export interface WithdrawalAllocationView {
   markPaidUsdtEligibilityReason: string
   markPaidMobileEligible: boolean
   markPaidMobileEligibilityReason: string
+  reconciliation: {
+    state: 'pending' | 'processing' | 'paid' | 'failed_confirmed_unpaid' | 'cancelled' | 'unknown'
+    label: string
+    guidance: string
+    failurePotentiallyEligible: boolean
+    failureEligibilityReason: string
+    requiresRecovery: boolean
+  }
   consistency: { valid: boolean; warnings: string[] }
 }
 
@@ -56,6 +64,10 @@ export interface WithdrawalAllocationSummaryView {
   overallocatedUsd: string
   reservedCashbackUsd: string
   stateSummary: string
+  reconciliationState: string
+  reconciliationSummary: string
+  parentFinalizationEligible: boolean
+  parentFinalizationReason: string
   warnings: string[]
 }
 
@@ -103,7 +115,14 @@ export function WithdrawalAllocationsPanel({
       <div><span>Reserved cashback</span><strong>{formatAdminUsd(summary.reservedCashbackUsd)}</strong></div>
       <div><span>Allocation count</span><strong>{summary.allocationCount}</strong></div>
       <div><span>Allocation states</span><strong>{summary.stateSummary}</strong></div>
+      <div><span>Reconciliation</span><strong>{summary.reconciliationSummary}</strong></div>
+      <div><span>Future parent finalization</span><strong>{summary.parentFinalizationEligible ? 'Readiness checks satisfied' : 'Not eligible'}</strong></div>
       <div><span>Consistency</span><strong className={summary.valid ? 'consistency-valid' : 'consistency-invalid'}>{summary.valid ? 'Valid' : 'Action blocked'}</strong></div>
+    </div>
+    <div className="notice allocation-reconciliation-notice">
+      <strong>Failure means confirmed no value delivered.</strong>
+      <span>If a provider timed out, a transaction reference is missing, or the payment outcome is uncertain, keep the allocation Processing and reconcile it. Do not treat uncertainty as failure.</span>
+      <span>No allocation-failure, retry, replacement, cashback-release, or parent-finalization action is available in this phase.</span>
     </div>
     {!summary.valid && <div className="notice error allocation-warning" role="alert">
       <strong>Payout consistency warning</strong>
@@ -116,7 +135,7 @@ export function WithdrawalAllocationsPanel({
         <thead><tr>
           <th>Allocation</th><th>Method</th><th>Allocated USD</th><th>Payout currency</th>
           <th>Status</th><th>Masked destination</th><th>Created</th><th>Processing</th>
-          <th>Paid</th><th>Failed</th><th>Payout evidence</th><th>Sensitive access</th><th>Financial action</th><th>Consistency</th>
+          <th>Paid</th><th>Failed</th><th>Payout evidence</th><th>Reconciliation guidance</th><th>Sensitive access</th><th>Financial action</th><th>Consistency</th>
         </tr></thead>
         <tbody>{allocations.map((allocation) => <tr key={allocation.id}>
           <td className="primary">#{allocation.id}</td>
@@ -139,6 +158,12 @@ export function WithdrawalAllocationsPanel({
               {allocation.payoutEvidence.exchangeRateQuotedAt && <small className="cell-note">Rate quoted: {formatAdminDate(allocation.payoutEvidence.exchangeRateQuotedAt)}</small>}
               <small className="cell-note">Recorded: {formatAdminDate(allocation.payoutEvidence.paidAt)}</small></>
             : 'Not recorded'}</td>
+          <td><strong>{allocation.reconciliation.label}</strong>
+            <small className="cell-note">{allocation.reconciliation.guidance}</small>
+            <small className="cell-note">Future failure decision: {allocation.reconciliation.failurePotentiallyEligible
+              ? 'Potentially eligible only after confirmed-unpaid finance attestation'
+              : 'Not eligible'}</small>
+          </td>
           <td><RevealAllocationDestination withdrawalId={withdrawalId}
             allocation={allocation} canReveal={canRevealDestination}
             onClose={onRefresh} /></td>

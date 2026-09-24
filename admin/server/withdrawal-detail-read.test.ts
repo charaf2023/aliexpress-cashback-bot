@@ -78,6 +78,8 @@ describe('safe withdrawal detail read model', () => {
     expect(result?.allocationSummary).toMatchObject({
       model: 'split', valid: true, allocatedTotalUsd: '10.27',
       remainingUnallocatedUsd: '0', overallocatedUsd: '0', reservedCashbackUsd: '10.27',
+      reconciliationState: 'processing', parentFinalizationEligible: false,
+      parentFinalizationReason: 'allocations_not_all_paid',
     })
     expect(result?.allocations[0]).toMatchObject({
       destinationLabel: 'Wallet', destination: 'TQ8\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u20227Ks',
@@ -85,6 +87,10 @@ describe('safe withdrawal detail read model', () => {
       processingAt: '2026-09-15T10:05:00.000Z', payoutEvidence: null,
       markPaidUsdtEligible: true, markPaidUsdtEligibilityReason: 'eligible',
       markPaidMobileEligible: false, markPaidMobileEligibilityReason: 'wrong_method',
+      reconciliation: {
+        state: 'processing', failurePotentiallyEligible: true,
+        failureEligibilityReason: 'potentially_eligible', requiresRecovery: false,
+      },
       consistency: { valid: true, warnings: [] },
     })
     const serialized = JSON.stringify(result)
