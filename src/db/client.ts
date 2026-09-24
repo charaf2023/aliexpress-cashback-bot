@@ -4,6 +4,8 @@ import * as schema from './schema'
 
 export interface DatabaseEnv {
   DATABASE_URL?: string
+  /** Dedicated replacement capability; intentionally unused until Phase 3C.18B. */
+  BOT_REPLACEMENT_DATABASE_URL?: string
 }
 
 function requireDatabaseUrl(value: string | undefined): string {
