@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-const source = readFileSync(new URL('./replacement-bot.ts', import.meta.url), 'utf8')
-const migration = readFileSync(new URL('../../drizzle/0028_bot_replacement_ux.sql', import.meta.url), 'utf8')
+const source = readFileSync('src/withdrawals/replacement-bot.ts', 'utf8')
+const migration = readFileSync('drizzle/0028_bot_replacement_ux.sql', 'utf8')
 
 describe('replacement bot isolation', () => {
   it('uses only the dedicated replacement connection', () => {
