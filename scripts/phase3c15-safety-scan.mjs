@@ -34,7 +34,7 @@ const findings = {
   parentMutation: /UPDATE\s+public\.withdrawal_requests/i.test(migration),
   cashbackMutation: /UPDATE\s+public\.cashback_items/i.test(migration),
   payoutInsertion: /INSERT\s+INTO\s+(?:public\.)?withdrawal_payouts/i.test(migration),
-  retryOrReplacementRoute: /allocations\/:allocationId\/(?:retry|replace)/i.test(worker),
+  retryOrReplacementRoute: /allocations\/:allocationId\/replace/i.test(worker),
   parentFinalizationRoute: /withdrawals\/:withdrawalId\/(?:finalize|mark-paid|mark-failed)/i.test(worker),
   replacementCharacter: changedText.includes('\uFFFD'),
   mojibakeMarker: /[\u00e2\u00c2\u00f0]/.test(changedText),
@@ -51,8 +51,8 @@ const counts = {
 
 console.log(JSON.stringify({ findings, counts, changedNames }, null, 2))
 if (Object.values(findings).some(Boolean)
-  || counts.operationalPostRoutes !== 12
+  || counts.operationalPostRoutes !== 13
   || paidRoutes.length !== 2
   || failedRoutes.length !== 1
-  || counts.allocationRetryRoutes.length !== 0
+  || counts.allocationRetryRoutes.length !== 1
   || counts.parentFinalizationRoutes.length !== 0) process.exitCode = 1

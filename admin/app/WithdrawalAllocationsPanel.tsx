@@ -9,6 +9,7 @@ import { RevealAllocationDestination } from './RevealAllocationDestination'
 import { MarkUsdtAllocationPaid } from './MarkUsdtAllocationPaid'
 import { MarkMobileAllocationPaid } from './MarkMobileAllocationPaid'
 import { MarkAllocationFailed } from './MarkAllocationFailed'
+import { RetryFailedAllocation } from './RetryFailedAllocation'
 import { CONFIRMED_UNPAID_FAILURE_LABELS, isConfirmedUnpaidFailureCategory } from '../shared/allocation-failure'
 
 export interface WithdrawalAllocationView {
@@ -54,6 +55,9 @@ export interface WithdrawalAllocationView {
   markPaidMobileEligibilityReason: string
   markFailedEligible: boolean
   markFailedEligibilityReason: string
+  retryEligible?: boolean
+  retryEligibilityReason?: string
+  retryCount?: number
   reconciliation: {
     state: 'pending' | 'processing' | 'paid' | 'failed_confirmed_unpaid' | 'cancelled' | 'unknown'
     label: string
@@ -185,6 +189,7 @@ export function WithdrawalAllocationsPanel({
               <small className="cell-note">Actor: {allocation.failureRecord.actorEmail ?? 'Authenticated finance administrator'}</small>
               <small className="cell-note">Cashback remains reserved. Recovery must be handled separately.</small>
             </>}
+            {allocation.state === 'failed' && <small className="cell-note">Retry attempts: {allocation.retryCount ?? 0}</small>}
           </td>
           <td><RevealAllocationDestination withdrawalId={withdrawalId}
             allocation={allocation} canReveal={canRevealDestination}
@@ -197,7 +202,10 @@ export function WithdrawalAllocationsPanel({
               onRefresh={onRefresh} />
             <MarkAllocationFailed withdrawalId={withdrawalId}
               allocation={allocation} canMarkFailed={Boolean(canMarkFailed)}
-              onRefresh={onRefresh} /></td>
+              onRefresh={onRefresh} />
+            <RetryFailedAllocation withdrawalId={withdrawalId}
+              allocation={allocation} canRetry={Boolean(canMarkFailed)} onRefresh={onRefresh} />
+          </td>
           <td className={allocation.consistency.valid ? 'consistency-valid' : 'consistency-invalid'}>
             {allocation.consistency.valid ? 'Valid' : allocation.consistency.warnings.join(' ')}
           </td>

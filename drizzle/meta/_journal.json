@@ -169,6 +169,13 @@
       "when": 1790251200000,
       "tag": "0023_mark_allocation_failed",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1790337600000,
+      "tag": "0024_retry_failed_allocation",
+      "breakpoints": true
     }
   ]
 }

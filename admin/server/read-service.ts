@@ -314,6 +314,7 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       failure.failure_category, failure.reason as failure_reason,
       failure.actor_email_safe as failure_actor_email_safe,
       failure.request_id as failure_request_id, failure.failed_at as failure_recorded_at,
+      coalesce(retry.retry_count, 0)::int as retry_count,
       case
         when a.destination_type_snapshot = 'usdt_wallet' then
           left(coalesce(a.destination_data->>'walletAddress',''), 3)
@@ -374,6 +375,14 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       where f.allocation_id = a.id
       order by f.failed_at desc, f.id desc limit 1
     ) failure on true
+    left join lateral (
+      select count(*)::int as retry_count
+      from admin_actions_api.withdrawal_action_audit_safe h
+      where h.withdrawal_reference = a.withdrawal_request_id::text
+        and h.allocation_reference = a.id::text
+        and h.action_type = 'withdrawal.allocation.retry_failed'
+        and h.outcome = 'completed'
+    ) retry on true
     where a.withdrawal_request_id=${id} order by a.id
   `)
   const safeAllocations: SafeWithdrawalAllocation[] = allocations.rows.map((item) => ({
@@ -424,6 +433,9 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       requestId: String(item.failure_request_id),
       failedAt: requiredIso(item.failure_recorded_at),
     },
+    retryCount: count(item.retry_count ?? 0),
+    retryEligible: false,
+    retryEligibilityReason: 'allocation_not_failed',
     amountValid: bool(item.amount_valid),
     methodSnapshotValid: bool(item.method_snapshot_valid),
     destinationSnapshotValid: bool(item.destination_snapshot_valid),
@@ -594,6 +606,26 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         markFailedEligibilityReason: markFailedEligible
           ? 'eligible'
           : reconciliation.failureEligibilityReason,
+        retryEligible: String(row.status) === 'processing'
+          && allocation.state === 'failed'
+          && allocation.failureRecord !== null
+          && allocation.payoutEvidence === null
+          && allocationConsistency.valid
+          && consistency.valid
+          && !bool(row.payout_exists),
+        retryEligibilityReason: String(row.status) !== 'processing'
+          ? 'parent_not_processing'
+          : allocation.state !== 'failed'
+            ? 'allocation_not_failed'
+            : allocation.payoutEvidence !== null
+              ? 'payout_already_recorded'
+              : allocation.failureRecord === null
+                ? 'missing_failure_history'
+                : (!allocationConsistency.valid || !consistency.valid)
+                  ? 'inconsistent'
+                  : bool(row.payout_exists)
+                    ? 'legacy_payout_conflict'
+                    : 'eligible',
       }
     }),
     allocationSummary: {

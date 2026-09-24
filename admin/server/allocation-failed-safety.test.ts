@@ -13,7 +13,7 @@ describe('Phase 3C.15 static confirmed-unpaid boundary', () => {
   it('exposes exactly one generic failed route and no retry or parent finalization', () => {
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     expect(worker.match(/allocations\/:allocationId\/mark-paid-/g)).toHaveLength(2)
-    expect(worker).not.toMatch(/allocations\/:allocationId\/(?:retry|replace)/i)
+    expect(worker.match(/allocations\/:allocationId\/retry/g)).toHaveLength(1)
     expect(worker).not.toMatch(/withdrawals\/:withdrawalId\/(?:finalize|mark-paid|mark-failed)/i)
   })
 

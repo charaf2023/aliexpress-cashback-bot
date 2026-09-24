@@ -60,6 +60,9 @@ export interface SafeWithdrawalAllocation {
     requestId: string
     failedAt: string
   } | null
+  retryCount?: number
+  retryEligible?: boolean
+  retryEligibilityReason?: string
   amountValid: boolean
   methodSnapshotValid: boolean
   destinationSnapshotValid: boolean
