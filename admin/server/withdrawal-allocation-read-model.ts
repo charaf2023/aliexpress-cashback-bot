@@ -63,6 +63,9 @@ export interface SafeWithdrawalAllocation {
   retryCount?: number
   retryEligible?: boolean
   retryEligibilityReason?: string
+  supersedesAllocationId?: number | null
+  supersededByAllocationId?: number | null
+  effectiveForPayout?: boolean
   amountValid: boolean
   methodSnapshotValid: boolean
   destinationSnapshotValid: boolean

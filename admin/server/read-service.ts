@@ -315,6 +315,8 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
       failure.actor_email_safe as failure_actor_email_safe,
       failure.request_id as failure_request_id, failure.failed_at as failure_recorded_at,
       coalesce(retry.retry_count, 0)::int as retry_count,
+      supersedes.replacement_allocation_id as supersedes_allocation_id,
+      superseded.original_allocation_id as superseded_by_allocation_id,
       case
         when a.destination_type_snapshot = 'usdt_wallet' then
           left(coalesce(a.destination_data->>'walletAddress',''), 3)
@@ -383,6 +385,10 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         and h.action_type = 'withdrawal.allocation.retry_failed'
         and h.outcome = 'completed'
     ) retry on true
+    left join admin_actions_api.withdrawal_allocation_supersession_safe supersedes
+      on supersedes.original_allocation_id = a.id
+    left join admin_actions_api.withdrawal_allocation_supersession_safe superseded
+      on superseded.replacement_allocation_id = a.id
     where a.withdrawal_request_id=${id} order by a.id
   `)
   const safeAllocations: SafeWithdrawalAllocation[] = allocations.rows.map((item) => ({
@@ -436,6 +442,9 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     retryCount: count(item.retry_count ?? 0),
     retryEligible: false,
     retryEligibilityReason: 'allocation_not_failed',
+    supersedesAllocationId: item.superseded_by_allocation_id == null ? null : count(item.superseded_by_allocation_id),
+    supersededByAllocationId: item.supersedes_allocation_id == null ? null : count(item.supersedes_allocation_id),
+    effectiveForPayout: item.superseded_by_allocation_id == null,
     amountValid: bool(item.amount_valid),
     methodSnapshotValid: bool(item.method_snapshot_valid),
     destinationSnapshotValid: bool(item.destination_snapshot_valid),

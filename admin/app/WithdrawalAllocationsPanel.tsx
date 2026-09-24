@@ -58,6 +58,9 @@ export interface WithdrawalAllocationView {
   retryEligible?: boolean
   retryEligibilityReason?: string
   retryCount?: number
+  supersedesAllocationId?: number | null
+  supersededByAllocationId?: number | null
+  effectiveForPayout?: boolean
   reconciliation: {
     state: 'pending' | 'processing' | 'paid' | 'failed_confirmed_unpaid' | 'cancelled' | 'unknown'
     label: string
@@ -190,6 +193,8 @@ export function WithdrawalAllocationsPanel({
               <small className="cell-note">Cashback remains reserved. Recovery must be handled separately.</small>
             </>}
             {allocation.state === 'failed' && <small className="cell-note">Retry attempts: {allocation.retryCount ?? 0}</small>}
+            {allocation.supersededByAllocationId && <small className="cell-note">Replaced by allocation #{allocation.supersededByAllocationId}; excluded from effective payout plan.</small>}
+            {allocation.supersedesAllocationId && <small className="cell-note">Replacement for allocation #{allocation.supersedesAllocationId}.</small>}
           </td>
           <td><RevealAllocationDestination withdrawalId={withdrawalId}
             allocation={allocation} canReveal={canRevealDestination}

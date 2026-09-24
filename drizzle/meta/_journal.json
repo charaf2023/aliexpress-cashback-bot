@@ -176,6 +176,13 @@
       "when": 1790337600000,
       "tag": "0024_retry_failed_allocation",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1790424000000,
+      "tag": "0025_allocation_supersession_foundation",
+      "breakpoints": true
     }
   ]
 }
