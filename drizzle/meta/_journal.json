@@ -212,5 +212,12 @@
         "tag": "0029_replacement_notification",
         "breakpoints": true
       }
+    ,{
+      "idx": 30,
+      "version": "7",
+      "when": 1790856000000,
+      "tag": "0030_finalize_withdrawal_paid",
+      "breakpoints": true
+    }
   ]
 }

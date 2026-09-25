@@ -14,7 +14,7 @@ describe('Phase 3C.15 static confirmed-unpaid boundary', () => {
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     expect(worker.match(/allocations\/:allocationId\/mark-paid-/g)).toHaveLength(2)
     expect(worker.match(/allocations\/:allocationId\/retry/g)).toHaveLength(1)
-    expect(worker).not.toMatch(/withdrawals\/:withdrawalId\/(?:finalize|mark-paid|mark-failed)/i)
+    expect(worker.match(/withdrawals\/:withdrawalId\/finalize-paid/g)).toHaveLength(1)
   })
 
   it('hardens one SECURITY DEFINER function with the shared decision lock', () => {

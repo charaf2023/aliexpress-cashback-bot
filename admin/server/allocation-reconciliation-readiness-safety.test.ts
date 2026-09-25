@@ -14,21 +14,21 @@ describe('Phase 3C.14 allocation reconciliation safety boundary', () => {
     .map((name) => source(`drizzle/${name}`))
     .join('\n')
 
-  it('keeps exactly two allocation paid routes, one failed route, and zero finalization routes', () => {
+  it('keeps exactly two allocation paid routes, one failed route, and one finalization route', () => {
     const literalRoutes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(literalRoutes.filter(route => route.includes('/allocations/:allocationId/mark-paid-')))
       .toHaveLength(2)
-    expect(literalRoutes).toHaveLength(10)
+    expect(literalRoutes).toHaveLength(11)
     expect(literalRoutes.filter(route => route.endsWith('/allocations/:allocationId/mark-failed'))).toHaveLength(1)
     expect(literalRoutes.filter(route => route.endsWith('/allocations/:allocationId/retry'))).toHaveLength(1)
-    expect(worker).not.toMatch(/withdrawals\/:withdrawalId\/(?:finalize|mark-paid)/i)
+    expect(literalRoutes.filter(route => route.endsWith('/withdrawals/:withdrawalId/finalize-paid'))).toHaveLength(1)
   })
 
   it('adds one hardened failed procedure without cashback-release implementation', () => {
     expect(migrations.match(/CREATE\s+FUNCTION\s+admin_actions_api\.mark_allocation_failed/g)).toHaveLength(1)
     expect(readModel).not.toMatch(/\b(?:insert|update|delete|truncate)\b[\s\S]{0,40}\b(?:cashback_items|withdrawal_payout_allocations)\b/i)
     expect(readModel).not.toMatch(/from ['"]drizzle-orm['"]|createDatabase|\bsql`/)
-    expect(panel).not.toMatch(/<button[^>]*>\s*(?:Retry failed allocation|Release cashback|Finalize withdrawal)/i)
+    expect(panel).toContain('FinalizeWithdrawalPaid')
   })
 
   it('treats uncertainty as processing and excludes unknown from confirmed-unpaid categories', () => {

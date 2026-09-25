@@ -226,12 +226,13 @@ function describeParentReconciliation(
 ): Pick<WithdrawalAllocationConsistency,
   'reconciliationState' | 'reconciliationSummary'
   | 'parentFinalizationEligible' | 'parentFinalizationReason'> {
-  const paid = input.allocations.filter((allocation) => allocation.state === 'paid').length
-  const failed = input.allocations.filter((allocation) => allocation.state === 'failed').length
-  const processing = input.allocations.filter((allocation) => allocation.state === 'processing').length
-  const everyPaid = input.allocations.length > 0 && paid === input.allocations.length
+  const effective = input.allocations.filter((allocation) => allocation.effectiveForPayout !== false)
+  const paid = effective.filter((allocation) => allocation.state === 'paid').length
+  const failed = effective.filter((allocation) => allocation.state === 'failed').length
+  const processing = effective.filter((allocation) => allocation.state === 'processing').length
+  const everyPaid = effective.length > 0 && paid === effective.length
   const everyPaidWithEvidence = everyPaid
-    && input.allocations.every((allocation) => allocation.payoutEvidence !== null)
+    && effective.every((allocation) => allocation.payoutEvidence !== null)
 
   if (input.allocationModel !== 'split') return {
     reconciliationState: 'not_applicable',
@@ -248,7 +249,7 @@ function describeParentReconciliation(
       : 'inconsistent',
   }
   if (input.withdrawalStatus !== 'processing') return {
-    reconciliationState: input.allocations.every((allocation) => allocation.state === 'pending')
+    reconciliationState: effective.every((allocation) => allocation.state === 'pending')
       ? 'pending'
       : 'inconsistent',
     reconciliationSummary: 'Parent withdrawal is not in payout processing',
@@ -408,7 +409,8 @@ export function describeWithdrawalAllocationConsistency(
   let remainingUnallocatedUsd = '0'
   let overallocatedUsd = '0'
   try {
-    allocatedTotalUsd = addExactUsd(input.allocations.map((allocation) => allocation.amountUsd))
+    const effectiveAllocations = input.allocations.filter((allocation) => allocation.effectiveForPayout !== false)
+    allocatedTotalUsd = addExactUsd(effectiveAllocations.map((allocation) => allocation.amountUsd))
     const comparison = compareExactUsd(allocatedTotalUsd, input.requestedAmountUsd)
     if (comparison < 0) remainingUnallocatedUsd = absoluteDifference(input.requestedAmountUsd, allocatedTotalUsd)
     if (comparison > 0) overallocatedUsd = absoluteDifference(input.requestedAmountUsd, allocatedTotalUsd)
@@ -451,7 +453,7 @@ export function describeWithdrawalAllocationConsistency(
     valid: uniqueWarnings.length === 0,
     actionSafe: uniqueWarnings.length === 0
       && (input.withdrawalStatus === 'requested' || input.withdrawalStatus === 'processing'),
-    allocationCount: input.allocations.length,
+    allocationCount: input.allocations.filter((allocation) => allocation.effectiveForPayout !== false).length,
     allocatedTotalUsd,
     remainingUnallocatedUsd,
     overallocatedUsd,

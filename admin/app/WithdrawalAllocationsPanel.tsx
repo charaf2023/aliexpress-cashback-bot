@@ -11,6 +11,7 @@ import { MarkMobileAllocationPaid } from './MarkMobileAllocationPaid'
 import { MarkAllocationFailed } from './MarkAllocationFailed'
 import { RetryFailedAllocation } from './RetryFailedAllocation'
 import { RequestAllocationReplacement } from './RequestAllocationReplacement'
+import { FinalizeWithdrawalPaid } from './FinalizeWithdrawalPaid'
 import { CONFIRMED_UNPAID_FAILURE_LABELS, isConfirmedUnpaidFailureCategory } from '../shared/allocation-failure'
 
 export interface WithdrawalAllocationView {
@@ -107,6 +108,7 @@ export function WithdrawalAllocationsPanel({
   canMarkPaidUsdt,
   canMarkPaidMobile,
   canMarkFailed,
+  canFinalize,
   onRefresh,
 }: {
   parentAmountUsd: string
@@ -117,6 +119,7 @@ export function WithdrawalAllocationsPanel({
   canMarkPaidUsdt: boolean
   canMarkPaidMobile: boolean
   canMarkFailed?: boolean
+  canFinalize?: boolean
   onRefresh: (message?: string) => void
 }) {
   if (summary.model === 'legacy') {
@@ -137,14 +140,15 @@ export function WithdrawalAllocationsPanel({
       <div><span>Allocation count</span><strong>{summary.allocationCount}</strong></div>
       <div><span>Allocation states</span><strong>{summary.stateSummary}</strong></div>
       <div><span>Reconciliation</span><strong>{summary.reconciliationSummary}</strong></div>
-      <div><span>Future parent finalization</span><strong>{summary.parentFinalizationEligible ? 'Readiness checks satisfied' : 'Not eligible'}</strong></div>
+      <div><span>Finalization readiness</span><strong>{summary.parentFinalizationEligible ? 'Ready' : `Not ready: ${summary.parentFinalizationReason}`}</strong></div>
       <div><span>Consistency</span><strong className={summary.valid ? 'consistency-valid' : 'consistency-invalid'}>{summary.valid ? 'Valid' : 'Action blocked'}</strong></div>
     </div>
     <div className="notice allocation-reconciliation-notice">
       <strong>Failure means confirmed no value delivered.</strong>
       <span>If a provider timed out, a transaction reference is missing, or the payment outcome is uncertain, keep the allocation Processing and reconcile it. Do not treat uncertainty as failure.</span>
-      <span>Mark Failed is available only after an explicit finance attestation that no value was delivered. Retry, replacement, cashback release, and parent finalization remain unavailable.</span>
+      <span>Mark Failed is available only after an explicit finance attestation that no value was delivered. Finalization is available only when every effective allocation is paid with valid evidence.</span>
     </div>
+    <div className="allocation-finalization-action"><FinalizeWithdrawalPaid withdrawalId={withdrawalId} summary={summary} parentAmountUsd={parentAmountUsd} canFinalize={Boolean(canFinalize)} onRefresh={onRefresh} /></div>
     {!summary.valid && <div className="notice error allocation-warning" role="alert">
       <strong>Payout consistency warning</strong>
       <span>No payout operation should be offered for this withdrawal until every warning is resolved.</span>

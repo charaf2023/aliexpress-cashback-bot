@@ -16,6 +16,7 @@ import { markMobileAllocationPaid, parseMarkMobileAllocationPaidBody } from './s
 import { markAllocationFailed, parseMarkAllocationFailedBody } from './server/allocation-failed'
 import { parseRetryFailedAllocationBody, retryFailedAllocation } from './server/allocation-retry'
 import { enqueueReplacementNotification, parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
+import { finalizeWithdrawalPaid, parseFinalizeWithdrawalBody } from './server/withdrawal-finalization'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -568,6 +569,34 @@ export function createAdminApp(
       return c.json({ status: result.resultCode, withdrawalId, allocationId, replacementRequestId: result.requestId, amountUsd: result.amountUsd, expiresAt: result.expiresAt })
     } catch { logAdminOperationalEvent({ event:'withdrawal.allocation.replacement_requested', requestId, withdrawalId, allocationId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability }); return c.json({ error:'unavailable' },503) }
   })
+  app.post('/api/admin/actions/withdrawals/:withdrawalId/finalize-paid', async (c) => {
+    c.header('Cache-Control', 'no-store, private')
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'withdrawal_pay')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const withdrawalId = positiveId(c.req.param('withdrawalId'))
+    if (!withdrawalId || withdrawalId > 2147483647) return c.json({ error: 'invalid_request' }, 400)
+    let body: unknown; try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    const parsed = parseFinalizeWithdrawalBody(body)
+    if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+    const requestId = crypto.randomUUID(); const startedAt = Date.now(); const actorCapability = actor.roles.join(',') || 'read_only'
+    try { await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env) } catch {
+      logAdminOperationalEvent({ event:'withdrawal.finalize_paid', requestId, withdrawalId, outcome:'recent_auth_required', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({ error:'recent_auth_required' },403)
+    }
+    try {
+      const result = await finalizeWithdrawalPaid({ withdrawalId, actorSubject: actor.subject, actorEmail: actor.email, actorRole:'finance', requestId, ...parsed }, c.env)
+      const outcome = result.resultCode === 'finalized' ? 'success' : result.resultCode === 'duplicate' ? 'duplicate' : result.resultCode === 'not_found' ? 'not_found' : 'conflict'
+      logAdminOperationalEvent({ event:'withdrawal.finalize_paid', requestId, withdrawalId, outcome, durationMs:Date.now()-startedAt, actorCapability })
+      if (result.resultCode === 'not_found') return c.json({ error:'not_found' },404)
+      if (result.resultCode === 'conflict') return c.json({ error:'conflict' },409)
+      return c.json({ status: result.resultCode, withdrawalId, resultingStatus: result.resultingStatus, paidAt: result.paidAt, effectiveAllocationCount: result.effectiveAllocationCount, paidTotalUsd: result.paidTotalUsd, cashbackItemCount: result.cashbackItemCount })
+    } catch {
+      logAdminOperationalEvent({ event:'withdrawal.finalize_paid', requestId, withdrawalId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({ error:'unavailable' },503)
+    }
+  })
   app.get('/api/admin/withdrawal-methods', async (c) => {
     try {
       const actor = actorFromAccessIdentity(c.get('accessIdentity'))
@@ -667,6 +696,7 @@ export function createAdminApp(
         canMarkPaidUsdt: hasCapability(actor, 'withdrawal_pay'),
         canMarkPaidMobile: hasCapability(actor, 'withdrawal_pay'),
         canMarkFailed: hasCapability(actor, 'withdrawal_fail'),
+        canFinalize: hasCapability(actor, 'withdrawal_pay'),
       })
     }
     catch { console.error('Admin withdrawal detail read failed.'); return c.json({ error: 'unavailable' }, 503) }

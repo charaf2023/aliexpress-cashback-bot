@@ -197,6 +197,7 @@ interface WithdrawalDetail extends WithdrawalRow {
   canMarkPaidUsdt:boolean
   canMarkPaidMobile:boolean
   canMarkFailed:boolean
+  canFinalize?: boolean
   mappedItems:Array<{number:number;state:string;snapshotAmountUsd:string;currentAmount:string|null;currency:string|null}>
   allocationModel:string;allocations:WithdrawalAllocationView[];allocationSummary:WithdrawalAllocationSummaryView
   actionHistory:NotificationAuditEntry[]
@@ -232,6 +233,7 @@ function WithdrawalDetailPage(){
         canMarkPaidUsdt={data.canMarkPaidUsdt}
         canMarkPaidMobile={data.canMarkPaidMobile}
         canMarkFailed={data.canMarkFailed}
+        canFinalize={data.canFinalize}
         onRefresh={text=>{if(text)setMessage(text);setRefreshKey(value=>value+1)}}/>
       <section className="status-panel block"><h2>Admin withdrawal history</h2>{data.actionHistory.length===0?<InlineEmpty text="No web-admin withdrawal action recorded."/>:<DataTable heads={['Time','Action','Allocation','Actor','Role','Outcome','Reason','Before','After','Reference']}>
         {data.actionHistory.map(entry=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actionType}</td><td>{entry.allocationId===null?EMPTY_VALUE:'#'+entry.allocationId}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}

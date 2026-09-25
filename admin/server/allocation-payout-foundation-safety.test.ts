@@ -21,7 +21,7 @@ describe('Phase 3C.11 static security boundary', () => {
     )
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     // Eight literal routes plus four generated configuration routes.
-    expect(literalRoutes).toHaveLength(10)
+    expect(literalRoutes).toHaveLength(11)
     expect(worker).toContain("for (const operation of ['create', 'update'] as const)")
     expect(worker).toContain("for (const enabled of [true, false] as const)")
   })
