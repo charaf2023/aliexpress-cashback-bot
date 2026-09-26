@@ -806,4 +806,92 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query(`select has_function_privilege('public','${signature}','EXECUTE');`).output).toBe('f')
     expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('t')
   })
+  const finalizeCall = (key = 'finalize-key-000001', actor = 'finance-finalizer') =>
+    `set role admin_actions; select result_code from admin_actions_api.finalize_withdrawal_paid(1,'${actor}','finance@example.invalid','finance','finalize-correlation','${key}','All effective external payouts were delivered',true);`
+  const makeFinalizationFixture = (withReplacement = false) => {
+    query(`begin; delete from public.withdrawal_request_items; delete from admin_actions_api.withdrawal_allocation_payouts; delete from admin_actions_api.withdrawal_allocation_supersessions; truncate public.withdrawal_payout_allocations cascade; delete from public.withdrawal_requests; update public.cashback_items set state='available';
+      update public.cashback_claims set user_id=1;
+      delete from admin_actions_api.withdrawal_allocation_payouts; delete from admin_actions_api.withdrawal_allocation_supersessions;
+      delete from admin_actions_api.withdrawal_allocation_replacement_requests; delete from public.customer_notification_outbox;
+      truncate admin_actions_api.admin_action_audit, admin_actions_api.admin_action_idempotency;
+      update public.cashback_items set state='reserved_for_withdrawal',cashback_amount=case when id=1 then 5.00 else 5.27 end;
+      update public.affiliate_orders set order_status='Completed';
+      insert into public.withdrawal_requests(id,user_id,status,allocation_model,requested_amount_usd,payout_method,processing_at,updated_at)
+        values(1,1,'processing','legacy_single',10.27,'allocations',now(),now());
+      insert into public.withdrawal_payout_allocations(id,withdrawal_request_id,payment_method_id,method_code_snapshot,method_display_name_snapshot,payout_currency_snapshot,destination_type_snapshot,destination_data,amount_usd,state,processing_at,paid_at)
+        values(1,1,(select id from public.withdrawal_payment_methods where code='usdt_wallet'),'usdt_wallet','USDT','USDT','usdt_wallet','{"walletAddress":"SYNTHETIC","walletNetwork":"TRC20"}',2.27,'processing',now(),null),
+              (2,1,(select id from public.withdrawal_payment_methods where code='mobile_topup'),'mobile_topup','Mobile','DZD','mobile_topup','{"phoneNumber":"0000000000","mobileOperator":"Synthetic"}',8.00,'processing',now(),null)
+        on conflict (id) do update set state=excluded.state,amount_usd=excluded.amount_usd,paid_at=excluded.paid_at;
+      insert into public.withdrawal_request_items(withdrawal_request_id,cashback_item_id,cashback_amount_usd)
+        select 1,id,case when id=1 then 5.00 else 5.27 end from public.cashback_items where id in (1,2)
+        on conflict do nothing;
+      insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,exchange_rate,exchange_rate_source,exchange_rate_quoted_at,evidence_type,external_reference,actor_type,actor_reference,request_id,idempotency_reference,paid_at)
+        values(1,2.27,2.27,'USDT',null,null,null,'crypto_transaction','TX-SYNTHETIC-1','cloudflare_access','finance-finalizer','evidence-request-0001','evidence-idempotency-0001',now())
+              ${withReplacement ? '' : ", (2,8.00,2160,'DZD',270,'Synthetic quote',now(),'mobile_topup',NULL,'cloudflare_access','finance-finalizer','evidence-request-0002','evidence-idempotency-0002',now())"}
+        on conflict (allocation_id) do nothing;
+      update public.withdrawal_payout_allocations set state='paid',paid_at=now() where id=1${withReplacement ? '' : ' or id=2'};
+      update public.withdrawal_requests set allocation_model='split' where id=1;
+      commit;`)
+    if (withReplacement) query(`begin;
+      update public.withdrawal_payout_allocations set state='failed',paid_at=null,failed_at=now() where id=2;
+      insert into public.withdrawal_payout_allocations(id,withdrawal_request_id,payment_method_id,method_code_snapshot,method_display_name_snapshot,payout_currency_snapshot,destination_type_snapshot,destination_data,amount_usd,state,processing_at,paid_at)
+        values(3,1,(select id from public.withdrawal_payment_methods where code='usdt_wallet'),'usdt_wallet','USDT','USDT','usdt_wallet','{"walletAddress":"SYNTHETIC-2","walletNetwork":"TRC20"}',8.00,'processing',now(),null);
+      insert into admin_actions_api.withdrawal_allocation_supersessions(original_allocation_id,replacement_allocation_id) values(2,3);
+      insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,evidence_type,external_reference,actor_type,actor_reference,request_id,idempotency_reference,paid_at) values(3,8,8,'USDT','crypto_transaction','TX-SYNTHETIC-3','cloudflare_access','finance-finalizer','evidence-request-0003','evidence-idempotency-0003',now());
+      update public.withdrawal_payout_allocations set state='paid',paid_at=now() where id=3;
+      commit;`)
+  }
+  it('finalizes the exact base fixture atomically and replays safely', async () => {
+    makeFinalizationFixture()
+    expect(query(finalizeCall()).output).toBe('finalized')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('paid')
+    expect(query("select count(*) from public.cashback_items where state='paid';").output).toBe('2')
+    expect(query("select count(*) from public.customer_notification_outbox where dedupe_key='withdrawal_paid:1';").output).toBe('1')
+    expect(query(finalizeCall()).output).toBe('duplicate')
+    expect(query(finalizeCall('finalize-key-other01','other-finance')).output).toBe('conflict')
+  })
+  it('finalizes effective endpoints while excluding superseded failed history', () => {
+    makeFinalizationFixture(true)
+    expect(query(finalizeCall()).output).toBe('finalized')
+    expect(query("select state from public.withdrawal_payout_allocations where id=2;").output).toBe('failed')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('paid')
+  })
+  it('blocks finalization while a customer replacement request is active', () => {
+    makeFinalizationFixture()
+    query("insert into admin_actions_api.withdrawal_allocation_replacement_requests(withdrawal_id,original_allocation_id,customer_id,exact_amount_usd,status,requested_by_actor_type,requested_by_actor_reference,finance_reason,expires_at,request_reference) values(1,1,1,2.27,'pending_customer','cloudflare_access','finance-finalizer','needs customer choice',now()+interval '1 hour','replacement-test-request-0001');")
+    expect(query("select count(*) from admin_actions_api.withdrawal_allocation_replacement_requests where status='pending_customer';").output).toBe('1')
+    expect(query(finalizeCall()).output).toBe('conflict')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+  })
+  it('rolls back when the success notification cannot be enqueued', () => {
+    makeFinalizationFixture()
+    query("alter table public.customer_notification_outbox add constraint test_finalize_notification_failure check (event_type <> 'withdrawal_paid');")
+    expect(query(finalizeCall(), true).status).not.toBe(0)
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query("select count(*) from public.cashback_items where state='paid';").output).toBe('0')
+    query("alter table public.customer_notification_outbox drop constraint test_finalize_notification_failure;")
+  })
+  it.each([
+    "update public.withdrawal_payout_allocations set state='processing',paid_at=null where id=2;",
+    "update public.cashback_items set state='available' where id=1;",
+    "update public.withdrawal_request_items set cashback_amount_usd=10.26 where cashback_item_id=1;",
+  ])('rejects unsafe finalization without mutation: %s', change => {
+    makeFinalizationFixture(); query(change, change.startsWith('delete from admin_actions_api.withdrawal_allocation_payouts'))
+    expect(query(finalizeCall()).output).toBe('conflict')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query("select count(*) from public.cashback_items where state='paid';").output).toBe('0')
+  })
+  it('serializes concurrent finalization requests to one transition', async () => {
+    makeFinalizationFixture()
+    const results = await Promise.all([concurrentQuery(finalizeCall('finalize-race-key1','finance-one')), concurrentQuery(finalizeCall('finalize-race-key2','finance-two'))])
+    expect(results.sort()).toEqual(['conflict','finalized'])
+    expect(query("select count(*) from public.customer_notification_outbox where dedupe_key='withdrawal_paid:1';").output).toBe('1')
+  })
+  it('denies finalization to public and keeps admin_actions direct DML denied', () => {
+    makeFinalizationFixture()
+    const signature = 'admin_actions_api.finalize_withdrawal_paid(integer,text,text,text,text,text,text,boolean)'
+    expect(query(`select has_function_privilege('public','${signature}','EXECUTE');`).output).toBe('f')
+    expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('t')
+    expect(query("set role admin_actions; update public.withdrawal_requests set status='paid' where id=1;", true).status).not.toBe(0)
+  })
 })

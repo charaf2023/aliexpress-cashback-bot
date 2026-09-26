@@ -218,6 +218,34 @@
       "when": 1790856000000,
       "tag": "0030_finalize_withdrawal_paid",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1790942400000,
+      "tag": "0031_finalize_mapping_lock_privilege",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1791028800000,
+      "tag": "0032_allow_repeated_allocation_methods",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1791115200000,
+      "tag": "0033_effective_allocation_total_trigger",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1791201600000,
+      "tag": "0034_finalize_variable_conflict_policy",
+      "breakpoints": true
     }
   ]
 }
