@@ -246,6 +246,13 @@
       "when": 1791201600000,
       "tag": "0034_finalize_variable_conflict_policy",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1791288000000,
+      "tag": "0035_revoke_legacy_finalize_execute",
+      "breakpoints": true
     }
   ]
 }

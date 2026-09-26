@@ -890,8 +890,10 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   it('denies finalization to public and keeps admin_actions direct DML denied', () => {
     makeFinalizationFixture()
     const signature = 'admin_actions_api.finalize_withdrawal_paid(integer,text,text,text,text,text,text,boolean)'
+    const legacySignature = 'admin_actions_api.finalize_withdrawal_paid_legacy(integer,text,text,text,text,text,text,boolean)'
     expect(query(`select has_function_privilege('public','${signature}','EXECUTE');`).output).toBe('f')
     expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('t')
+    expect(query(`select has_function_privilege('admin_actions','${legacySignature}','EXECUTE');`).output).toBe('f')
     expect(query("set role admin_actions; update public.withdrawal_requests set status='paid' where id=1;", true).status).not.toBe(0)
   })
 })
