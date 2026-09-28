@@ -986,6 +986,13 @@ suite('isolated PostgreSQL withdrawal processing', () => {
 
   it('serializes scheduled and future-manual reconciliation and keeps the freshest observation', async () => {
     resetOrderReconciliationFixture()
+    await Promise.all([
+      concurrentQuery(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')),
+      concurrentQuery(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')),
+    ])
+    expect(query("select count(*) from cashback_items where sub_order_id='SUB-RECON-1';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:1';").output).toBe('1')
+    resetOrderReconciliationFixture()
     const calls = await Promise.all([
       concurrentQuery(reconcileOrderCall('Completed Settlement','2026-09-20T12:00:00Z',{source:'manual_future'})),
       concurrentQuery(reconcileOrderCall('Invalid','2026-09-20T13:00:00Z')),
