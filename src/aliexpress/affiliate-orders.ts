@@ -122,6 +122,7 @@ export function listAffiliateOrders(
     AFFILIATE_ORDER_LIST_METHOD,
     businessParameters,
     env,
+    { retryTransientRead: true },
   )
 }
 
@@ -136,6 +137,7 @@ export function getAffiliateOrdersByIds(
     AFFILIATE_ORDER_GET_METHOD,
     { order_ids: serializedOrderIds },
     env,
+    { retryTransientRead: true },
   )
 }
 

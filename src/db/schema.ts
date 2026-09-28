@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import {
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -81,6 +82,7 @@ export const cashbackClaims = pgTable(
       .notNull(),
   },
   (table) => [
+    check('cashback_claims_status_valid', sql`${table.status} in ('awaiting_order', 'pending', 'cancelled', 'expired_unverified')`),
     index('cashback_claims_status_expiry_idx').on(
       table.status,
       table.verificationExpiresAt,
@@ -161,6 +163,7 @@ export const cashbackItems = pgTable(
       .notNull(),
   },
   (table) => [
+    check('cashback_items_state_valid', sql`${table.state} in ('pending', 'settled_waiting_withdrawal', 'available', 'reserved_for_withdrawal', 'paid', 'cancelled', 'reversed')`),
     index('cashback_items_claim_id_idx').on(table.claimId),
     index('cashback_items_state_idx').on(table.state),
   ],
@@ -198,6 +201,7 @@ export const fundingBatches = pgTable(
       .notNull(),
   },
   (table) => [
+    check('funding_batches_status_valid', sql`${table.status} in ('draft', 'confirmed', 'cancelled')`),
     index('funding_batches_status_idx').on(table.status),
     index('funding_batches_eligibility_cutoff_idx').on(
       table.eligibilityCutoffAt,

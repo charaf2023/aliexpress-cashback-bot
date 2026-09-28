@@ -322,6 +322,21 @@ export async function confirmFundingBatch(
       where id = ${normalizedBatchId}
       for update
     ),
+    eligible_parent_orders as materialized (
+      select distinct claim.order_id
+      from cashback_items item
+      inner join cashback_claims claim on claim.id = item.claim_id
+      cross join batch b
+      where b.status = 'draft'
+        and item.state = 'settled_waiting_withdrawal'
+        and item.source_currency = b.currency
+        and item.settled_at <= b.eligibility_cutoff_at
+      order by claim.order_id
+    ),
+    order_locks as materialized (
+      select pg_advisory_xact_lock(hashtextextended('order-reconciliation:' || order_id, 0))
+      from eligible_parent_orders order by order_id
+    ),
     eligible as materialized (
       select
         ci.id,
@@ -329,6 +344,7 @@ export async function confirmFundingBatch(
         ci.source_currency
       from cashback_items ci
       cross join batch b
+      cross join (select count(*) from order_locks) locked
       where b.status = 'draft'
         and ci.state = 'settled_waiting_withdrawal'
         and ci.source_currency = b.currency

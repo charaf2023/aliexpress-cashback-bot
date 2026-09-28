@@ -1,7 +1,7 @@
 export const ADMIN_PAGE_SIZE = 25
 export const SEARCH_DEBOUNCE_MS = 300
 
-export type ListQueryKey = 'page' | 'search' | 'status' | 'user' | 'retry' | 'manualRetry' | 'failureCategory' | 'stale' | 'acknowledgement' | 'from' | 'to'
+export type ListQueryKey = 'page' | 'search' | 'status' | 'user' | 'retry' | 'manualRetry' | 'failureCategory' | 'stale' | 'acknowledgement' | 'from' | 'to' | 'providerStatus' | 'cashbackState' | 'fundingState' | 'withdrawalState' | 'syncAgeHours' | 'financiallyLocked' | 'needsReview'
 
 export function readListPage(params: URLSearchParams): number {
   const raw = params.get('page')

@@ -5,6 +5,8 @@ const ALIEXPRESS_API_URL = 'https://api-sg.aliexpress.com/sync'
 export interface AliExpressEnv {
   ALIEXPRESS_APP_KEY?: string
   ALIEXPRESS_APP_SECRET?: string
+  ALIEXPRESS_API_TIMEOUT_MS?: string
+  ALIEXPRESS_API_READ_RETRIES?: string
 }
 
 export interface AliExpressApiResult<T = unknown> {
@@ -18,6 +20,62 @@ export type AliExpressBusinessParameters = Record<
 >
 
 type RequestParameters = Record<string, string>
+
+export type AliExpressErrorKind =
+  | 'timeout'
+  | 'rate_limited'
+  | 'transient_http'
+  | 'http_error'
+  | 'network_error'
+  | 'invalid_response'
+
+export class AliExpressClientError extends Error {
+  constructor(
+    public readonly kind: AliExpressErrorKind,
+    message: string,
+    public readonly httpStatus: number | null = null,
+  ) {
+    super(message)
+    this.name = 'AliExpressClientError'
+  }
+}
+
+interface AliExpressCallOptions {
+  retryTransientRead?: boolean
+}
+
+const DEFAULT_TIMEOUT_MS = 10_000
+const MAX_TIMEOUT_MS = 30_000
+const DEFAULT_READ_RETRIES = 2
+const MAX_READ_RETRIES = 4
+const TRANSIENT_HTTP_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504])
+
+function boundedInteger(
+  value: string | undefined,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+  variableName: string,
+): number {
+  if (value === undefined || value.trim() === '') return fallback
+  if (!/^\d+$/.test(value.trim())) throw new Error(`${variableName} must be an integer.`)
+  const parsed = Number(value)
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
+    throw new Error(`${variableName} is outside the supported range.`)
+  }
+  return parsed
+}
+
+function retryDelayMs(response: Response | null, attempt: number): number {
+  const retryAfter = response?.headers.get('Retry-After')?.trim()
+  if (retryAfter && /^\d+$/.test(retryAfter)) {
+    return Math.min(Number(retryAfter) * 1000, 5_000)
+  }
+  return Math.min(250 * 2 ** attempt, 2_000)
+}
+
+const wait = (milliseconds: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, milliseconds))
 
 function requireCredential(
   value: string | undefined,
@@ -50,6 +108,7 @@ export async function callAliExpress<T = unknown>(
   method: string,
   businessParameters: AliExpressBusinessParameters,
   env: AliExpressEnv,
+  options: AliExpressCallOptions = {},
 ): Promise<AliExpressApiResult<T>> {
   const appKey = requireCredential(env.ALIEXPRESS_APP_KEY, 'ALIEXPRESS_APP_KEY')
   const appSecret = requireCredential(
@@ -71,39 +130,79 @@ export async function callAliExpress<T = unknown>(
       String(value),
     ]),
   )
-  const parameters: RequestParameters = {
-    ...stringifiedBusinessParameters,
-    app_key: appKey,
-    method,
-    sign_method: 'sha256',
-    timestamp: Date.now().toString(),
-  }
-  const body = new URLSearchParams({
-    ...parameters,
-    sign: signAliExpressRequest(parameters, appSecret),
-  })
-
-  const response = await fetch(ALIEXPRESS_API_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-    },
-    body,
-  })
-
-  let data: T
-  try {
-    data = (await response.json()) as T
-  } catch {
-    throw new Error(
-      `AliExpress API returned a non-JSON response with HTTP status ${response.status}.`,
+  const timeoutMs = boundedInteger(
+    env.ALIEXPRESS_API_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, 1_000, MAX_TIMEOUT_MS,
+    'ALIEXPRESS_API_TIMEOUT_MS',
+  )
+  const retryCount = options.retryTransientRead
+    ? boundedInteger(
+      env.ALIEXPRESS_API_READ_RETRIES, DEFAULT_READ_RETRIES, 0, MAX_READ_RETRIES,
+      'ALIEXPRESS_API_READ_RETRIES',
     )
+    : 0
+
+  for (let attempt = 0; attempt <= retryCount; attempt += 1) {
+    const parameters: RequestParameters = {
+      ...stringifiedBusinessParameters,
+      app_key: appKey,
+      method,
+      sign_method: 'sha256',
+      timestamp: Date.now().toString(),
+    }
+    const body = new URLSearchParams({
+      ...parameters,
+      sign: signAliExpressRequest(parameters, appSecret),
+    })
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), timeoutMs)
+    let response: Response | null = null
+    try {
+      response = await fetch(ALIEXPRESS_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        },
+        body,
+        signal: controller.signal,
+      })
+      if (TRANSIENT_HTTP_STATUSES.has(response.status) && attempt < retryCount) {
+        clearTimeout(timeout)
+        await wait(retryDelayMs(response, attempt))
+        continue
+      }
+      if (!response.ok) {
+        const kind: AliExpressErrorKind = response.status === 429
+          ? 'rate_limited'
+          : TRANSIENT_HTTP_STATUSES.has(response.status) ? 'transient_http' : 'http_error'
+        throw new AliExpressClientError(kind, 'AliExpress API request failed.', response.status)
+      }
+      let data: T
+      try {
+        data = (await response.json()) as T
+      } catch {
+        throw new AliExpressClientError(
+          'invalid_response', 'AliExpress API returned an invalid response.', response.status,
+        )
+      }
+      return { httpStatus: response.status, data }
+    } catch (error) {
+      if (error instanceof AliExpressClientError) throw error
+      const timedOut = controller.signal.aborted
+      if (attempt < retryCount) {
+        clearTimeout(timeout)
+        await wait(retryDelayMs(response, attempt))
+        continue
+      }
+      throw new AliExpressClientError(
+        timedOut ? 'timeout' : 'network_error',
+        timedOut ? 'AliExpress API request timed out.' : 'AliExpress API request failed.',
+      )
+    } finally {
+      clearTimeout(timeout)
+    }
   }
 
-  return {
-    httpStatus: response.status,
-    data,
-  }
+  throw new AliExpressClientError('network_error', 'AliExpress API request failed.')
 }
 
 export function getAffiliateCategories(

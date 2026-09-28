@@ -33,6 +33,7 @@ interface PageOptions {
   allowSearch?: boolean
   allowUser?: boolean
   statuses?: readonly string[]
+  allowOrderFilters?: boolean
 }
 
 export function parsePageInput(url: URL, options: PageOptions = {}): PageInput | null {
@@ -50,12 +51,34 @@ export function parsePageInput(url: URL, options: PageOptions = {}): PageInput |
   const userText = url.searchParams.get('user')?.trim()
   const userId = userText ? positiveId(userText) : null
   if (userText && (!options.allowUser || userId === null)) return null
+  const providerStatus = url.searchParams.get('providerStatus')?.trim()
+  const cashbackState = url.searchParams.get('cashbackState')?.trim()
+  const fundingState = url.searchParams.get('fundingState')?.trim()
+  const withdrawalState = url.searchParams.get('withdrawalState')?.trim()
+  const syncAgeText = url.searchParams.get('syncAgeHours')?.trim()
+  const financiallyLockedText = url.searchParams.get('financiallyLocked')?.trim()
+  const needsReviewText = url.searchParams.get('needsReview')?.trim()
+  if (!options.allowOrderFilters && [providerStatus,cashbackState,fundingState,withdrawalState,syncAgeText,financiallyLockedText,needsReviewText].some(Boolean)) return null
+  if (providerStatus && !['Payment Completed','Buyer Confirmed Receipt','Completed Settlement','Invalid'].includes(providerStatus)) return null
+  if (cashbackState && !['pending','settled_waiting_withdrawal','available','reserved_for_withdrawal','paid','cancelled','reversed'].includes(cashbackState)) return null
+  if (fundingState && !['draft','confirmed','cancelled'].includes(fundingState)) return null
+  if (withdrawalState && !ADMIN_WITHDRAWAL_STATUSES.includes(withdrawalState as typeof ADMIN_WITHDRAWAL_STATUSES[number])) return null
+  if (syncAgeText && (!/^\d+$/.test(syncAgeText) || Number(syncAgeText) > 24 * 3650)) return null
+  if (financiallyLockedText && !['true','false'].includes(financiallyLockedText)) return null
+  if (needsReviewText && !['true','false'].includes(needsReviewText)) return null
   return {
     page,
     limit,
     ...(search ? { search } : {}),
     ...(status ? { status } : {}),
     ...(userId ? { userId } : {}),
+    ...(providerStatus ? { providerStatus } : {}),
+    ...(cashbackState ? { cashbackState } : {}),
+    ...(fundingState ? { fundingState } : {}),
+    ...(withdrawalState ? { withdrawalState } : {}),
+    ...(syncAgeText ? { syncAgeHours: Number(syncAgeText) } : {}),
+    ...(financiallyLockedText ? { financiallyLocked: financiallyLockedText === 'true' } : {}),
+    ...(needsReviewText ? { needsReview: needsReviewText === 'true' } : {}),
   }
 }
 
@@ -661,6 +684,7 @@ export function createAdminApp(
       allowSearch: true,
       allowUser: true,
       statuses: ADMIN_ORDER_STATUSES,
+      allowOrderFilters: true,
     })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
     try { return c.json(await listOrders(input, c.env)) }

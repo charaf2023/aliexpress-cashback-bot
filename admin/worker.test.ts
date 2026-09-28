@@ -29,6 +29,14 @@ describe('admin Worker hardening', () => {
       { statuses: ADMIN_WITHDRAWAL_STATUSES },
     )).toBeNull()
     expect(parsePageInput(new URL('https://admin.test/?limit=101'))).toBeNull()
+    expect(parsePageInput(
+      new URL('https://admin.test/?providerStatus=Invalid&cashbackState=paid&needsReview=true&syncAgeHours=48'),
+      { allowOrderFilters: true },
+    )).toMatchObject({ providerStatus:'Invalid',cashbackState:'paid',needsReview:true,syncAgeHours:48 })
+    expect(parsePageInput(
+      new URL('https://admin.test/?providerStatus=Forged'),
+      { allowOrderFilters: true },
+    )).toBeNull()
   })
 
   it('sets security headers on API responses', async () => {

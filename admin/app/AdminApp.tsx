@@ -97,7 +97,7 @@ function DataTable({ heads, children }: { heads:string[]; children:ReactNode }) 
 
 const ORDER_STATUS_OPTIONS = ['awaiting_order', 'pending', 'cancelled', 'expired_unverified'] as const
 
-interface OrderRow { orderId:string; customer:string; submittedAt:string; status:string; itemCount:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; reservedUsd:string; paidUsd:string }
+interface OrderRow { orderId:string; customer:string; submittedAt:string; status:string; itemCount:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; reservedUsd:string; paidUsd:string; providerStatuses:string[]; lastSyncedAt:string|null; financiallyLocked:boolean; needsReview:boolean; consistencyState:string }
 function OrdersPage() {
   const [params, setParams] = useSearchParams()
   const urlSearch = params.get('search') ?? ''
@@ -111,25 +111,39 @@ function OrdersPage() {
   useEffect(() => setSearch(urlSearch), [urlSearch])
   const page = readListPage(params)
   const status = params.get('status') ?? ''
+  const providerStatus = params.get('providerStatus') ?? ''
+  const cashbackState = params.get('cashbackState') ?? ''
+  const needsReview = params.get('needsReview') ?? ''
   const userFiltered = params.has('user')
   const state = useApi<PageResult<OrderRow>>(
-    buildAdminListPath('/api/admin/orders', params, ['search', 'status', 'user']),
+    buildAdminListPath('/api/admin/orders', params, ['search', 'status', 'user', 'providerStatus', 'cashbackState', 'needsReview']),
   )
   return <>
     <PageHeading title="Orders" description="Parent cashback claims and customer USD state totals." />
     <div className="toolbar">
-      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search parent Order ID" />
+      <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Exact parent or sub-order ID" />
       <select value={status} onChange={(event) => setParams(updateListQuery(params, 'status', event.target.value))} aria-label="Filter orders by claim status">
         <option value="">All claim statuses</option>
         {ORDER_STATUS_OPTIONS.map((value) => <option value={value} key={value}>{adminStatus('claim', value).label}</option>)}
       </select>
+      <select value={providerStatus} onChange={(event) => setParams(updateListQuery(params, 'providerStatus', event.target.value))} aria-label="Filter orders by provider status">
+        <option value="">All provider statuses</option>
+        {['Payment Completed','Buyer Confirmed Receipt','Completed Settlement','Invalid'].map((value)=><option value={value} key={value}>{value}</option>)}
+      </select>
+      <select value={cashbackState} onChange={(event) => setParams(updateListQuery(params, 'cashbackState', event.target.value))} aria-label="Filter orders by cashback state">
+        <option value="">All cashback states</option>
+        {['pending','settled_waiting_withdrawal','available','reserved_for_withdrawal','paid','cancelled','reversed'].map((value)=><option value={value} key={value}>{adminStatus('cashback',value).label}</option>)}
+      </select>
+      <select value={needsReview} onChange={(event) => setParams(updateListQuery(params, 'needsReview', event.target.value))} aria-label="Filter orders by consistency state">
+        <option value="">All consistency states</option><option value="true">Needs review</option><option value="false">No review warning</option>
+      </select>
       {userFiltered && <button onClick={() => setParams(updateListQuery(params, 'user', ''))}>Clear customer filter</button>}
     </div>
     <AsyncState state={state}>{(data) => data.items.length === 0 ? <Empty /> : <>
-      <DataTable heads={['Order','Customer','Submitted','Claim status','Items','Pending (USD)','Waiting (USD)','Available (USD)','Reserved (USD)','Paid (USD)']}>
+      <DataTable heads={['Order','Customer','Claim status','Provider status','Last synchronized','Consistency','Items','Pending (USD)','Waiting (USD)','Available (USD)','Reserved (USD)','Paid (USD)']}>
         {data.items.map((row) => <tr key={row.orderId}>
           <td className="primary"><Link className="table-link" to={`/orders/${row.orderId}`}>{row.orderId}</Link></td>
-          <td>{row.customer}</td><td>{formatAdminDate(row.submittedAt)}</td><td><Badge domain="claim" value={row.status}/></td>
+          <td>{row.customer}</td><td><Badge domain="claim" value={row.status}/></td><td>{row.providerStatuses.join(', ')||EMPTY_VALUE}</td><td>{formatAdminDate(row.lastSyncedAt)}</td><td>{row.consistencyState}</td>
           <td>{row.itemCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td>
           <td>{usd(row.availableUsd)}</td><td>{usd(row.reservedUsd)}</td><td>{usd(row.paidUsd)}</td>
         </tr>)}
@@ -139,7 +153,7 @@ function OrdersPage() {
   </>
 }
 
-interface OrderDetail { orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; items:Array<{number:number;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null}> }
+interface OrderDetail { orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; items:Array<{number:number;subOrderId:string;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null;parentOrderId:string|null;firstSeenAt:string|null;lastSyncedAt:string|null;fundingState:string|null;withdrawalState:string|null;financialLockLevel:string;consistencyWarnings:string[]}> }
 function OrderDetailPage(){
   const {orderId=''}=useParams()
   const state=useApi<OrderDetail>(`/api/admin/orders/${encodeURIComponent(orderId)}`)
@@ -156,8 +170,8 @@ function OrderDetailPage(){
         ['Items',String(data.items.length)],
       ]}/>
       {data.items.length === 0 ? <Empty title="No cashback items" description="AliExpress has not reported an eligible cashback item for this claim."/> :
-        <DataTable heads={['Item','Cashback state','Customer amount','Currency','AliExpress status']}>
-          {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.sourceCurrency)}</td><td>{item.sourceCurrency??EMPTY_VALUE}</td><td>{item.aliExpressStatus??EMPTY_VALUE}</td></tr>)}
+        <DataTable heads={['Item','Sub-order','Provider status','Cashback state','Customer amount','Funding','Withdrawal','Financial lock','Last synchronized','Consistency']}>
+          {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td>{item.subOrderId}</td><td>{item.aliExpressStatus??EMPTY_VALUE}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.sourceCurrency)}</td><td>{item.fundingState??EMPTY_VALUE}</td><td>{item.withdrawalState??EMPTY_VALUE}</td><td>{item.financialLockLevel}</td><td>{formatAdminDate(item.lastSyncedAt)}</td><td>{item.consistencyWarnings.length?item.consistencyWarnings.join('; '):'Healthy'}</td></tr>)}
         </DataTable>}
     </>}</AsyncState>
   </>

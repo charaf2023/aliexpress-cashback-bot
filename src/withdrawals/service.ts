@@ -467,10 +467,22 @@ export async function createWithdrawalRequest(
           ), false) as allocations_valid
         from selected_methods
       ),
+      eligible_parent_orders as materialized (
+        select distinct claim.order_id
+        from cashback_items item
+        inner join cashback_claims claim on claim.id = item.claim_id
+        where claim.user_id = ${userId} and item.state = 'available'
+        order by claim.order_id
+      ),
+      order_locks as materialized (
+        select pg_advisory_xact_lock(hashtextextended('order-reconciliation:' || order_id, 0))
+        from eligible_parent_orders order by order_id
+      ),
       eligible as materialized (
         select item.id, item.cashback_amount
         from cashback_items item
         inner join cashback_claims claim on claim.id = item.claim_id
+        cross join (select count(*) from order_locks) locked
         where claim.user_id = ${userId}
           and item.state = 'available'
           and item.source_currency = 'USD'
@@ -589,12 +601,24 @@ export async function createWithdrawalRequest(
         throw new Error('Legacy payout destination is missing.')
       }
       reservation = await db.execute<ReservationRow>(sql`
-    with eligible as materialized (
+    with eligible_parent_orders as materialized (
+      select distinct claim.order_id
+      from cashback_items item
+      inner join cashback_claims claim on claim.id = item.claim_id
+      where claim.user_id = ${userId} and item.state = 'available'
+      order by claim.order_id
+    ),
+    order_locks as materialized (
+      select pg_advisory_xact_lock(hashtextextended('order-reconciliation:' || order_id, 0))
+      from eligible_parent_orders order by order_id
+    ),
+    eligible as materialized (
       select
         item.id,
         item.cashback_amount
       from cashback_items item
       inner join cashback_claims claim on claim.id = item.claim_id
+      cross join (select count(*) from order_locks) locked
       where claim.user_id = ${userId}
         and item.state = 'available'
         and item.source_currency = 'USD'

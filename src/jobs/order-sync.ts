@@ -111,17 +111,19 @@ const emptyCashbackSummary = (): CashbackJobSummary => ({
 
 function cashbackSummary(
   result: CashbackReconciliationResult,
+  syncResult?: OrderSyncResult,
 ): CashbackJobSummary {
+  const reconciliation = syncResult?.reconciliation
   return {
     cashbackClaimsProcessed: result.pendingClaimsProcessed,
     cashbackEligibleSubOrders: result.eligibleSubOrdersProcessed,
-    cashbackItemsCreated: result.itemsCreated,
+    cashbackItemsCreated: result.itemsCreated + (reconciliation?.itemsCreated ?? 0),
     cashbackItemsSettledWaitingWithdrawal:
-      result.itemsSettledWaitingWithdrawal,
-    cashbackItemsCancelled: result.itemsCancelled,
-    cashbackItemsReversed: result.itemsReversed,
+      result.itemsSettledWaitingWithdrawal + (reconciliation?.itemsSettled ?? 0),
+    cashbackItemsCancelled: result.itemsCancelled + (reconciliation?.itemsCancelled ?? 0),
+    cashbackItemsReversed: result.itemsReversed + (reconciliation?.itemsReversed ?? 0),
     cashbackItemsRemainingPending: result.itemsRemainingPending,
-    cashbackSettlementIssues: result.settlementIssues,
+    cashbackSettlementIssues: result.settlementIssues + (reconciliation?.settlementIssues ?? 0),
   }
 }
 
@@ -210,15 +212,15 @@ export async function runOrderSyncJob(
   }
 
   return {
-    ...cashbackSummary(cashbackResult),
+    ...cashbackSummary(cashbackResult, orderSyncResult),
     jobSuccessful: true,
     failure: null,
     ordersFetched: orderSyncResult.recordsFetched,
     eligibleOrders: orderSyncResult.eligibleRecords,
     ordersUpserted: orderSyncResult.recordsUpserted,
     awaitingClaimsChecked: claimResolutionResult.processed,
-    claimsResolvedToPending: claimResolutionResult.movedToPending,
-    claimsCancelled: claimResolutionResult.movedToCancelled,
+    claimsResolvedToPending: claimResolutionResult.movedToPending + (orderSyncResult.reconciliation?.claimsResolvedToPending ?? 0),
+    claimsCancelled: claimResolutionResult.movedToCancelled + (orderSyncResult.reconciliation?.claimsCancelled ?? 0),
     claimsExpiredUnverified:
       claimResolutionResult.movedToExpiredUnverified,
     claimsStillAwaiting: claimResolutionResult.remainedAwaitingOrder,
@@ -272,14 +274,14 @@ async function runLifecycleReconciliationJob(
   }
 
   return {
-    ...cashbackSummary(cashbackResult),
+    ...cashbackSummary(cashbackResult, orderSyncResult),
     jobSuccessful: true,
     failure: null,
     ordersFetched: orderSyncResult.recordsFetched,
     eligibleOrders: orderSyncResult.eligibleRecords,
     ordersUpserted: orderSyncResult.recordsUpserted,
     pendingClaimsChecked: claimReconciliationResult.processed,
-    claimsCancelled: claimReconciliationResult.movedToCancelled,
+    claimsCancelled: claimReconciliationResult.movedToCancelled + (orderSyncResult.reconciliation?.claimsCancelled ?? 0),
     claimsStillPending: claimReconciliationResult.remainedPending,
   }
 }

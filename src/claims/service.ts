@@ -1,10 +1,13 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { affiliateOrders, cashbackClaims } from '../db/schema'
 import {
-  enqueueOrderDetectedNotification,
   enqueueOrderExpiredNotification,
 } from '../notifications/service'
+import {
+  reconcileStoredParentOrder,
+  type OrderReconciliationEnv,
+} from '../orders/reconciliation'
 
 export const DEFAULT_CLAIM_LOOKUP_GRACE_HOURS = 72
 const MAX_CLAIM_LOOKUP_GRACE_HOURS = 24 * 365
@@ -287,7 +290,7 @@ export async function claimOrderForUser(
 }
 
 export async function resolveAwaitingClaims(
-  env: DatabaseEnv,
+  env: OrderReconciliationEnv,
 ): Promise<ResolveAwaitingClaimsResult> {
   const db = createDatabase(env)
   const awaitingClaims = await db
@@ -311,74 +314,23 @@ export async function resolveAwaitingClaims(
     return result
   }
 
-  const eligibleSubOrders = await db
-    .select({
-      orderId: affiliateOrders.orderId,
-      orderStatus: affiliateOrders.orderStatus,
-    })
-    .from(affiliateOrders)
-    .where(
-      and(
-        inArray(
-          affiliateOrders.orderId,
-          awaitingClaims.map((claim) => claim.orderId),
-        ),
-        eq(affiliateOrders.trackingId, 'bot'),
-        eq(affiliateOrders.shipToCountry, 'DZ'),
-      ),
-    )
-  const statusesByOrderId = new Map<string, string[]>()
-
-  for (const order of eligibleSubOrders) {
-    const statuses = statusesByOrderId.get(order.orderId) ?? []
-    statuses.push(order.orderStatus)
-    statusesByOrderId.set(order.orderId, statuses)
-  }
-
   const now = new Date()
   for (const claim of awaitingClaims) {
-    const orderStatuses = statusesByOrderId.get(claim.orderId) ?? []
-    const hasValidEligibleSubOrder = orderStatuses.some(
-      (status) => status !== 'Invalid',
-    )
-    const hasOnlyInvalidEligibleSubOrders =
-      orderStatuses.length > 0 && !hasValidEligibleSubOrder
-    let nextStatus: ClaimStatus = 'awaiting_order'
-
-    if (hasValidEligibleSubOrder) {
-      nextStatus = 'pending'
-    } else if (hasOnlyInvalidEligibleSubOrders) {
-      nextStatus = 'cancelled'
-    } else if (claim.verificationExpiresAt.getTime() <= now.getTime()) {
-      nextStatus = 'expired_unverified'
-    }
-
-    const [updatedClaim] = await db
-      .update(cashbackClaims)
-      .set({
-        status: nextStatus,
-        lastCheckedAt: now,
-        updatedAt: now,
-        ...(nextStatus === 'pending' ? { verifiedAt: now } : {}),
-      })
-      .where(
-        and(
-          eq(cashbackClaims.id, claim.id),
-          eq(cashbackClaims.status, 'awaiting_order'),
-        ),
-      )
-      .returning({ id: cashbackClaims.id })
-
-    if (!updatedClaim) {
+    const reconciliation = await reconcileStoredParentOrder(claim.orderId, env)
+    if (reconciliation) {
+      if (reconciliation.claimAfter === 'pending') result.movedToPending += 1
+      else if (reconciliation.claimAfter === 'cancelled') result.movedToCancelled += 1
+      else result.remainedAwaitingOrder += 1
       continue
     }
 
-    if (nextStatus === 'pending') {
-      result.movedToPending += 1
-      await enqueueOrderDetectedNotification(claim.id, env)
-    } else if (nextStatus === 'cancelled') {
-      result.movedToCancelled += 1
-    } else if (nextStatus === 'expired_unverified') {
+    if (claim.verificationExpiresAt.getTime() <= now.getTime()) {
+      const [updatedClaim] = await db
+        .update(cashbackClaims)
+        .set({ status: 'expired_unverified', lastCheckedAt: now, updatedAt: now })
+        .where(and(eq(cashbackClaims.id, claim.id), eq(cashbackClaims.status, 'awaiting_order')))
+        .returning({ id: cashbackClaims.id })
+      if (!updatedClaim) continue
       result.movedToExpiredUnverified += 1
       await enqueueOrderExpiredNotification(claim.id, env)
     } else {
@@ -390,7 +342,7 @@ export async function resolveAwaitingClaims(
 }
 
 export async function reconcilePendingClaims(
-  env: DatabaseEnv,
+  env: OrderReconciliationEnv,
 ): Promise<ReconcilePendingClaimsResult> {
   const db = createDatabase(env)
   const pendingClaims = await db
@@ -410,59 +362,9 @@ export async function reconcilePendingClaims(
     return result
   }
 
-  const eligibleSubOrders = await db
-    .select({
-      orderId: affiliateOrders.orderId,
-      orderStatus: affiliateOrders.orderStatus,
-    })
-    .from(affiliateOrders)
-    .where(
-      and(
-        inArray(
-          affiliateOrders.orderId,
-          pendingClaims.map((claim) => claim.orderId),
-        ),
-        eq(affiliateOrders.trackingId, 'bot'),
-        eq(affiliateOrders.shipToCountry, 'DZ'),
-      ),
-    )
-  const statusesByOrderId = new Map<string, string[]>()
-
-  for (const order of eligibleSubOrders) {
-    const statuses = statusesByOrderId.get(order.orderId) ?? []
-    statuses.push(order.orderStatus)
-    statusesByOrderId.set(order.orderId, statuses)
-  }
-
-  const now = new Date()
   for (const claim of pendingClaims) {
-    const statuses = statusesByOrderId.get(claim.orderId) ?? []
-    const allKnownEligibleSubOrdersInvalid =
-      statuses.length > 0 &&
-      statuses.every((status) => status === 'Invalid')
-    const nextStatus = allKnownEligibleSubOrdersInvalid
-      ? 'cancelled'
-      : 'pending'
-    const [updatedClaim] = await db
-      .update(cashbackClaims)
-      .set({
-        status: nextStatus,
-        lastCheckedAt: now,
-        updatedAt: now,
-      })
-      .where(
-        and(
-          eq(cashbackClaims.id, claim.id),
-          eq(cashbackClaims.status, 'pending'),
-        ),
-      )
-      .returning({ status: cashbackClaims.status })
-
-    if (!updatedClaim) {
-      continue
-    }
-
-    if (updatedClaim.status === 'cancelled') {
+    const reconciliation = await reconcileStoredParentOrder(claim.orderId, env)
+    if (reconciliation?.claimAfter === 'cancelled') {
       result.movedToCancelled += 1
     } else {
       result.remainedPending += 1

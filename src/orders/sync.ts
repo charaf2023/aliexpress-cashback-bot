@@ -1,4 +1,4 @@
-import { count, sql } from 'drizzle-orm'
+import { count } from 'drizzle-orm'
 import {
   getAffiliateOrders,
   listAffiliateOrders,
@@ -8,11 +8,16 @@ import {
   type ListAffiliateOrdersRequest,
 } from '../aliexpress/affiliate-orders'
 import type { AliExpressEnv } from '../aliexpress/client'
+import type { CashbackBusinessEnv } from '../cashback/config'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import {
   affiliateOrders,
   type NewAffiliateOrder,
 } from '../db/schema'
+import {
+  reconcileNormalizedParentOrders,
+  type OrderReconciliationResult,
+} from './reconciliation'
 
 const ORDER_PAGE_SIZE = 50
 const MAX_LOOKBACK_HOURS = 24 * 365
@@ -22,11 +27,13 @@ export const DEFAULT_ALIEXPRESS_ORDER_LOOKBACK_HOURS = 72
 export const DEFAULT_ALIEXPRESS_LIFECYCLE_LOOKBACK_HOURS = 168
 export const DEFAULT_ALIEXPRESS_INVALID_LOOKBACK_DAYS = 180
 
-export type OrderSyncEnv = AliExpressEnv &
+export type OrderSyncEnv = AliExpressEnv & CashbackBusinessEnv &
   DatabaseEnv & {
     ALIEXPRESS_ORDER_LOOKBACK_HOURS?: string
     ALIEXPRESS_LIFECYCLE_LOOKBACK_HOURS?: string
     ALIEXPRESS_INVALID_LOOKBACK_DAYS?: string
+    ALIEXPRESS_TRACKING_ID?: string
+    ALIEXPRESS_SHIP_TO_COUNTRY?: string
   }
 
 export interface OrderSyncResult {
@@ -35,6 +42,16 @@ export interface OrderSyncResult {
   eligibleRecords: number
   recordsUpserted: number
   rowCountAfterSync: number
+  reconciliation: {
+    claimsResolvedToPending: number
+    claimsCancelled: number
+    itemsCreated: number
+    itemsSettled: number
+    itemsCancelled: number
+    itemsReversed: number
+    settlementIssues: number
+    warnings: number
+  }
 }
 
 export interface OrderSyncQuery {
@@ -209,11 +226,6 @@ function mapAffiliateOrder(
   }
 }
 
-const excluded = (column: { name: string }) =>
-  sql.raw(`excluded.${column.name}`)
-const coalescedExcluded = (column: { name: string }) =>
-  sql`coalesce(${excluded(column)}, ${column})`
-
 async function fetchEligibleOrders(
   env: OrderSyncEnv,
   queries: readonly OrderSyncQuery[],
@@ -265,10 +277,9 @@ async function fetchEligibleOrders(
       recordsFetched += orders.length
 
       for (const order of orders) {
-        if (
-          order.tracking_id !== 'bot' ||
-          order.ship_to_country !== 'DZ'
-        ) {
+        const expectedTrackingId = env.ALIEXPRESS_TRACKING_ID?.trim() || 'bot'
+        const expectedCountry = (env.ALIEXPRESS_SHIP_TO_COUNTRY?.trim() || 'DZ').toUpperCase()
+        if (order.tracking_id !== expectedTrackingId || order.ship_to_country !== expectedCountry) {
           continue
         }
 
@@ -312,60 +323,40 @@ export async function syncAffiliateOrderQueries(
   const db = createDatabase(env)
   const eligibleOrders = [...fetched.eligibleBySubOrderId.values()]
   let recordsUpserted = 0
+  const reconciliation = {
+    claimsResolvedToPending: 0,
+    claimsCancelled: 0,
+    itemsCreated: 0,
+    itemsSettled: 0,
+    itemsCancelled: 0,
+    itemsReversed: 0,
+    settlementIssues: 0,
+    warnings: 0,
+  }
 
   if (eligibleOrders.length > 0) {
-    const upserted = await db
-      .insert(affiliateOrders)
-      .values(eligibleOrders)
-      .onConflictDoUpdate({
-        target: affiliateOrders.subOrderId,
-        set: {
-          orderId: excluded(affiliateOrders.orderId),
-          trackingId: coalescedExcluded(affiliateOrders.trackingId),
-          orderPlatform: coalescedExcluded(
-            affiliateOrders.orderPlatform,
-          ),
-          shipToCountry: coalescedExcluded(
-            affiliateOrders.shipToCountry,
-          ),
-          orderStatus: excluded(affiliateOrders.orderStatus),
-          productId: coalescedExcluded(affiliateOrders.productId),
-          productTitle: coalescedExcluded(
-            affiliateOrders.productTitle,
-          ),
-          productCount: coalescedExcluded(
-            affiliateOrders.productCount,
-          ),
-          settledCurrency: coalescedExcluded(
-            affiliateOrders.settledCurrency,
-          ),
-          paidAmount: coalescedExcluded(affiliateOrders.paidAmount),
-          commissionRate: coalescedExcluded(
-            affiliateOrders.commissionRate,
-          ),
-          estimatedPaidCommission: coalescedExcluded(
-            affiliateOrders.estimatedPaidCommission,
-          ),
-          estimatedFinishedCommission: coalescedExcluded(
-            affiliateOrders.estimatedFinishedCommission,
-          ),
-          finishedAmount: coalescedExcluded(
-            affiliateOrders.finishedAmount,
-          ),
-          paidTime: coalescedExcluded(affiliateOrders.paidTime),
-          finishedTime: coalescedExcluded(
-            affiliateOrders.finishedTime,
-          ),
-          completedSettlementTime: coalescedExcluded(
-            affiliateOrders.completedSettlementTime,
-          ),
-          createdTime: coalescedExcluded(affiliateOrders.createdTime),
-          lastSyncedAt: excluded(affiliateOrders.lastSyncedAt),
-        },
-      })
-      .returning({ subOrderId: affiliateOrders.subOrderId })
-
-    recordsUpserted = upserted.length
+    const byParent = new Map<string, NewAffiliateOrder[]>()
+    for (const order of eligibleOrders) {
+      const siblings = byParent.get(order.orderId) ?? []
+      siblings.push(order)
+      byParent.set(order.orderId, siblings)
+    }
+    for (const [parentOrderId, siblings] of byParent) {
+      const result: OrderReconciliationResult = await reconcileNormalizedParentOrders(
+        parentOrderId, siblings, syncTime, env, 'scheduled',
+      )
+      recordsUpserted += result.changedOrderCount
+      reconciliation.claimsResolvedToPending +=
+        result.claimBefore === 'awaiting_order' && result.claimAfter === 'pending' ? 1 : 0
+      reconciliation.claimsCancelled +=
+        result.claimBefore !== 'cancelled' && result.claimAfter === 'cancelled' ? 1 : 0
+      reconciliation.itemsCreated += result.itemsCreated
+      reconciliation.itemsSettled += result.itemsSettled
+      reconciliation.itemsCancelled += result.itemsCancelled
+      reconciliation.itemsReversed += result.itemsReversed
+      reconciliation.settlementIssues += result.settlementIssues
+      reconciliation.warnings += result.warnings.length
+    }
   }
 
   const [countResult] = await db
@@ -378,6 +369,7 @@ export async function syncAffiliateOrderQueries(
     eligibleRecords: fetched.eligibleRecords,
     recordsUpserted,
     rowCountAfterSync: countResult?.rowCount ?? 0,
+    reconciliation,
   }
 }
 

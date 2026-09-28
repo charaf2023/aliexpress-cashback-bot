@@ -20,6 +20,13 @@ export interface PageInput {
   search?: string
   status?: string
   userId?: number
+  providerStatus?: string
+  cashbackState?: string
+  fundingState?: string
+  withdrawalState?: string
+  syncAgeHours?: number
+  financiallyLocked?: boolean
+  needsReview?: boolean
 }
 
 export const ADMIN_ORDER_STATUSES = [
@@ -111,6 +118,13 @@ export function mapOrderRow(row: Record<string, unknown>) {
     availableUsd: decimal(row.available_usd),
     reservedUsd: decimal(row.reserved_usd),
     paidUsd: decimal(row.paid_usd),
+    providerStatuses: row.provider_statuses === null ? [] : String(row.provider_statuses).split(', '),
+    lastSyncedAt: iso(row.last_synced_at),
+    financiallyLocked: bool(row.financially_locked ?? false),
+    needsReview: bool(row.needs_review ?? false),
+    consistencyState: bool(row.needs_review ?? false)
+      ? 'Needs review'
+      : bool(row.financially_locked ?? false) ? 'Financially locked' : 'Healthy',
   }
 }
 
@@ -141,20 +155,40 @@ export async function listOrders(input: PageInput, env: AdminReadEnv): Promise<P
   const pattern = `%${search}%`
   const status = input.status ?? ''
   const userId = input.userId ?? 0
+  const providerStatus = input.providerStatus ?? ''
+  const cashbackState = input.cashbackState ?? ''
+  const fundingState = input.fundingState ?? ''
+  const withdrawalState = input.withdrawalState ?? ''
+  const syncAgeHours = input.syncAgeHours ?? 0
+  const financiallyLocked = input.financiallyLocked ?? false
+  const needsReview = input.needsReview ?? false
   const totalResult = await db.execute<Record<string, unknown>>(sql`
     select count(*)::int as total from cashback_claims
-    where (${search === ''} or order_id ilike ${pattern})
+    where (${search === ''} or order_id = ${search} or exists (
+        select 1 from affiliate_orders ao where ao.order_id=cashback_claims.order_id and ao.sub_order_id=${search}
+      ))
       and (${status === ''} or status = ${status})
       and (${input.userId === undefined} or user_id = ${userId})
+      and (${providerStatus === ''} or exists (select 1 from affiliate_orders ao where ao.order_id=cashback_claims.order_id and ao.order_status=${providerStatus}))
+      and (${cashbackState === ''} or exists (select 1 from cashback_items ci where ci.claim_id=cashback_claims.id and ci.state=${cashbackState}))
+      and (${fundingState === ''} or exists (select 1 from cashback_items ci join funding_batch_items fbi on fbi.cashback_item_id=ci.id join funding_batches fb on fb.id=fbi.funding_batch_id where ci.claim_id=cashback_claims.id and fb.status=${fundingState}))
+      and (${withdrawalState === ''} or exists (select 1 from cashback_items ci join withdrawal_request_items wri on wri.cashback_item_id=ci.id join withdrawal_requests wr on wr.id=wri.withdrawal_request_id where ci.claim_id=cashback_claims.id and wr.status=${withdrawalState}))
+      and (${input.syncAgeHours === undefined} or exists (select 1 from affiliate_orders ao where ao.order_id=cashback_claims.order_id and ao.last_synced_at < now() - (${syncAgeHours}::text || ' hours')::interval))
+      and (${input.financiallyLocked === undefined} or exists (select 1 from cashback_items ci where ci.claim_id=cashback_claims.id and ci.state in ('available','reserved_for_withdrawal','paid')) = ${financiallyLocked})
+      and (${input.needsReview === undefined} or exists (select 1 from cashback_items ci join affiliate_orders ao on ao.sub_order_id=ci.sub_order_id where ci.claim_id=cashback_claims.id and ao.order_status='Invalid' and ci.state in ('available','reserved_for_withdrawal','paid')) = ${needsReview})
   `)
   const result = await db.execute<Record<string, unknown>>(sql`
     select c.order_id, c.status, c.claimed_at, u.telegram_user_id,
-      ao.affiliate_order_count, item.item_count, item.pending_usd,
-      item.waiting_usd, item.available_usd, item.reserved_usd, item.paid_usd
+      ao.affiliate_order_count, ao.provider_statuses, ao.last_synced_at,
+      item.item_count, item.pending_usd, item.waiting_usd, item.available_usd,
+      item.reserved_usd, item.paid_usd, item.financially_locked, item.needs_review
     from cashback_claims c
     inner join users u on u.id = c.user_id
     cross join lateral (
-      select count(*)::int as affiliate_order_count from affiliate_orders where order_id = c.order_id
+      select count(*)::int as affiliate_order_count,
+        string_agg(distinct order_status, ', ' order by order_status) as provider_statuses,
+        max(last_synced_at) as last_synced_at
+      from affiliate_orders where order_id = c.order_id
     ) ao
     cross join lateral (
       select count(*)::int as item_count,
@@ -162,12 +196,22 @@ export async function listOrders(input: PageInput, env: AdminReadEnv): Promise<P
         coalesce(sum(cashback_amount) filter (where state = 'settled_waiting_withdrawal' and source_currency = 'USD'), 0)::text as waiting_usd,
         coalesce(sum(cashback_amount) filter (where state = 'available' and source_currency = 'USD'), 0)::text as available_usd,
         coalesce(sum(cashback_amount) filter (where state = 'reserved_for_withdrawal' and source_currency = 'USD'), 0)::text as reserved_usd,
-        coalesce(sum(cashback_amount) filter (where state = 'paid' and source_currency = 'USD'), 0)::text as paid_usd
-      from cashback_items where claim_id = c.id
+        coalesce(sum(ci.cashback_amount) filter (where ci.state = 'paid' and ci.source_currency = 'USD'), 0)::text as paid_usd,
+        coalesce(bool_or(ci.state in ('available','reserved_for_withdrawal','paid')),false) as financially_locked,
+        coalesce(bool_or(ao.order_status='Invalid' and ci.state in ('available','reserved_for_withdrawal','paid')),false) as needs_review
+      from cashback_items ci left join affiliate_orders ao on ao.sub_order_id=ci.sub_order_id
+      where ci.claim_id = c.id
     ) item
-    where (${search === ''} or c.order_id ilike ${pattern})
+    where (${search === ''} or c.order_id = ${search} or exists (select 1 from affiliate_orders ao where ao.order_id=c.order_id and ao.sub_order_id=${search}))
       and (${status === ''} or c.status = ${status})
       and (${input.userId === undefined} or c.user_id = ${userId})
+      and (${providerStatus === ''} or exists (select 1 from affiliate_orders ao where ao.order_id=c.order_id and ao.order_status=${providerStatus}))
+      and (${cashbackState === ''} or exists (select 1 from cashback_items ci where ci.claim_id=c.id and ci.state=${cashbackState}))
+      and (${fundingState === ''} or exists (select 1 from cashback_items ci join funding_batch_items fbi on fbi.cashback_item_id=ci.id join funding_batches fb on fb.id=fbi.funding_batch_id where ci.claim_id=c.id and fb.status=${fundingState}))
+      and (${withdrawalState === ''} or exists (select 1 from cashback_items ci join withdrawal_request_items wri on wri.cashback_item_id=ci.id join withdrawal_requests wr on wr.id=wri.withdrawal_request_id where ci.claim_id=c.id and wr.status=${withdrawalState}))
+      and (${input.syncAgeHours === undefined} or exists (select 1 from affiliate_orders ao where ao.order_id=c.order_id and ao.last_synced_at < now() - (${syncAgeHours}::text || ' hours')::interval))
+      and (${input.financiallyLocked === undefined} or item.financially_locked = ${financiallyLocked})
+      and (${input.needsReview === undefined} or item.needs_review = ${needsReview})
     order by c.claimed_at desc, c.id desc
     limit ${input.limit} offset ${offset(input)}
   `)
@@ -187,10 +231,35 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
   const claim = claimResult.rows[0]
   if (!claim) return null
   const itemsResult = await db.execute<Record<string, unknown>>(sql`
-    select ci.state, ci.cashback_amount::text, ci.source_currency, ao.order_status
+    select ci.id, ci.sub_order_id, ci.state, ci.cashback_amount::text,
+      ci.source_currency, ci.source_commission::text, ci.customer_share_bps,
+      ci.settled_at, ci.funded_at, ci.paid_at, ci.cancelled_at, ci.reversed_at,
+      ci.created_at as item_created_at, ci.updated_at as item_updated_at,
+      ao.order_id as provider_parent_order_id, ao.order_status, ao.first_seen_at,
+      ao.last_synced_at, ao.tracking_id, ao.ship_to_country,
+      fb.id as funding_batch_id, fb.status as funding_status,
+      wr.id as withdrawal_id, wr.status as withdrawal_status,
+      case when ci.state in ('available','reserved_for_withdrawal','paid') then 'committed'
+        when ci.state='settled_waiting_withdrawal' then 'settlement_snapshot'
+        else 'provisional' end as financial_lock_level,
+      array_remove(array[
+        case when ao.order_id is distinct from c.order_id then 'Parent/sub-order relationship mismatch' end,
+        case when ao.tracking_id is distinct from 'bot' or ao.ship_to_country is distinct from ${env.ALIEXPRESS_SHIP_TO_COUNTRY ?? 'DZ'} then 'Tracking or country mismatch' end,
+        case when ao.order_status='Invalid' and ci.state in ('available','reserved_for_withdrawal','paid') then 'Provider reversal requires financial reconciliation' end,
+        case when ci.state in ('available','reserved_for_withdrawal','paid') and fb.id is null then 'Committed cashback is missing confirmed funding' end,
+        case when ci.state='reserved_for_withdrawal' and coalesce(wr.status,'') not in ('requested','processing') then 'Reserved cashback is missing an active withdrawal' end,
+        case when ci.state='paid' and coalesce(wr.status,'') <> 'paid' then 'Paid cashback is missing completed withdrawal history' end
+      ],null) as consistency_warnings
     from cashback_items ci
     inner join cashback_claims c on c.id = ci.claim_id
     left join affiliate_orders ao on ao.sub_order_id = ci.sub_order_id
+    left join funding_batch_items fbi on fbi.cashback_item_id=ci.id
+    left join funding_batches fb on fb.id=fbi.funding_batch_id and fb.status='confirmed'
+    left join lateral (
+      select wr.id,wr.status from withdrawal_request_items wri
+      join withdrawal_requests wr on wr.id=wri.withdrawal_request_id
+      where wri.cashback_item_id=ci.id order by wr.id desc limit 1
+    ) wr on true
     where c.order_id = ${orderId}
     order by ci.id
   `)
@@ -198,10 +267,22 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
     orderId: String(claim.order_id), customer: maskIdentifier(String(claim.telegram_user_id)),
     status: String(claim.status), submittedAt: iso(claim.claimed_at), updatedAt: iso(claim.updated_at),
     items: itemsResult.rows.map((row, index) => ({
-      number: index + 1, state: String(row.state),
+      number: index + 1, subOrderId: String(row.sub_order_id), state: String(row.state),
       amount: row.cashback_amount === null ? null : decimal(row.cashback_amount),
       sourceCurrency: row.source_currency === null ? null : String(row.source_currency),
       aliExpressStatus: row.order_status === null ? null : String(row.order_status),
+      parentOrderId: row.provider_parent_order_id === null ? null : String(row.provider_parent_order_id),
+      firstSeenAt: iso(row.first_seen_at), lastSyncedAt: iso(row.last_synced_at),
+      fundingState: row.funding_status === null ? null : String(row.funding_status),
+      withdrawalState: row.withdrawal_status === null ? null : String(row.withdrawal_status),
+      financialLockLevel: String(row.financial_lock_level),
+      consistencyWarnings: Array.isArray(row.consistency_warnings)
+        ? row.consistency_warnings.map(String) : [],
+      timeline: {
+        itemCreatedAt: iso(row.item_created_at), itemUpdatedAt: iso(row.item_updated_at),
+        settledAt: iso(row.settled_at), fundedAt: iso(row.funded_at), paidAt: iso(row.paid_at),
+        cancelledAt: iso(row.cancelled_at), reversedAt: iso(row.reversed_at),
+      },
     })),
   }
 }

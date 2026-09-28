@@ -25,13 +25,13 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
       const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean).map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
       return Object.fromEntries(fields.map((field, index) => {
         const value = values[index] ?? ''
-        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid'].includes(field) ? value === 't' : value]
+        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review'].includes(field) ? value === 't' : value]
       }))
     }) }
   },
 }) }))
 import { createWithdrawalRequest } from '../../src/withdrawals/service'
-import { getWithdrawalDetail, listWithdrawals } from './read-service'
+import { getOrderDetail, getWithdrawalDetail, listOrders, listWithdrawals } from './read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
 // loopback-only PostgreSQL cluster and applies the real forward migrations.
@@ -895,5 +895,183 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('t')
     expect(query(`select has_function_privilege('admin_actions','${legacySignature}','EXECUTE');`).output).toBe('f')
     expect(query("set role admin_actions; update public.withdrawal_requests set status='paid' where id=1;", true).status).not.toBe(0)
+  })
+
+  function resetOrderReconciliationFixture(parentOrderId = 'ORDER-RECON-1', claimStatus = 'awaiting_order') {
+    query(`truncate public.users cascade;
+      delete from public.affiliate_orders;
+      truncate order_reconciliation_api.order_reconciliation_events;
+      insert into public.users(id,telegram_user_id) values(1,'ORDER-TEST-CUSTOMER');
+      insert into public.cashback_claims(id,order_id,user_id,status)
+        values(1,'${parentOrderId}',1,'${claimStatus}');`)
+  }
+  function reconcileOrderCall(
+    status: 'Payment Completed' | 'Buyer Confirmed Receipt' | 'Completed Settlement' | 'Invalid',
+    observedAt: string,
+    options: { parentOrderId?: string; subOrderId?: string; commission?: string; source?: 'scheduled'|'manual_future' } = {},
+  ) {
+    const parentOrderId = options.parentOrderId ?? 'ORDER-RECON-1'
+    const payload = JSON.stringify([{
+      subOrderId: options.subOrderId ?? 'SUB-RECON-1', orderId: parentOrderId,
+      trackingId: 'bot', orderPlatform: 'AE', shipToCountry: 'DZ', orderStatus: status,
+      productId: 'PRODUCT-1', productTitle: 'Synthetic product', productCount: 1,
+      settledCurrency: 'USD', paidAmount: '40.00', commissionRate: '0.25',
+      estimatedPaidCommission: options.commission ?? '10.00',
+      estimatedFinishedCommission: options.commission ?? '10.00', finishedAmount: '40.00',
+      paidTime: null, finishedTime: null, completedSettlementTime: null, createdTime: null,
+      observedAt,
+    }]).replace(/'/g, "''")
+    return `select result_code || '|' || changed_order_count::text || '|' || items_created::text || '|' || items_settled::text || '|' || items_cancelled::text || '|' || items_reversed::text || '|' || settlement_issues::text from order_reconciliation_api.reconcile_parent_order('${parentOrderId}','${observedAt}'::timestamptz,'bot','DZ',3000,'${options.source ?? 'scheduled'}','${payload}'::jsonb);`
+  }
+
+  it('uses the shared boundary for detection, exact settlement, cancellation and notification dedupe', () => {
+    resetOrderReconciliationFixture()
+    expect(query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')).output).toBe('reconciled|1|1|0|0|0|0')
+    expect(query("select status from cashback_claims where id=1;").output).toBe('pending')
+    expect(query("select state from cashback_items where claim_id=1;").output).toBe('pending')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:1';").output).toBe('1')
+    expect(query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')).output).toBe('stale|0|0|0|0|0|0')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:1';").output).toBe('1')
+    expect(query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z')).output).toBe('reconciled|1|0|1|0|0|0')
+    expect(query("select state || '|' || (cashback_amount=3)::text || '|' || (source_commission=10)::text from cashback_items where claim_id=1;").output).toBe('settled_waiting_withdrawal|true|true')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_settled:1';").output).toBe('1')
+    expect(query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z')).output).toBe('reconciled|1|0|0|0|1|0')
+    expect(query("select state from cashback_items where claim_id=1;").output).toBe('reversed')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_invalid:1';").output).toBe('1')
+  })
+
+  it('executes the expanded order read model and exact provider/cashback filters', async () => {
+    resetOrderReconciliationFixture()
+    query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
+    const listed=await listOrders({page:1,limit:25,providerStatus:'Payment Completed',cashbackState:'pending'}, {DATABASE_URL:'never-used'})
+    expect(listed).toMatchObject({total:1,page:1})
+    expect(listed.items[0]).toMatchObject({orderId:'ORDER-RECON-1',providerStatuses:['Payment Completed'],consistencyState:'Healthy'})
+    const detail=await getOrderDetail('ORDER-RECON-1',{DATABASE_URL:'never-used'})
+    expect(detail?.items[0]).toMatchObject({subOrderId:'SUB-RECON-1',financialLockLevel:'provisional',aliExpressStatus:'Payment Completed'})
+    expect(JSON.stringify(detail)).not.toContain('ORDER-TEST-CUSTOMER')
+  })
+
+  it('accepts provisional commission corrections but freezes the settlement snapshot', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z',{commission:'10.00'}))
+    query(reconcileOrderCall('Payment Completed','2026-09-20T11:00:00Z',{commission:'8.00'}))
+    query(reconcileOrderCall('Completed Settlement','2026-09-20T12:00:00Z',{commission:'8.00'}))
+    expect(query("select (source_commission=8)::text || '|' || (cashback_amount=2.4)::text from cashback_items;").output).toBe('true|true')
+    const result = query(reconcileOrderCall('Completed Settlement','2026-09-20T13:00:00Z',{commission:'7.00'})).output
+    expect(result.startsWith('needs_review|')).toBe(true)
+    expect(query("select (source_commission=8)::text || '|' || (cashback_amount=2.4)::text from cashback_items;").output).toBe('true|true')
+  })
+
+  it.each(['available','reserved_for_withdrawal','paid'] as const)('preserves %s cashback when the provider later reports Invalid', state => {
+    resetOrderReconciliationFixture()
+    query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
+    query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z'))
+    query(`update cashback_items set state='${state}',funded_at=now(),paid_at=${state === 'paid' ? 'now()' : 'null'};`)
+    const result = query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z')).output
+    expect(result.startsWith('needs_review|')).toBe(true)
+    expect(query('select state from cashback_items;').output).toBe(state)
+    expect(query("select warnings::text from order_reconciliation_api.order_reconciliation_events order by id desc limit 1;").output).toContain('provider_invalid_committed_cashback')
+  })
+
+  it('rejects sub-order reassignment and invalid state values', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
+    query("insert into users(id,telegram_user_id) values(2,'ORDER-TEST-CUSTOMER-2'); insert into cashback_claims(id,order_id,user_id,status) values(2,'ORDER-RECON-2',2,'awaiting_order');")
+    expect(query(reconcileOrderCall('Payment Completed','2026-09-20T11:00:00Z',{parentOrderId:'ORDER-RECON-2',subOrderId:'SUB-RECON-1'}),true).status).not.toBe(0)
+    query("update affiliate_orders set tracking_id='conflicting-tracking' where sub_order_id='SUB-RECON-1';")
+    expect(query(reconcileOrderCall('Payment Completed','2026-09-20T11:30:00Z'),true).status).not.toBe(0)
+    expect(query("update cashback_claims set status='unknown' where id=1;",true).status).not.toBe(0)
+    expect(query("update cashback_items set state='unknown';",true).status).not.toBe(0)
+  })
+
+  it('serializes scheduled and future-manual reconciliation and keeps the freshest observation', async () => {
+    resetOrderReconciliationFixture()
+    const calls = await Promise.all([
+      concurrentQuery(reconcileOrderCall('Completed Settlement','2026-09-20T12:00:00Z',{source:'manual_future'})),
+      concurrentQuery(reconcileOrderCall('Invalid','2026-09-20T13:00:00Z')),
+    ])
+    expect(calls).toHaveLength(2)
+    expect(query("select order_status from affiliate_orders where sub_order_id='SUB-RECON-1';").output).toBe('Invalid')
+    expect(Number(query("select count(*) from cashback_items where sub_order_id='SUB-RECON-1';").output)).toBeLessThanOrEqual(1)
+    expect(Number(query("select count(*) from customer_notification_outbox where dedupe_key='order_invalid:1';").output)).toBeLessThanOrEqual(1)
+  })
+
+  it('rolls back provider and cashback changes when notification enqueue fails', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
+    query("alter table customer_notification_outbox add constraint test_order_notification_failure check (event_type <> 'order_settled');")
+    expect(query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z'),true).status).not.toBe(0)
+    expect(query("select order_status from affiliate_orders;").output).toBe('Payment Completed')
+    expect(query("select state from cashback_items;").output).toBe('pending')
+    query('alter table customer_notification_outbox drop constraint test_order_notification_failure;')
+  })
+
+  it('rolls back reconciliation when cashback transition or audit completion fails', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
+    query("alter table cashback_items add constraint test_order_transition_failure check (state <> 'settled_waiting_withdrawal');")
+    expect(query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z'),true).status).not.toBe(0)
+    expect(query("select order_status from affiliate_orders;").output).toBe('Payment Completed')
+    query('alter table cashback_items drop constraint test_order_transition_failure;')
+    query("alter table order_reconciliation_api.order_reconciliation_events add constraint test_order_audit_failure check (parent_order_id <> 'ORDER-RECON-1') not valid;")
+    expect(query(reconcileOrderCall('Buyer Confirmed Receipt','2026-09-20T11:30:00Z'),true).status).not.toBe(0)
+    expect(query("select order_status from affiliate_orders;").output).toBe('Payment Completed')
+    query('alter table order_reconciliation_api.order_reconciliation_events drop constraint test_order_audit_failure;')
+  })
+
+  it('serializes reconciliation with funding and cannot produce a reversed funded item', async () => {
+    resetOrderReconciliationFixture()
+    query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
+    query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z'))
+    query("insert into funding_batches(id,status,currency,net_received_amount,received_at,eligibility_cutoff_at) values(1,'draft','USD',10,now(),now()+interval '1 day');")
+    const funding = `begin;
+      select pg_advisory_xact_lock(hashtextextended('order-reconciliation:ORDER-RECON-1',0));
+      with target as materialized (select id,cashback_amount from cashback_items where claim_id=1 and state='settled_waiting_withdrawal' for update),
+      mapped as (insert into funding_batch_items(funding_batch_id,cashback_item_id,cashback_amount,currency) select 1,id,cashback_amount,'USD' from target returning cashback_item_id)
+      update cashback_items set state='available',funded_at=now(),updated_at=now() where id in(select cashback_item_id from mapped) and state='settled_waiting_withdrawal';
+      update funding_batches set status='confirmed' where exists(select 1 from funding_batch_items where funding_batch_id=1);
+      commit;`
+    await Promise.all([
+      concurrentQuery(funding),
+      concurrentQuery(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z')),
+    ])
+    const state=query('select state from cashback_items;').output
+    const mappings=query('select count(*) from funding_batch_items;').output
+    expect(['reversed|0','available|1']).toContain(`${state}|${mappings}`)
+  })
+
+  it('serializes provider reversal with withdrawal reservation and preserves committed cashback', async () => {
+    resetOrderReconciliationFixture()
+    query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
+    query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z'))
+    query("update cashback_items set state='available',funded_at=now();")
+    const reservation = `begin;
+      select pg_advisory_xact_lock(hashtextextended('order-reconciliation:ORDER-RECON-1',0));
+      insert into withdrawal_requests(id,user_id,status,requested_amount_usd,payout_method) values(1,1,'requested',3,'usdt_wallet');
+      with target as materialized (select id,cashback_amount from cashback_items where claim_id=1 and state='available' for update),
+      reserved as (update cashback_items set state='reserved_for_withdrawal',updated_at=now() where id in(select id from target) and state='available' returning id,cashback_amount)
+      insert into withdrawal_request_items(withdrawal_request_id,cashback_item_id,cashback_amount_usd) select 1,id,cashback_amount from reserved;
+      commit;`
+    await Promise.all([
+      concurrentQuery(reservation),
+      concurrentQuery(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z')),
+    ])
+    expect(query('select state from cashback_items;').output).toBe('reserved_for_withdrawal')
+    expect(query('select count(*) from withdrawal_request_items;').output).toBe('1')
+    expect(query("select warnings::text from order_reconciliation_api.order_reconciliation_events order by id desc limit 1;").output).toContain('provider_invalid_committed_cashback')
+  })
+
+  it('keeps the read and execution privilege boundaries narrow', () => {
+    expect(query("select has_table_privilege('admin_readonly','public.funding_batch_items','SELECT');").output).toBe('t')
+    expect(query("select has_table_privilege('admin_readonly','public.funding_batch_items','INSERT,UPDATE,DELETE');").output).toBe('f')
+    const signature='order_reconciliation_api.reconcile_parent_order(text,timestamptz,text,text,integer,text,jsonb)'
+    expect(query(`select has_function_privilege('public','${signature}','EXECUTE');`).output).toBe('f')
+    expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('f')
+    expect(query(`select has_function_privilege('neondb_owner','${signature}','EXECUTE');`).output).toBe('t')
+    expect(query("select has_column_privilege('admin_action_executor','public.funding_batch_items','id','UPDATE');").output).toBe('t')
+    expect(query("select has_column_privilege('admin_action_executor','public.funding_batch_items','cashback_amount','UPDATE');").output).toBe('f')
+    expect(query("select has_column_privilege('admin_action_executor','public.withdrawal_request_items','id','UPDATE');").output).toBe('t')
+    expect(query("select has_column_privilege('admin_action_executor','public.withdrawal_request_items','cashback_amount_usd','UPDATE');").output).toBe('f')
+    expect(query("set role admin_actions; update cashback_items set state='paid';",true).status).not.toBe(0)
   })
 })
