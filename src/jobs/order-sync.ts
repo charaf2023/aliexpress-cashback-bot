@@ -16,6 +16,9 @@ import {
   type OrderSyncEnv,
   type OrderSyncResult,
 } from '../orders/sync'
+import { sql } from 'drizzle-orm'
+import { createDatabase } from '../db/client'
+import { cashbackClaims, cashbackItems } from '../db/schema'
 
 export type OrderSyncJobEnv = OrderSyncEnv & CashbackBusinessEnv
 
@@ -60,6 +63,37 @@ export interface LifecycleSyncJobSummary extends CashbackJobSummary {
   claimsStillPending: number
 }
 
+export interface ScheduledOrderWorkState {
+  awaitingClaims: boolean
+  pendingClaims: boolean
+  pendingCashbackItems: boolean
+}
+
+export async function inspectScheduledOrderWork(
+  env: OrderSyncJobEnv,
+): Promise<ScheduledOrderWorkState> {
+  const db = createDatabase(env)
+  const result = await db.execute<{
+    awaiting_claims: boolean
+    pending_claims: boolean
+    pending_cashback_items: boolean
+  }>(sql`
+    select
+      exists(select 1 from ${cashbackClaims} where ${cashbackClaims.status} = 'awaiting_order') as awaiting_claims,
+      exists(select 1 from ${cashbackClaims} where ${cashbackClaims.status} = 'pending') as pending_claims,
+      exists(select 1 from ${cashbackItems} where ${cashbackItems.state} = 'pending') as pending_cashback_items
+  `)
+  const row = result.rows[0]
+  if (!row || typeof row.awaiting_claims !== 'boolean' || typeof row.pending_claims !== 'boolean' || typeof row.pending_cashback_items !== 'boolean') {
+    throw new Error('Scheduled order work inspection returned an invalid result.')
+  }
+  return {
+    awaitingClaims: row.awaiting_claims,
+    pendingClaims: row.pending_claims,
+    pendingCashbackItems: row.pending_cashback_items,
+  }
+}
+
 export interface OrderSyncJobDependencies {
   syncOrders: (env: OrderSyncEnv) => Promise<OrderSyncResult>
   resolveClaims: (
@@ -68,6 +102,9 @@ export interface OrderSyncJobDependencies {
   reconcileCashback: (
     env: OrderSyncJobEnv,
   ) => Promise<CashbackReconciliationResult>
+  inspectWork: (
+    env: OrderSyncJobEnv,
+  ) => Promise<ScheduledOrderWorkState>
 }
 
 export interface LifecycleSyncJobDependencies {
@@ -78,24 +115,30 @@ export interface LifecycleSyncJobDependencies {
   reconcileCashback: (
     env: OrderSyncJobEnv,
   ) => Promise<CashbackReconciliationResult>
+  inspectWork: (
+    env: OrderSyncJobEnv,
+  ) => Promise<ScheduledOrderWorkState>
 }
 
 const defaultDiscoveryDependencies: OrderSyncJobDependencies = {
   syncOrders: syncAffiliateOrders,
   resolveClaims: resolveAwaitingClaims,
   reconcileCashback: reconcileCashbackItems,
+  inspectWork: inspectScheduledOrderWork,
 }
 
 const defaultLifecycleDependencies: LifecycleSyncJobDependencies = {
   syncOrders: syncLifecycleOrders,
   reconcileClaims: reconcilePendingClaims,
   reconcileCashback: reconcileCashbackItems,
+  inspectWork: inspectScheduledOrderWork,
 }
 
 const defaultInvalidDependencies: LifecycleSyncJobDependencies = {
   syncOrders: syncInvalidOrders,
   reconcileClaims: reconcilePendingClaims,
   reconcileCashback: reconcileCashbackItems,
+  inspectWork: inspectScheduledOrderWork,
 }
 
 const emptyCashbackSummary = (): CashbackJobSummary => ({
@@ -107,6 +150,17 @@ const emptyCashbackSummary = (): CashbackJobSummary => ({
   cashbackItemsReversed: 0,
   cashbackItemsRemainingPending: 0,
   cashbackSettlementIssues: 0,
+})
+
+const emptyCashbackResult = (): CashbackReconciliationResult => ({
+  pendingClaimsProcessed: 0,
+  eligibleSubOrdersProcessed: 0,
+  itemsCreated: 0,
+  itemsSettledWaitingWithdrawal: 0,
+  itemsCancelled: 0,
+  itemsReversed: 0,
+  itemsRemainingPending: 0,
+  settlementIssues: 0,
 })
 
 function cashbackSummary(
@@ -178,10 +232,9 @@ export async function runOrderSyncJob(
     return emptyDiscoverySummary('order_sync_failed')
   }
 
-  let claimResolutionResult: ResolveAwaitingClaimsResult
-
+  let workState: ScheduledOrderWorkState
   try {
-    claimResolutionResult = await dependencies.resolveClaims(env)
+    workState = await dependencies.inspectWork(env)
   } catch {
     return {
       ...emptyDiscoverySummary('claim_resolution_failed'),
@@ -191,23 +244,46 @@ export async function runOrderSyncJob(
     }
   }
 
-  let cashbackResult: CashbackReconciliationResult
+  let claimResolutionResult: ResolveAwaitingClaimsResult = {
+    processed: 0,
+    movedToPending: 0,
+    movedToCancelled: 0,
+    movedToExpiredUnverified: 0,
+    remainedAwaitingOrder: 0,
+  }
 
-  try {
-    cashbackResult = await dependencies.reconcileCashback(env)
-  } catch {
-    return {
-      ...emptyDiscoverySummary('cashback_reconciliation_failed'),
-      ordersFetched: orderSyncResult.recordsFetched,
-      eligibleOrders: orderSyncResult.eligibleRecords,
-      ordersUpserted: orderSyncResult.recordsUpserted,
-      awaitingClaimsChecked: claimResolutionResult.processed,
-      claimsResolvedToPending: claimResolutionResult.movedToPending,
-      claimsCancelled: claimResolutionResult.movedToCancelled,
-      claimsExpiredUnverified:
-        claimResolutionResult.movedToExpiredUnverified,
-      claimsStillAwaiting:
-        claimResolutionResult.remainedAwaitingOrder,
+  if (workState.awaitingClaims) {
+    try {
+      claimResolutionResult = await dependencies.resolveClaims(env)
+    } catch {
+      return {
+        ...emptyDiscoverySummary('claim_resolution_failed'),
+        ordersFetched: orderSyncResult.recordsFetched,
+        eligibleOrders: orderSyncResult.eligibleRecords,
+        ordersUpserted: orderSyncResult.recordsUpserted,
+      }
+    }
+  }
+
+  let cashbackResult = emptyCashbackResult()
+
+  if (workState.pendingClaims || workState.pendingCashbackItems || claimResolutionResult.movedToPending > 0) {
+    try {
+      cashbackResult = await dependencies.reconcileCashback(env)
+    } catch {
+      return {
+        ...emptyDiscoverySummary('cashback_reconciliation_failed'),
+        ordersFetched: orderSyncResult.recordsFetched,
+        eligibleOrders: orderSyncResult.eligibleRecords,
+        ordersUpserted: orderSyncResult.recordsUpserted,
+        awaitingClaimsChecked: claimResolutionResult.processed,
+        claimsResolvedToPending: claimResolutionResult.movedToPending,
+        claimsCancelled: claimResolutionResult.movedToCancelled,
+        claimsExpiredUnverified:
+          claimResolutionResult.movedToExpiredUnverified,
+        claimsStillAwaiting:
+          claimResolutionResult.remainedAwaitingOrder,
+      }
     }
   }
 
@@ -241,6 +317,32 @@ async function runLifecycleReconciliationJob(
 
   if (!orderSyncResult.aliExpressCallSuccessful) {
     return emptyLifecycleSummary('order_sync_failed')
+  }
+
+  let workState: ScheduledOrderWorkState
+  try {
+    workState = await dependencies.inspectWork(env)
+  } catch {
+    return {
+      ...emptyLifecycleSummary('claim_reconciliation_failed'),
+      ordersFetched: orderSyncResult.recordsFetched,
+      eligibleOrders: orderSyncResult.eligibleRecords,
+      ordersUpserted: orderSyncResult.recordsUpserted,
+    }
+  }
+
+  if (!workState.pendingClaims && !workState.pendingCashbackItems) {
+    return {
+      ...cashbackSummary(emptyCashbackResult(), orderSyncResult),
+      jobSuccessful: true,
+      failure: null,
+      ordersFetched: orderSyncResult.recordsFetched,
+      eligibleOrders: orderSyncResult.eligibleRecords,
+      ordersUpserted: orderSyncResult.recordsUpserted,
+      pendingClaimsChecked: 0,
+      claimsCancelled: orderSyncResult.reconciliation?.claimsCancelled ?? 0,
+      claimsStillPending: 0,
+    }
   }
 
   let claimReconciliationResult: ReconcilePendingClaimsResult

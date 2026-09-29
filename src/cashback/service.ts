@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import {
   affiliateOrders,
@@ -39,6 +39,10 @@ export async function reconcileCashbackItems(
     .select({
       id: cashbackClaims.id,
       orderId: cashbackClaims.orderId,
+      eligibleSubOrderCount: sql<number>`(
+        select count(*)::int from ${affiliateOrders}
+        where ${affiliateOrders.orderId} = ${cashbackClaims.orderId}
+      )`,
     })
     .from(cashbackClaims)
     .where(eq(cashbackClaims.status, 'pending'))
@@ -53,10 +57,7 @@ export async function reconcileCashbackItems(
     settlementIssues: 0,
   }
   for (const claim of pendingClaims) {
-    const eligibleSubOrders = await db.select({ id: affiliateOrders.subOrderId })
-      .from(affiliateOrders)
-      .where(eq(affiliateOrders.orderId, claim.orderId))
-    result.eligibleSubOrdersProcessed += eligibleSubOrders.length
+    result.eligibleSubOrdersProcessed += claim.eligibleSubOrderCount
     const reconciled = await reconcileStoredParentOrder(claim.orderId, env)
     if (!reconciled) continue
     result.itemsCreated += reconciled.itemsCreated
@@ -66,9 +67,9 @@ export async function reconcileCashbackItems(
     result.settlementIssues += reconciled.settlementIssues
   }
 
-  const refreshed = await db.select({ id: cashbackItems.id }).from(cashbackItems)
+  const [refreshed] = await db.select({ count: sql<number>`count(*)::int` }).from(cashbackItems)
     .where(eq(cashbackItems.state, 'pending'))
-  result.itemsRemainingPending = refreshed.length
+  result.itemsRemainingPending = refreshed?.count ?? 0
 
   return result
 }

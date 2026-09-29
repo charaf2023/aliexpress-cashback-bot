@@ -25,12 +25,14 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
       const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean).map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
       return Object.fromEntries(fields.map((field, index) => {
         const value = values[index] ?? ''
-        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review'].includes(field) ? value === 't' : value]
+        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review','awaiting_claims','pending_claims','pending_cashback_items'].includes(field) ? value === 't' : value]
       }))
     }) }
   },
 }) }))
 import { createWithdrawalRequest } from '../../src/withdrawals/service'
+import { inspectScheduledOrderWork } from '../../src/jobs/order-sync'
+import { deliverCustomerNotifications } from '../../src/notifications/service'
 import { getOrderDetail, getWithdrawalDetail, listOrders, listWithdrawals } from './read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
@@ -135,6 +137,18 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   }, 30000)
   beforeEach(() => {
     query(fixture)
+  })
+  it('executes the scheduled-work and empty-notification fast paths against PostgreSQL', async () => {
+    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used', CUSTOMER_COMMISSION_SHARE_PERCENT: '30' }))
+      .resolves.toEqual({ awaitingClaims: true, pendingClaims: false, pendingCashbackItems: false })
+    query("update cashback_claims set status='pending' where id=1;")
+    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used', CUSTOMER_COMMISSION_SHARE_PERCENT: '30' }))
+      .resolves.toEqual({ awaitingClaims: false, pendingClaims: true, pendingCashbackItems: false })
+    query("update cashback_claims set status='cancelled' where id=1;")
+    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used', CUSTOMER_COMMISSION_SHARE_PERCENT: '30' }))
+      .resolves.toEqual({ awaitingClaims: false, pendingClaims: false, pendingCashbackItems: false })
+    await expect(deliverCustomerNotifications({ DATABASE_URL: 'never-used', TELEGRAM_BOT_TOKEN: 'not-used' }))
+      .resolves.toEqual({ sent: 0, pending: 0 })
   })
   it('changes only request processing fields, preserving exact amounts and reservation', () => {
     const before = query("select md5(string_agg(row_to_json(ci)::text,'|' order by id)) from public.cashback_items ci;").output

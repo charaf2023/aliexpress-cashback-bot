@@ -171,7 +171,8 @@ export async function deliverCustomerNotifications(
   limit = 10,
 ): Promise<{ sent: number; pending: number }> {
   const db = createDatabase(env)
-  const claimed = await db.execute<{ id: number; telegram_user_id: string; payload: string; attempt_count: number }>(sql`
+  type ClaimedNotification = { id: number; telegram_user_id: string; payload: string; attempt_count: number }
+  const batch = await db.execute<{ claimed: ClaimedNotification[]; pending: number }>(sql`
     with candidates as (
       select id from customer_notification_outbox
       where (status = 'pending' and available_at <= now())
@@ -185,13 +186,25 @@ export async function deliverCustomerNotifications(
       from candidates c
       where n.id = c.id
       returning n.id, n.user_id, n.payload, n.attempt_count
+    ), claimed as (
+      select updated.id, u.telegram_user_id, updated.payload, updated.attempt_count
+      from updated inner join users u on u.id = updated.user_id
     )
-    select updated.id, u.telegram_user_id, updated.payload
-    from updated inner join users u on u.id = updated.user_id
+    select
+      coalesce(jsonb_agg(to_jsonb(claimed) order by claimed.id)
+        filter (where claimed.id is not null), '[]'::jsonb) as claimed,
+      (select count(*)::int from customer_notification_outbox
+        where status in ('pending', 'sending')) as pending
+    from claimed
   `)
+  const batchRow = batch.rows[0]
+  const claimed = Array.isArray(batchRow?.claimed) ? batchRow.claimed : []
+  if (claimed.length === 0) {
+    return { sent: 0, pending: Number(batchRow?.pending ?? 0) }
+  }
   const transport = createTelegramClient(env)
   let sent = 0
-  for (const row of claimed.rows) {
+  for (const row of claimed) {
     try {
       const payload = JSON.parse(row.payload) as CustomerNotification
       const rendered = renderNotification(payload)

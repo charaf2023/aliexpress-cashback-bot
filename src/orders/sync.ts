@@ -1,4 +1,3 @@
-import { count } from 'drizzle-orm'
 import {
   getAffiliateOrders,
   listAffiliateOrders,
@@ -9,11 +8,8 @@ import {
 } from '../aliexpress/affiliate-orders'
 import type { AliExpressEnv } from '../aliexpress/client'
 import type { CashbackBusinessEnv } from '../cashback/config'
-import { createDatabase, type DatabaseEnv } from '../db/client'
-import {
-  affiliateOrders,
-  type NewAffiliateOrder,
-} from '../db/schema'
+import type { DatabaseEnv } from '../db/client'
+import type { NewAffiliateOrder } from '../db/schema'
 import {
   reconcileNormalizedParentOrders,
   type OrderReconciliationResult,
@@ -41,7 +37,6 @@ export interface OrderSyncResult {
   recordsFetched: number
   eligibleRecords: number
   recordsUpserted: number
-  rowCountAfterSync: number
   reconciliation: {
     claimsResolvedToPending: number
     claimsCancelled: number
@@ -320,7 +315,6 @@ export async function syncAffiliateOrderQueries(
     syncTime,
     dependencies,
   )
-  const db = createDatabase(env)
   const eligibleOrders = [...fetched.eligibleBySubOrderId.values()]
   let recordsUpserted = 0
   const reconciliation = {
@@ -359,16 +353,11 @@ export async function syncAffiliateOrderQueries(
     }
   }
 
-  const [countResult] = await db
-    .select({ rowCount: count() })
-    .from(affiliateOrders)
-
   return {
     aliExpressCallSuccessful: true,
     recordsFetched: fetched.recordsFetched,
     eligibleRecords: fetched.eligibleRecords,
     recordsUpserted,
-    rowCountAfterSync: countResult?.rowCount ?? 0,
     reconciliation,
   }
 }
