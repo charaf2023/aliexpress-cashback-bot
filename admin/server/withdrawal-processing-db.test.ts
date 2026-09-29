@@ -1091,7 +1091,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     query('alter table order_reconciliation_api.order_reconciliation_events drop constraint test_order_audit_failure;')
   })
 
-  it('serializes reconciliation with funding and cannot produce a reversed funded item', async () => {
+  it('serializes manual/shared reconciliation with funding and cannot produce a reversed funded item', async () => {
     resetOrderReconciliationFixture()
     query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
     query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z'))
@@ -1105,14 +1105,14 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       commit;`
     await Promise.all([
       concurrentQuery(funding),
-      concurrentQuery(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z')),
+      concurrentQuery(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z',{source:'manual_future'})),
     ])
     const state=query('select state from cashback_items;').output
     const mappings=query('select count(*) from funding_batch_items;').output
     expect(['reversed|0','available|1']).toContain(`${state}|${mappings}`)
   })
 
-  it('serializes provider reversal with withdrawal reservation and preserves committed cashback', async () => {
+  it('serializes manual/shared provider reversal with withdrawal reservation and preserves committed cashback', async () => {
     resetOrderReconciliationFixture()
     query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
     query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z'))
@@ -1126,7 +1126,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       commit;`
     await Promise.all([
       concurrentQuery(reservation),
-      concurrentQuery(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z')),
+      concurrentQuery(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z',{source:'manual_future'})),
     ])
     expect(query('select state from cashback_items;').output).toBe('reserved_for_withdrawal')
     expect(query('select count(*) from withdrawal_request_items;').output).toBe('1')
