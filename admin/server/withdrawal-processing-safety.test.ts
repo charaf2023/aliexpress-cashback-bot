@@ -19,6 +19,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/retry',
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/request-replacement',
       '/api/admin/actions/withdrawals/:withdrawalId/finalize-paid',
+      '/api/admin/actions/orders/:orderId/resync',
     ])
   })
   it('hardens the isolated function and grants only minimal column DML to the NOLOGIN owner', () => {

@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
 import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
+import type { AliExpressEnv } from '../src/aliexpress/client'
 import { verifyAccessJwt, verifyRecentAccessAuthentication, type AccessConfig, type AccessIdentity } from './server/auth'
 import { actorFromAccessIdentity, hasCapability, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor } from './server/action-security'
 import { acknowledgeFailedNotification, retryFailedNotification } from './server/notification-actions'
@@ -17,6 +18,7 @@ import { markAllocationFailed, parseMarkAllocationFailedBody } from './server/al
 import { parseRetryFailedAllocationBody, retryFailedAllocation } from './server/allocation-retry'
 import { enqueueReplacementNotification, parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
 import { finalizeWithdrawalPaid, parseFinalizeWithdrawalBody } from './server/withdrawal-finalization'
+import { parseOrderResyncBody, resyncKnownOrder } from './server/order-resync'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -25,7 +27,11 @@ import {
   type AdminReadEnv, type PageInput,
 } from './server/read-service'
 
-interface AdminBindings extends AdminReadEnv, AccessConfig { ASSETS: Fetcher; ADMIN_ACTIONS_DATABASE_URL?: string }
+interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv {
+  ASSETS: Fetcher
+  ADMIN_ACTIONS_DATABASE_URL?: string
+  ALIEXPRESS_TRACKING_ID?: string
+}
 interface AdminVariables { accessIdentity: AccessIdentity; actionActor: AdminActor }
 type AdminApp = Hono<{ Bindings: AdminBindings; Variables: AdminVariables }>
 
@@ -620,6 +626,67 @@ export function createAdminApp(
       return c.json({ error:'unavailable' },503)
     }
   })
+  app.post('/api/admin/actions/orders/:orderId/resync', async (c) => {
+    c.header('Cache-Control', 'no-store, private')
+    const actor = c.get('actionActor')
+    const orderId = parseAliExpressOrderId(c.req.param('orderId'))
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
+    const actorCapability = actor.roles.join(',') || 'read_only'
+    if (!hasCapability(actor, 'order_resync')) {
+      logAdminOperationalEvent({ event:'order.resync', requestId, orderId:orderId ?? undefined, outcome:'forbidden', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({ error: 'forbidden' }, 403)
+    }
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    if (!orderId) return c.json({ error: 'invalid_request' }, 400)
+    let body: unknown
+    try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    const parsed = parseOrderResyncBody(body)
+    if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+    try {
+      await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env)
+    } catch {
+      logAdminOperationalEvent({ event:'order.resync', requestId, orderId, outcome:'recent_auth_required', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({ error:'recent_auth_required' }, 403)
+    }
+    try {
+      const result = await resyncKnownOrder({
+        orderId, actorSubject: actor.subject, actorEmail: actor.email,
+        requestId, body: parsed,
+      }, c.env)
+      const outcome = result.resultCode === 'UPDATED' ? 'success'
+        : result.resultCode === 'NO_CHANGE' ? 'no_change'
+          : result.resultCode === 'NEEDS_FINANCIAL_RECONCILIATION' ? 'needs_review'
+            : result.resultCode === 'STALE_PROVIDER_RESPONSE' ? 'stale'
+              : result.resultCode === 'RATE_LIMITED' ? 'rate_limited'
+                : result.resultCode === 'MALFORMED_PROVIDER_RESPONSE' ? 'malformed'
+                  : result.resultCode === 'PROVIDER_UNAVAILABLE' ? 'unavailable'
+                    : result.resultCode === 'COOLDOWN' ? 'cooldown'
+                      : result.resultCode === 'NOT_FOUND' ? 'not_found' : 'conflict'
+      logAdminOperationalEvent({ event:'order.resync', requestId, orderId, outcome, durationMs:Date.now()-startedAt, actorCapability })
+      const response = {
+        status: result.resultCode, orderId, replayed: result.replayed,
+        cooldownUntil: result.cooldownUntil,
+        claimBefore: result.claimBefore ?? null, claimAfter: result.claimAfter ?? null,
+        changedOrderCount: result.changedOrderCount ?? 0,
+        itemsCreated: result.itemsCreated ?? 0, itemsSettled: result.itemsSettled ?? 0,
+        itemsCancelled: result.itemsCancelled ?? 0, itemsReversed: result.itemsReversed ?? 0,
+        settlementIssues: result.settlementIssues ?? 0,
+        warnings: result.warnings ?? [], changedFields: result.changedFields ?? [],
+      }
+      if (result.resultCode === 'IN_PROGRESS') return c.json({ ...response, error:'conflict' }, 409)
+      if (result.resultCode === 'COOLDOWN') return c.json({ ...response, error:'cooldown' }, 429)
+      if (result.resultCode === 'RATE_LIMITED') return c.json({ ...response, error:'rate_limited' }, 429)
+      if (result.resultCode === 'PROVIDER_UNAVAILABLE') return c.json({ ...response, error:'provider_unavailable' }, 503)
+      if (result.resultCode === 'MALFORMED_PROVIDER_RESPONSE') return c.json({ ...response, error:'malformed_provider_response' }, 502)
+      if (result.resultCode === 'IDENTITY_CONFLICT') return c.json({ ...response, error:'identity_conflict' }, 409)
+      return c.json(response)
+    } catch {
+      logAdminOperationalEvent({ event:'order.resync', requestId, orderId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({ error:'unavailable' }, 503)
+    }
+  })
   app.get('/api/admin/withdrawal-methods', async (c) => {
     try {
       const actor = actorFromAccessIdentity(c.get('accessIdentity'))
@@ -693,7 +760,12 @@ export function createAdminApp(
   app.get('/api/admin/orders/:orderId', async (c) => {
     const orderId = parseAliExpressOrderId(c.req.param('orderId'))
     if (!orderId) return c.json({ error: 'invalid_request' }, 400)
-    try { const detail = await getOrderDetail(orderId, c.env); return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404) }
+    try {
+      const detail = await getOrderDetail(orderId, c.env)
+      if (!detail) return c.json({ error: 'not_found' }, 404)
+      const actor = actorFromAccessIdentity(c.get('accessIdentity'))
+      return c.json({ ...detail, canResync: hasCapability(actor, 'order_resync') })
+    }
     catch { console.error('Admin order detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/withdrawals', async (c) => {

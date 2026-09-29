@@ -6,7 +6,7 @@ const source = (path: string) => readFileSync(resolve(path), 'utf8')
 const migration = source('drizzle/0036_shared_order_reconciliation.sql')
 
 describe('shared order reconciliation safety boundary', () => {
-  it('is one hardened procedure with no manual admin route', () => {
+  it('is one hardened shared procedure used by the single manual admin route', () => {
     expect(migration).toContain('CREATE FUNCTION order_reconciliation_api.reconcile_parent_order')
     expect(migration).toContain('SECURITY DEFINER')
     expect(migration).toContain('SET search_path = pg_catalog, order_reconciliation_api')
@@ -15,7 +15,7 @@ describe('shared order reconciliation safety boundary', () => {
     expect(migration).not.toMatch(/\bEXECUTE\s+(?:format|'|")/i)
     expect(migration).toMatch(/REVOKE ALL ON FUNCTION[\s\S]+FROM PUBLIC, admin_actions, admin_readonly, bot_replacement_actions/)
     const worker = source('admin/worker.ts')
-    expect(worker).not.toMatch(/app\.post\(['"]\/api\/admin\/actions\/orders\/.*resync/i)
+    expect(worker.match(/app\.post\(['"]\/api\/admin\/actions\/orders\/:orderId\/resync/g)).toHaveLength(1)
   })
 
   it('allows only provisional cashback mutations and preserves settled snapshots', () => {
@@ -51,13 +51,13 @@ describe('shared order reconciliation safety boundary', () => {
     expect(source('src/orders/reconciliation.ts')).not.toMatch(/parseFloat|toFixed|Math\.round/)
   })
 
-  it('adds safe consistency fields without exposing a mutation control', () => {
+  it('adds safe consistency fields and a guarded finance-only control', () => {
     const readModel = source('admin/server/read-service.ts')
     const app = source('admin/app/AdminApp.tsx')
     expect(readModel).toContain('Provider reversal requires financial reconciliation')
     expect(readModel).toContain('financialLockLevel')
     expect(readModel).toContain('lastSyncedAt')
     expect(app).toContain('Exact parent or sub-order ID')
-    expect(app).not.toMatch(/Resync order|Re-check order/i)
+    expect(app).toContain('OrderResyncAction')
   })
 })

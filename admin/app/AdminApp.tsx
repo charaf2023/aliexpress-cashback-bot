@@ -4,6 +4,7 @@ import { adminGet, adminPost, AdminApiError, type PageResult } from './api'
 import { StartWithdrawalProcessing } from './StartWithdrawalProcessing'
 import { RejectWithdrawal } from './RejectWithdrawal'
 import { WithdrawalMethodsPage } from './WithdrawalMethodsPage'
+import { OrderResyncAction } from './OrderResyncAction'
 import {
   WithdrawalAllocationsPanel,
   type WithdrawalAllocationSummaryView,
@@ -153,13 +154,20 @@ function OrdersPage() {
   </>
 }
 
-interface OrderDetail { orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; items:Array<{number:number;subOrderId:string;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null;parentOrderId:string|null;firstSeenAt:string|null;lastSyncedAt:string|null;fundingState:string|null;withdrawalState:string|null;financialLockLevel:string;consistencyWarnings:string[]}> }
+interface OrderDetail {
+  orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; canResync:boolean; manualResyncAvailableAt:string|null
+  items:Array<{number:number;subOrderId:string;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null;parentOrderId:string|null;firstSeenAt:string|null;lastSyncedAt:string|null;fundingState:string|null;withdrawalState:string|null;financialLockLevel:string;consistencyWarnings:string[]}>
+  resyncHistory:Array<{startedAt:string;completedAt:string|null;actor:string;actorRole:string;requestId:string;reason:string;resultCode:string;claimBefore:string|null;claimAfter:string|null;changedOrderCount:number;itemsCreated:number;itemsSettled:number;itemsCancelled:number;itemsReversed:number;settlementIssues:number;warnings:string[];changedFields:string[]}>
+}
 function OrderDetailPage(){
   const {orderId=''}=useParams()
-  const state=useApi<OrderDetail>(`/api/admin/orders/${encodeURIComponent(orderId)}`)
+  const [refreshKey,setRefreshKey]=useState(0)
+  const [message,setMessage]=useState('')
+  const state=useApi<OrderDetail>(`/api/admin/orders/${encodeURIComponent(orderId)}`,refreshKey)
   return <>
     <Breadcrumb to="/orders" label="Back to Orders" />
-    <PageHeading title="Order detail" description="Read-only parent claim and cashback item states."/>
+    <PageHeading title="Order detail" description="Parent claim, cashback state, and guarded provider reconciliation."/>
+    {message&&<section className="notice" role="status">{message}</section>}
     <AsyncState state={state}>{(data)=><>
       <DetailGrid items={[
         ['Parent Order ID',data.orderId],
@@ -169,10 +177,18 @@ function OrderDetailPage(){
         ['Updated',formatAdminDate(data.updatedAt)],
         ['Items',String(data.items.length)],
       ]}/>
+      <OrderResyncAction orderId={data.orderId} canResync={data.canResync}
+        availableAt={data.manualResyncAvailableAt}
+        onRefresh={(text)=>{setMessage(text);setRefreshKey((value)=>value+1)}}/>
       {data.items.length === 0 ? <Empty title="No cashback items" description="AliExpress has not reported an eligible cashback item for this claim."/> :
         <DataTable heads={['Item','Sub-order','Provider status','Cashback state','Customer amount','Funding','Withdrawal','Financial lock','Last synchronized','Consistency']}>
           {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td>{item.subOrderId}</td><td>{item.aliExpressStatus??EMPTY_VALUE}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.sourceCurrency)}</td><td>{item.fundingState??EMPTY_VALUE}</td><td>{item.withdrawalState??EMPTY_VALUE}</td><td>{item.financialLockLevel}</td><td>{formatAdminDate(item.lastSyncedAt)}</td><td>{item.consistencyWarnings.length?item.consistencyWarnings.join('; '):'Healthy'}</td></tr>)}
         </DataTable>}
+      <section className="status-panel block"><h2>Manual re-check history</h2>
+        {data.resyncHistory.length===0?<InlineEmpty text="No manual order re-check has been recorded."/>:<DataTable heads={['Started','Result','Actor','Reason','Claim change','Changed fields','Warnings','Reference']}>
+          {data.resyncHistory.map((entry)=><tr key={entry.requestId}><td>{formatAdminDate(entry.startedAt)}</td><td>{entry.resultCode.replaceAll('_',' ')}</td><td>{entry.actor}</td><td>{entry.reason}</td><td>{entry.claimBefore??EMPTY_VALUE} → {entry.claimAfter??EMPTY_VALUE}</td><td>{entry.changedFields.join(', ')||EMPTY_VALUE}</td><td>{entry.warnings.join(', ')||EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
+        </DataTable>}
+      </section>
     </>}</AsyncState>
   </>
 }

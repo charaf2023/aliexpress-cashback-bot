@@ -18,7 +18,9 @@ describe('admin action security foundation', () => {
   it('maps capabilities to explicit roles', () => {
     const actor = actorFromAccessIdentity({ subject: 'sub', email: null, groups: ['finance'], issuedAt: null })
     expect(hasCapability(actor, 'withdrawal_pay')).toBe(true)
-    expect(hasCapability(actor, 'order_resync')).toBe(false)
+    expect(hasCapability(actor, 'order_resync')).toBe(true)
+    const operations = actorFromAccessIdentity({ subject: 'sub', email: null, groups: ['operations'], issuedAt: null })
+    expect(hasCapability(operations, 'order_resync')).toBe(false)
   })
   it('rejects HTTP requests without origin, JSON, and double-submit CSRF', () => {
     const base = { method: 'POST', headers: { 'content-type': 'application/json' } }

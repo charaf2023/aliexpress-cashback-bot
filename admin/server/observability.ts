@@ -1,10 +1,11 @@
 export interface AdminOperationalLog {
-  event: 'notification.detail' | 'notification.audit' | 'notification.retry' | 'notification.acknowledge' | 'withdrawal.start_processing' | 'withdrawal.reject' | 'withdrawal.allocation.destination_reveal' | 'withdrawal.allocation.mark_paid_usdt' | 'withdrawal.allocation.mark_paid_mobile' | 'withdrawal.allocation.mark_failed' | 'withdrawal.allocation.retry_failed' | 'withdrawal.allocation.replacement_requested' | 'withdrawal.finalize_paid'
+  event: 'notification.detail' | 'notification.audit' | 'notification.retry' | 'notification.acknowledge' | 'withdrawal.start_processing' | 'withdrawal.reject' | 'withdrawal.allocation.destination_reveal' | 'withdrawal.allocation.mark_paid_usdt' | 'withdrawal.allocation.mark_paid_mobile' | 'withdrawal.allocation.mark_failed' | 'withdrawal.allocation.retry_failed' | 'withdrawal.allocation.replacement_requested' | 'withdrawal.finalize_paid' | 'order.resync'
   requestId: string
   notificationId?: number
   withdrawalId?: number
   allocationId?: number
-  outcome: 'success' | 'duplicate' | 'not_found' | 'conflict' | 'already_acknowledged' | 'wrong_state' | 'forbidden' | 'recent_auth_required' | 'unavailable' | 'replacement_requested'
+  orderId?: string
+  outcome: 'success' | 'duplicate' | 'not_found' | 'conflict' | 'already_acknowledged' | 'wrong_state' | 'forbidden' | 'recent_auth_required' | 'unavailable' | 'replacement_requested' | 'no_change' | 'needs_review' | 'stale' | 'rate_limited' | 'malformed' | 'cooldown'
   durationMs: number
   actorCapability?: string
 }

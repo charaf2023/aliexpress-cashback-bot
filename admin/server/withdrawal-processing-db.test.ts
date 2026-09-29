@@ -104,7 +104,8 @@ function makeSplitProcessingFixture(type: 'usdt_wallet' | 'mobile_topup' = 'usdt
 const fixture = `
 truncate public.users cascade;
 delete from public.affiliate_orders;
-truncate admin_actions_api.admin_action_audit, admin_actions_api.admin_action_idempotency;
+truncate admin_actions_api.order_resync_attempts, admin_actions_api.admin_action_audit,
+  admin_actions_api.admin_action_idempotency;
 insert into public.users(id,telegram_user_id) values(1,'SYNTHETIC-USER-1'),(2,'SYNTHETIC-USER-2');
 insert into public.cashback_claims(id,order_id,user_id) values(1,'SYNTHETIC-ORDER-1',1);
 insert into public.affiliate_orders(sub_order_id,order_id,order_status) values('SYNTHETIC-ITEM-1','SYNTHETIC-ORDER-1','Completed'),('SYNTHETIC-ITEM-2','SYNTHETIC-ORDER-1','Completed');
@@ -115,6 +116,53 @@ insert into public.withdrawal_requests(id,user_id,status,requested_amount_usd,pa
 values(1,1,'requested',5.1250003,'usdt_wallet','SYNTHETIC-NOT-A-WALLET','SYNTHETIC');
 insert into public.withdrawal_request_items(withdrawal_request_id,cashback_item_id,cashback_amount_usd) values(1,1,3.1250001),(1,2,2.0000002);
 `
+const manualOrderId = '987654321098'
+function manualPayload(status: string, observedAt: string, commission: string | null = '10') {
+  return JSON.stringify([{
+    subOrderId:'123456789012', orderId:manualOrderId, trackingId:'bot', orderPlatform:null,
+    shipToCountry:'DZ', orderStatus:status, productId:null, productTitle:null,
+    productCount:null, settledCurrency:'USD', paidAmount:'100', commissionRate:null,
+    estimatedPaidCommission:'10', estimatedFinishedCommission:commission,
+    finishedAmount:null, paidTime:null, finishedTime:null,
+    completedSettlementTime:null, createdTime:null, observedAt,
+  }]).replace(/'/g,"''")
+}
+function resetManualOrderFixture(itemState = 'pending') {
+  query(`truncate public.users cascade;
+    delete from public.affiliate_orders;
+    truncate public.funding_batches cascade;
+    truncate order_reconciliation_api.order_reconciliation_events;
+    truncate admin_actions_api.order_resync_attempts,
+      admin_actions_api.admin_action_audit,
+      admin_actions_api.admin_action_idempotency restart identity;
+    insert into public.users(id,telegram_user_id) values(1,'SYNTHETIC-USER-1');
+    insert into public.cashback_claims(id,order_id,user_id,status)
+      values(1,'${manualOrderId}',1,'pending');
+    insert into public.affiliate_orders(sub_order_id,order_id,tracking_id,ship_to_country,order_status,
+      settled_currency,paid_amount,estimated_paid_commission,estimated_finished_commission,last_synced_at)
+      values('123456789012','${manualOrderId}','bot','DZ','Payment Completed','USD',100,10,10,'2026-09-20T09:00:00Z');
+    insert into public.cashback_items(id,claim_id,sub_order_id,state,customer_share_bps,
+      source_currency,source_commission,cashback_amount)
+      values(1,1,'123456789012','${itemState}',3000,
+        ${itemState === 'pending' ? 'null,null,null' : "'USD',10,3"});`)
+}
+function prepareManualResync(key = 'manual-resync-key-0001', actor = 'finance-actor') {
+  const output = query(`set role admin_actions;
+    select result_code || '|' || attempt_id::text
+    from admin_actions_api.prepare_order_resync('${manualOrderId}','${actor}',
+      'finance@example.invalid','finance','manual-request','${key}',
+      'Customer reported stale order status',true);`).output
+  const [resultCode, id] = output.split('|')
+  return { resultCode, attemptId:Number(id) }
+}
+function completeManualResync(attemptId: number, status: string, observedAt: string,
+  actor = 'finance-actor', requestId = 'manual-request', commission: string | null = '10') {
+  const hash = 'a'.repeat(64)
+  return `set role admin_actions;
+    select result_code from admin_actions_api.complete_order_resync(
+      ${attemptId},'${actor}','${requestId}','${observedAt}'::timestamptz,
+      'bot','DZ',3000,'${hash}','${manualPayload(status,observedAt,commission)}'::jsonb);`
+}
 suite('isolated PostgreSQL withdrawal processing', () => {
   beforeAll(() => {
     directory = mkdtempSync(join(tmpdir(), 'cashback-withdrawal-test-'))
@@ -827,7 +875,9 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       update public.cashback_claims set user_id=1;
       delete from admin_actions_api.withdrawal_allocation_payouts; delete from admin_actions_api.withdrawal_allocation_supersessions;
       delete from admin_actions_api.withdrawal_allocation_replacement_requests; delete from public.customer_notification_outbox;
-      truncate admin_actions_api.admin_action_audit, admin_actions_api.admin_action_idempotency;
+    truncate admin_actions_api.order_resync_attempts,
+      admin_actions_api.admin_action_audit,
+      admin_actions_api.admin_action_idempotency;
       update public.cashback_items set state='reserved_for_withdrawal',cashback_amount=case when id=1 then 5.00 else 5.27 end;
       update public.affiliate_orders set order_status='Completed';
       insert into public.withdrawal_requests(id,user_id,status,allocation_model,requested_amount_usd,payout_method,processing_at,updated_at)
@@ -914,6 +964,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   function resetOrderReconciliationFixture(parentOrderId = 'ORDER-RECON-1', claimStatus = 'awaiting_order') {
     query(`truncate public.users cascade;
       delete from public.affiliate_orders;
+      truncate public.funding_batches cascade;
       truncate order_reconciliation_api.order_reconciliation_events;
       insert into public.users(id,telegram_user_id) values(1,'ORDER-TEST-CUSTOMER');
       insert into public.cashback_claims(id,order_id,user_id,status)
@@ -1080,6 +1131,99 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query('select state from cashback_items;').output).toBe('reserved_for_withdrawal')
     expect(query('select count(*) from withdrawal_request_items;').output).toBe('1')
     expect(query("select warnings::text from order_reconciliation_api.order_reconciliation_events order by id desc limit 1;").output).toContain('provider_invalid_committed_cashback')
+  })
+
+  it('manually re-checks an unchanged known order through the shared boundary', () => {
+    resetManualOrderFixture()
+    const prepared = prepareManualResync()
+    expect(prepared.resultCode).toBe('ready')
+    expect(query(completeManualResync(prepared.attemptId,'Payment Completed','2026-09-20T10:00:00Z')).output).toBe('NO_CHANGE')
+    expect(query("select count(*) from order_reconciliation_api.order_reconciliation_events where source='manual_future';").output).toBe('1')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='order.resync' and outcome='completed';").output).toBe('1')
+    expect(query('select count(*) from customer_notification_outbox;').output).toBe('0')
+  })
+
+  it('applies provisional settlement and invalid/reversal transitions with atomic notifications', () => {
+    resetManualOrderFixture()
+    let prepared = prepareManualResync('manual-resync-key-0002')
+    expect(query(completeManualResync(prepared.attemptId,'Completed Settlement','2026-09-20T10:00:00Z')).output).toBe('UPDATED')
+    expect(query('select state from cashback_items;').output).toBe('settled_waiting_withdrawal')
+    expect(query("select count(*) from customer_notification_outbox where event_type='order_settled';").output).toBe('1')
+
+    query("update admin_actions_api.order_resync_attempts set started_at=started_at-interval '2 minutes';")
+    prepared = prepareManualResync('manual-resync-key-0003')
+    expect(query(completeManualResync(prepared.attemptId,'Invalid','2026-09-20T11:00:00Z')).output).toBe('UPDATED')
+    expect(query('select state from cashback_items;').output).toBe('reversed')
+    expect(query("select count(*) from customer_notification_outbox where event_type='order_invalid';").output).toBe('1')
+  })
+
+  it.each(['available','reserved_for_withdrawal','paid'])('protects %s cashback from provider reversal', state => {
+    resetManualOrderFixture(state)
+    query("insert into funding_batches(id,status,currency,net_received_amount,received_at,eligibility_cutoff_at) values(1,'confirmed','USD',3,now(),now()); insert into funding_batch_items(funding_batch_id,cashback_item_id,cashback_amount,currency) values(1,1,3,'USD');")
+    if (state === 'reserved_for_withdrawal' || state === 'paid') {
+      query(`insert into withdrawal_requests(id,user_id,status,requested_amount_usd,payout_method${state === 'paid' ? ',paid_at' : ''}) values(1,1,'${state === 'paid' ? 'paid' : 'processing'}',3,'usdt_wallet'${state === 'paid' ? ',now()' : ''}); insert into withdrawal_request_items(withdrawal_request_id,cashback_item_id,cashback_amount_usd) values(1,1,3);`)
+    }
+    const prepared = prepareManualResync('manual-protected-'+state.padEnd(16,'x'))
+    expect(query(completeManualResync(prepared.attemptId,'Invalid','2026-09-20T10:00:00Z')).output).toBe('NEEDS_FINANCIAL_RECONCILIATION')
+    expect(query('select state from cashback_items;').output).toBe(state)
+    expect(query('select cashback_amount::text from cashback_items;').output).toBe('3')
+  })
+
+  it('returns the stored result for replay and enforces cooldown before another provider fetch', () => {
+    resetManualOrderFixture()
+    const prepared = prepareManualResync()
+    query(completeManualResync(prepared.attemptId,'Payment Completed','2026-09-20T10:00:00Z'))
+    expect(prepareManualResync()).toEqual({ resultCode:'duplicate', attemptId:prepared.attemptId })
+    const cooldown = prepareManualResync('manual-resync-key-0004','other-finance-actor')
+    expect(cooldown.resultCode).toBe('cooldown')
+    expect(query("select count(*) from order_reconciliation_api.order_reconciliation_events where source='manual_future';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox;").output).toBe('0')
+  })
+
+  it('serializes concurrent completion replay and creates one reconciliation event', async () => {
+    resetManualOrderFixture()
+    const prepared = prepareManualResync()
+    const call = completeManualResync(prepared.attemptId,'Completed Settlement','2026-09-20T10:00:00Z')
+    const results = await Promise.all([concurrentQuery(call),concurrentQuery(call)])
+    expect(results.sort()).toEqual(['UPDATED','UPDATED'])
+    expect(query("select count(*) from order_reconciliation_api.order_reconciliation_events where source='manual_future';").output).toBe('1')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='order.resync';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where event_type='order_settled';").output).toBe('1')
+  })
+
+  it('rejects a stale manual observation after a newer scheduled reconciliation', () => {
+    resetManualOrderFixture()
+    const prepared = prepareManualResync()
+    query(`select * from order_reconciliation_api.reconcile_parent_order('${manualOrderId}',
+      '2026-09-20T12:00:00Z','bot','DZ',3000,'scheduled',
+      '${manualPayload('Buyer Confirmed Receipt','2026-09-20T12:00:00Z')}'::jsonb);`)
+    expect(query(completeManualResync(prepared.attemptId,'Payment Completed','2026-09-20T10:00:00Z')).output).toBe('STALE_PROVIDER_RESPONSE')
+    expect(query('select order_status from affiliate_orders;').output).toBe('Buyer Confirmed Receipt')
+  })
+
+  it('rolls back shared reconciliation, notification, audit, and idempotency completion together', () => {
+    resetManualOrderFixture()
+    const prepared = prepareManualResync()
+    query("alter table admin_actions_api.admin_action_audit add constraint test_manual_resync_audit_failure check (action_type <> 'order.resync') not valid;")
+    expect(query(completeManualResync(prepared.attemptId,'Completed Settlement','2026-09-20T10:00:00Z'),true).status).not.toBe(0)
+    expect(query('select order_status from affiliate_orders;').output).toBe('Payment Completed')
+    expect(query('select state from cashback_items;').output).toBe('pending')
+    expect(query('select count(*) from customer_notification_outbox;').output).toBe('0')
+    expect(query("select status from admin_actions_api.order_resync_attempts where id=1;").output).toBe('fetching')
+    query('alter table admin_actions_api.admin_action_audit drop constraint test_manual_resync_audit_failure;')
+  })
+
+  it('keeps manual resync privileges function-only and denies bot, read, and public roles', () => {
+    const prepareSignature='admin_actions_api.prepare_order_resync(text,text,text,text,text,text,text,boolean)'
+    const completeSignature='admin_actions_api.complete_order_resync(bigint,text,text,timestamptz,text,text,integer,text,jsonb)'
+    expect(query(`select has_function_privilege('admin_actions','${prepareSignature}','EXECUTE');`).output).toBe('t')
+    expect(query(`select has_function_privilege('admin_actions','${completeSignature}','EXECUTE');`).output).toBe('t')
+    expect(query(`select has_function_privilege('public','${completeSignature}','EXECUTE');`).output).toBe('f')
+    expect(query(`select has_function_privilege('admin_readonly','${completeSignature}','EXECUTE');`).output).toBe('f')
+    expect(query(`select has_function_privilege('bot_replacement_actions','${completeSignature}','EXECUTE');`).output).toBe('f')
+    expect(query("select has_table_privilege('admin_actions','public.affiliate_orders','INSERT,UPDATE,DELETE');").output).toBe('f')
+    expect(query("select has_table_privilege('admin_actions','public.cashback_items','INSERT,UPDATE,DELETE');").output).toBe('f')
+    expect(query("select has_table_privilege('admin_actions','admin_actions_api.order_resync_attempts','INSERT,UPDATE,DELETE');").output).toBe('f')
   })
 
   it('keeps the read and execution privilege boundaries narrow', () => {

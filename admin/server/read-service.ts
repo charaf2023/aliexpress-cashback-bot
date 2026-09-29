@@ -263,6 +263,20 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
     where c.order_id = ${orderId}
     order by ci.id
   `)
+  const resyncHistory = await db.execute<Record<string, unknown>>(sql`
+    select actor_email, actor_role, request_id, reason, result_code,
+      claim_before, claim_after, changed_order_count, items_created,
+      items_settled, items_cancelled, items_reversed, settlement_issues,
+      warnings, changed_fields, started_at, completed_at
+    from admin_actions_api.order_resync_action_safe
+    where parent_order_id = ${orderId}
+    order by started_at desc, request_id desc
+    limit 25
+  `)
+  const latestStartedAt = resyncHistory.rows[0]?.started_at
+  const manualResyncAvailableAt = latestStartedAt == null
+    ? null
+    : new Date(new Date(String(latestStartedAt)).getTime() + 60_000).toISOString()
   return {
     orderId: String(claim.order_id), customer: maskIdentifier(String(claim.telegram_user_id)),
     status: String(claim.status), submittedAt: iso(claim.claimed_at), updatedAt: iso(claim.updated_at),
@@ -283,6 +297,20 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
         settledAt: iso(row.settled_at), fundedAt: iso(row.funded_at), paidAt: iso(row.paid_at),
         cancelledAt: iso(row.cancelled_at), reversedAt: iso(row.reversed_at),
       },
+    })),
+    manualResyncAvailableAt,
+    resyncHistory: resyncHistory.rows.map((row) => ({
+      startedAt: requiredIso(row.started_at), completedAt: iso(row.completed_at),
+      actor: row.actor_email === null ? 'Authenticated finance admin' : String(row.actor_email),
+      actorRole: String(row.actor_role), requestId: String(row.request_id),
+      reason: String(row.reason), resultCode: row.result_code === null ? 'IN_PROGRESS' : String(row.result_code),
+      claimBefore: row.claim_before === null ? null : String(row.claim_before),
+      claimAfter: row.claim_after === null ? null : String(row.claim_after),
+      changedOrderCount: count(row.changed_order_count), itemsCreated: count(row.items_created),
+      itemsSettled: count(row.items_settled), itemsCancelled: count(row.items_cancelled),
+      itemsReversed: count(row.items_reversed), settlementIssues: count(row.settlement_issues),
+      warnings: Array.isArray(row.warnings) ? row.warnings.map(String) : [],
+      changedFields: Array.isArray(row.changed_fields) ? row.changed_fields.map(String) : [],
     })),
   }
 }

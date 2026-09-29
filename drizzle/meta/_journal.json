@@ -260,6 +260,13 @@
       "when": 1791374400000,
       "tag": "0036_shared_order_reconciliation",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1791460800000,
+      "tag": "0037_safe_single_order_resync",
+      "breakpoints": true
     }
   ]
 }

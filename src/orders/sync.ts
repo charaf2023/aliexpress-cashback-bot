@@ -162,36 +162,34 @@ function requiredString(value: unknown, fieldName: string): string {
 }
 
 function optionalInteger(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+  if (value === undefined || value === null || value === '') return null
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
     return value
   }
 
-  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
     const integerValue = Number(value)
-    return Number.isSafeInteger(integerValue) ? integerValue : null
+    if (Number.isSafeInteger(integerValue)) return integerValue
   }
-
-  return null
+  throw new Error('AliExpress order contains an invalid product count.')
 }
 
 function optionalDecimal(value: unknown): string | null {
-  if (typeof value === 'string') {
-    const decimalValue = value.trim()
-    return decimalValue.length > 0 ? decimalValue : null
+  if (value === undefined || value === null || value === '') return null
+  const decimalValue = typeof value === 'string'
+    ? value.trim()
+    : typeof value === 'number' && Number.isFinite(value) ? String(value) : ''
+  if (!/^(?:0|[1-9]\d{0,29})(?:\.\d{1,12})?$/.test(decimalValue)) {
+    throw new Error('AliExpress order contains an invalid exact decimal.')
   }
-
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return String(value)
-  }
-
-  return null
+  return decimalValue
 }
 
-function mapAffiliateOrder(
+export function normalizeAffiliateOrderObservation(
   order: AliExpressAffiliateOrder,
   lastSyncedAt: Date,
 ): NewAffiliateOrder {
-  return {
+  const normalized = {
     subOrderId: requiredString(order.sub_order_id, 'sub_order_id'),
     orderId: requiredString(order.order_id, 'order_id'),
     trackingId: optionalString(order.tracking_id),
@@ -219,6 +217,15 @@ function mapAffiliateOrder(
     createdTime: optionalString(order.created_time),
     lastSyncedAt,
   }
+  if (!['Payment Completed', 'Buyer Confirmed Receipt', 'Completed Settlement', 'Invalid'].includes(normalized.orderStatus)
+    || (normalized.productTitle?.length ?? 0) > 1000
+    || (normalized.productId?.length ?? 0) > 128
+    || (normalized.orderPlatform?.length ?? 0) > 64
+    || (normalized.settledCurrency?.length ?? 0) > 12
+    || (normalized.commissionRate?.length ?? 0) > 64) {
+    throw new Error('AliExpress order contains an unsupported structure or state.')
+  }
+  return normalized
 }
 
 async function fetchEligibleOrders(
@@ -279,7 +286,7 @@ async function fetchEligibleOrders(
         }
 
         eligibleRecords += 1
-        const mappedOrder = mapAffiliateOrder(order, syncTime)
+        const mappedOrder = normalizeAffiliateOrderObservation(order, syncTime)
         eligibleBySubOrderId.set(mappedOrder.subOrderId, mappedOrder)
       }
 
