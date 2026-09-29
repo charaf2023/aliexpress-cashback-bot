@@ -187,7 +187,7 @@ export async function deliverCustomerNotifications(
       where n.id = c.id
       returning n.id, n.user_id, n.payload, n.attempt_count
     ), claimed as (
-      select updated.id, u.telegram_user_id, updated.payload, updated.attempt_count
+      select updated.id, u.telegram_user_id, updated.payload
       from updated inner join users u on u.id = updated.user_id
     )
     select

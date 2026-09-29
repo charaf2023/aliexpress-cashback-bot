@@ -65,4 +65,25 @@ describe('notification delivery empty-work fast path', () => {
     expect(update).toHaveBeenCalledOnce()
     expect(select).toHaveBeenCalledOnce()
   })
+
+  it('preserves the existing retry outcome when delivery fails', async () => {
+    execute.mockResolvedValue({
+      rows: [{
+        claimed: [{
+          id: 8,
+          telegram_user_id: '101',
+          payload: JSON.stringify({ kind: 'expired', orderSuffix: '5678' }),
+        }],
+        pending: 1,
+      }],
+    })
+    sendMessage.mockRejectedValue(new Error('synthetic delivery failure'))
+    const set = vi.fn(() => ({ where: async () => [] }))
+    update.mockReturnValue({ set })
+    select.mockReturnValue({ from: () => ({ where: async () => [{ count: 1 }] }) })
+
+    await expect(deliverCustomerNotifications(env)).resolves.toEqual({ sent: 0, pending: 1 })
+
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending' }))
+  })
 })
