@@ -18,7 +18,7 @@ describe('Phase 3C.12 static financial boundary', () => {
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     const literalRoutes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(literalRoutes).toHaveLength(12)
-    expect(worker.match(/app\.post\(/g)).toHaveLength(14)
+    expect(worker.match(/app\.post\(/g)).toHaveLength(15)
   })
 
   it('hardens one narrow function without direct login-role DML or dynamic SQL', () => {

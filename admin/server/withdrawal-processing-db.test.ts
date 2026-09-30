@@ -104,7 +104,9 @@ function makeSplitProcessingFixture(type: 'usdt_wallet' | 'mobile_topup' = 'usdt
 const fixture = `
 truncate public.users cascade;
 delete from public.affiliate_orders;
-truncate admin_actions_api.order_resync_attempts, admin_actions_api.admin_action_audit,
+truncate order_reconciliation_api.order_financial_reconciliation_reviews,
+  order_reconciliation_api.order_financial_reconciliation_conflicts,
+  admin_actions_api.order_resync_attempts, admin_actions_api.admin_action_audit,
   admin_actions_api.admin_action_idempotency;
 insert into public.users(id,telegram_user_id) values(1,'SYNTHETIC-USER-1'),(2,'SYNTHETIC-USER-2');
 insert into public.cashback_claims(id,order_id,user_id) values(1,'SYNTHETIC-ORDER-1',1);
@@ -132,7 +134,9 @@ function resetManualOrderFixture(itemState = 'pending') {
     delete from public.affiliate_orders;
     truncate public.funding_batches cascade;
     truncate order_reconciliation_api.order_reconciliation_events;
-    truncate admin_actions_api.order_resync_attempts,
+    truncate order_reconciliation_api.order_financial_reconciliation_reviews,
+      order_reconciliation_api.order_financial_reconciliation_conflicts,
+      admin_actions_api.order_resync_attempts,
       admin_actions_api.admin_action_audit,
       admin_actions_api.admin_action_idempotency restart identity;
     insert into public.users(id,telegram_user_id) values(1,'SYNTHETIC-USER-1');
@@ -875,7 +879,9 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       update public.cashback_claims set user_id=1;
       delete from admin_actions_api.withdrawal_allocation_payouts; delete from admin_actions_api.withdrawal_allocation_supersessions;
       delete from admin_actions_api.withdrawal_allocation_replacement_requests; delete from public.customer_notification_outbox;
-    truncate admin_actions_api.order_resync_attempts,
+    truncate order_reconciliation_api.order_financial_reconciliation_reviews,
+      order_reconciliation_api.order_financial_reconciliation_conflicts,
+      admin_actions_api.order_resync_attempts,
       admin_actions_api.admin_action_audit,
       admin_actions_api.admin_action_idempotency;
       update public.cashback_items set state='reserved_for_withdrawal',cashback_amount=case when id=1 then 5.00 else 5.27 end;
@@ -1167,6 +1173,71 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query(completeManualResync(prepared.attemptId,'Invalid','2026-09-20T10:00:00Z')).output).toBe('NEEDS_FINANCIAL_RECONCILIATION')
     expect(query('select state from cashback_items;').output).toBe(state)
     expect(query('select cashback_amount::text from cashback_items;').output).toBe('3')
+  })
+
+  it('records and deduplicates committed-cashback conflicts without changing financial rows', () => {
+    resetManualOrderFixture('available')
+    query("insert into funding_batches(id,status,currency,net_received_amount,received_at,eligibility_cutoff_at) values(1,'confirmed','USD',3,now(),now()); insert into funding_batch_items(funding_batch_id,cashback_item_id,cashback_amount,currency) values(1,1,3,'USD');")
+    const before=query("select state||'|'||cashback_amount::text||'|'||source_commission::text from cashback_items;").output
+    expect(query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012'})).output.startsWith('needs_review|')).toBe(true)
+    expect(query("select conflict_type||'|'||review_status||'|'||cashback_state from order_reconciliation_api.order_financial_reconciliation_conflicts;").output).toBe('provider_invalid_after_funding|open|available')
+    const first=query("select first_detected_at::text||'|'||last_observed_at::text from order_reconciliation_api.order_financial_reconciliation_conflicts;").output
+    expect(query(reconcileOrderCall('Invalid','2026-09-20T13:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012'})).output.startsWith('needs_review|')).toBe(true)
+    expect(query('select count(*) from order_reconciliation_api.order_financial_reconciliation_conflicts;').output).toBe('1')
+    expect(query("select (first_detected_at::text||'|'||last_observed_at::text) from order_reconciliation_api.order_financial_reconciliation_conflicts;").output).not.toBe(first)
+    expect(query("select state||'|'||cashback_amount::text||'|'||source_commission::text from cashback_items;").output).toBe(before)
+  })
+
+  it('shares and deduplicates conflict observations while keeping differences exact in PostgreSQL', () => {
+    resetManualOrderFixture('available')
+    query("insert into funding_batches(id,status,currency,net_received_amount,received_at,eligibility_cutoff_at) values(1,'confirmed','USD',3,now(),now()); insert into funding_batch_items(funding_batch_id,cashback_item_id,cashback_amount,currency) values(1,1,3,'USD');")
+    query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012',source:'scheduled'}))
+    query(reconcileOrderCall('Invalid','2026-09-20T13:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012',commission:'8',source:'manual_future'}))
+    expect(query("select count(*) from order_reconciliation_api.order_financial_reconciliation_conflicts where conflict_type='provider_invalid_after_funding';").output).toBe('1')
+    expect(query("select count(*) from order_reconciliation_api.order_financial_reconciliation_conflicts where conflict_type='commission_reduced_after_funding';").output).toBe('1')
+    expect(query("select cashback_difference::numeric(20,2)::text||'|'||amounts_comparable::text from order_reconciliation_api.order_financial_reconciliation_conflicts_safe where conflict_type='commission_reduced_after_funding';").output).toBe('-0.60|true')
+    expect(query("select last_detection_source from order_reconciliation_api.order_financial_reconciliation_conflicts where conflict_type='provider_invalid_after_funding';").output).toBe('manual_future')
+  })
+
+  it('acknowledges and resolves review state with replay and automatic reopen', () => {
+    resetManualOrderFixture('available')
+    query("insert into funding_batches(id,status,currency,net_received_amount,received_at,eligibility_cutoff_at) values(1,'confirmed','USD',3,now(),now()); insert into funding_batch_items(funding_batch_id,cashback_item_id,cashback_amount,currency) values(1,1,3,'USD');")
+    query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012'}))
+    expect(query(`set role admin_actions; select result_code||'|'||resulting_status from admin_actions_api.review_order_financial_reconciliation_conflict(1,'acknowledge','finance-subject-1','finance@example.invalid','finance','review-request-1','review-key-00000001','Reviewed provider discrepancy');`).output).toBe('acknowledged|acknowledged')
+    expect(query(`set role admin_actions; select result_code||'|'||resulting_status from admin_actions_api.review_order_financial_reconciliation_conflict(1,'acknowledge','finance-subject-1','finance@example.invalid','finance','review-request-replay','review-key-00000001','Reviewed provider discrepancy');`).output).toBe('duplicate|acknowledged')
+    expect(query(reconcileOrderCall('Invalid','2026-09-20T13:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012'})).output.startsWith('needs_review|')).toBe(true)
+    expect(query("select review_status from order_reconciliation_api.order_financial_reconciliation_conflicts where id=1;").output).toBe('acknowledged')
+    expect(query(`set role admin_actions; select result_code||'|'||resulting_status from admin_actions_api.review_order_financial_reconciliation_conflict(1,'resolve_external','finance-subject-1','finance@example.invalid','finance','review-request-2','review-key-00000002','Reviewed externally; no app adjustment');`).output).toBe('resolved_external|resolved_external')
+    expect(query(reconcileOrderCall('Invalid','2026-09-20T14:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012'})).output.startsWith('needs_review|')).toBe(true)
+    expect(query("select review_status from order_reconciliation_api.order_financial_reconciliation_conflicts where id=1;").output).toBe('open')
+    expect(query("select count(*) from order_reconciliation_api.order_financial_reconciliation_reviews;").output).toBe('2')
+    expect(query("select cashback_amount::text||'|'||state from cashback_items;").output).toBe('3|available')
+  })
+
+  it('rolls back reconciliation and conflict when the detection audit insert fails', () => {
+    resetManualOrderFixture('available')
+    query("insert into funding_batches(id,status,currency,net_received_amount,received_at,eligibility_cutoff_at) values(1,'confirmed','USD',3,now(),now()); insert into funding_batch_items(funding_batch_id,cashback_item_id,cashback_amount,currency) values(1,1,3,'USD');")
+    query("alter table admin_actions_api.admin_action_audit add constraint test_financial_conflict_audit_failure check(action_type <> 'financial_reconciliation.detected') not valid;")
+    expect(query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012'}),true).status).not.toBe(0)
+    expect(query('select count(*) from order_reconciliation_api.order_financial_reconciliation_conflicts;').output).toBe('0')
+    expect(query('select order_status from affiliate_orders;').output).toBe('Payment Completed')
+    query('alter table admin_actions_api.admin_action_audit drop constraint test_financial_conflict_audit_failure;')
+  })
+
+  it('keeps review function grants and safe read roles narrow', () => {
+    const signature='admin_actions_api.review_order_financial_reconciliation_conflict(bigint,text,text,text,text,text,text,text)'
+    expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE');`).output).toBe('t')
+    for(const role of ['public','admin_readonly','bot_replacement_actions']) expect(query(`select has_function_privilege('${role}','${signature}','EXECUTE');`).output).toBe('f')
+    expect(query("select has_table_privilege('admin_actions','order_reconciliation_api.order_financial_reconciliation_conflicts','INSERT,UPDATE,DELETE');").output).toBe('f')
+    expect(query("select has_table_privilege('admin_readonly','order_reconciliation_api.order_financial_reconciliation_conflicts_safe','SELECT');").output).toBe('t')
+    expect(query("select has_table_privilege('admin_readonly','order_reconciliation_api.order_financial_reconciliation_reviews_safe','INSERT,UPDATE,DELETE');").output).toBe('f')
+    expect(query("select has_table_privilege('admin_action_executor','order_reconciliation_api.order_financial_reconciliation_conflicts','SELECT,INSERT,UPDATE');").output).toBe('t')
+    expect(query("select has_table_privilege('admin_action_executor','order_reconciliation_api.order_financial_reconciliation_conflicts','DELETE,TRUNCATE');").output).toBe('f')
+    expect(query("select has_table_privilege('admin_action_executor','order_reconciliation_api.order_financial_reconciliation_reviews','SELECT,INSERT');").output).toBe('t')
+    expect(query("select has_table_privilege('admin_action_executor','order_reconciliation_api.order_financial_reconciliation_reviews','UPDATE,DELETE,TRUNCATE');").output).toBe('f')
+    expect(query("select pg_get_userbyid(relowner) from pg_class where oid='order_reconciliation_api.order_financial_reconciliation_conflicts'::regclass;").output).toBe('order_reconciliation_data_owner')
+    expect(query("select (not rolcanlogin and not rolinherit and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls)::text from pg_roles where rolname='order_reconciliation_data_owner';").output).toBe('true')
+    expect(query("select exists(select 1 from pg_auth_members m join pg_roles parent on parent.oid=m.roleid join pg_roles member on member.oid=m.member where parent.rolname='order_reconciliation_data_owner' and member.rolname in ('admin_actions','admin_readonly','admin_action_executor','bot_replacement_actions'))::text;").output).toBe('false')
   })
 
   it('returns the stored result for replay and enforces cooldown before another provider fetch', () => {

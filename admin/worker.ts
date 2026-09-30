@@ -19,6 +19,16 @@ import { parseRetryFailedAllocationBody, retryFailedAllocation } from './server/
 import { enqueueReplacementNotification, parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
 import { finalizeWithdrawalPaid, parseFinalizeWithdrawalBody } from './server/withdrawal-finalization'
 import { parseOrderResyncBody, resyncKnownOrder } from './server/order-resync'
+import { parseFinancialReconciliationPageInput } from './server/financial-reconciliation-query'
+import {
+  getFinancialReconciliationConflict,
+  listActiveFinancialReconciliationConflictsForOrder,
+  listFinancialReconciliationConflicts,
+} from './server/financial-reconciliation-read-service'
+import {
+  parseFinancialReconciliationReviewBody,
+  reviewFinancialReconciliationConflict,
+} from './server/financial-reconciliation-actions'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
@@ -31,6 +41,7 @@ interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv {
   ASSETS: Fetcher
   ADMIN_ACTIONS_DATABASE_URL?: string
   ALIEXPRESS_TRACKING_ID?: string
+  FINANCIAL_RECONCILIATION_STALE_HOURS?: string
 }
 interface AdminVariables { accessIdentity: AccessIdentity; actionActor: AdminActor }
 type AdminApp = Hono<{ Bindings: AdminBindings; Variables: AdminVariables }>
@@ -687,6 +698,47 @@ export function createAdminApp(
       return c.json({ error:'unavailable' }, 503)
     }
   })
+  for (const action of ['acknowledge', 'resolve-external'] as const) {
+    app.post(`/api/admin/actions/financial-reconciliation/:conflictId/${action}`, async (c) => {
+      c.header('Cache-Control', 'no-store, private')
+      const actor = c.get('actionActor')
+      const conflictId = positiveId(c.req.param('conflictId'))
+      const requestId = crypto.randomUUID()
+      const startedAt = Date.now()
+      const actorCapability = actor.roles.join(',') || 'read_only'
+      if (!hasCapability(actor, 'financial_reconciliation_review')) {
+        logAdminOperationalEvent({ event:'financial_reconciliation.review', requestId, conflictId:conflictId ?? undefined, outcome:'forbidden', durationMs:Date.now()-startedAt, actorCapability })
+        return c.json({ error:'forbidden' },403)
+      }
+      const http = validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
+      if (!http.ok) return c.json({ error:http.error },403)
+      if (!conflictId) return c.json({ error:'invalid_request' },400)
+      let body: unknown
+      try { body=await c.req.json() } catch { return c.json({ error:'invalid_request' },400) }
+      const parsed=parseFinancialReconciliationReviewBody(body)
+      if (!parsed) return c.json({ error:'invalid_request' },400)
+      try { await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env) } catch {
+        logAdminOperationalEvent({ event:'financial_reconciliation.review', requestId, conflictId, outcome:'recent_auth_required', durationMs:Date.now()-startedAt, actorCapability })
+        return c.json({ error:'recent_auth_required' },403)
+      }
+      try {
+        const result=await reviewFinancialReconciliationConflict({
+          conflictId,action:action === 'acknowledge' ? 'acknowledge' : 'resolve_external',
+          actorSubject:actor.subject,actorEmail:actor.email,requestId,...parsed,
+        },c.env)
+        const outcome=result.resultCode === 'duplicate' ? 'duplicate'
+          : result.resultCode === 'acknowledged' || result.resultCode === 'resolved_external' ? 'success'
+            : result.resultCode === 'not_found' ? 'not_found' : 'conflict'
+        logAdminOperationalEvent({ event:'financial_reconciliation.review', requestId, conflictId, outcome, durationMs:Date.now()-startedAt, actorCapability })
+        if (result.resultCode === 'not_found') return c.json({ error:'not_found' },404)
+        if (['conflict','already_acknowledged','already_resolved'].includes(result.resultCode)) return c.json({ error:'conflict',status:result.resultCode },409)
+        return c.json({ status:result.resultCode,conflictId,resultingStatus:result.resultingStatus,reviewedAt:result.reviewedAt })
+      } catch {
+        logAdminOperationalEvent({ event:'financial_reconciliation.review', requestId, conflictId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability })
+        return c.json({ error:'unavailable' },503)
+      }
+    })
+  }
   app.get('/api/admin/withdrawal-methods', async (c) => {
     try {
       const actor = actorFromAccessIdentity(c.get('accessIdentity'))
@@ -764,7 +816,10 @@ export function createAdminApp(
       const detail = await getOrderDetail(orderId, c.env)
       if (!detail) return c.json({ error: 'not_found' }, 404)
       const actor = actorFromAccessIdentity(c.get('accessIdentity'))
-      return c.json({ ...detail, canResync: hasCapability(actor, 'order_resync') })
+      const canReviewFinancialReconciliation=hasCapability(actor,'financial_reconciliation_review')
+      const financialReconciliationConflicts=canReviewFinancialReconciliation
+        ? await listActiveFinancialReconciliationConflictsForOrder(orderId,c.env) : []
+      return c.json({ ...detail, canResync: hasCapability(actor, 'order_resync'), financialReconciliationConflicts })
     }
     catch { console.error('Admin order detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
@@ -824,6 +879,24 @@ export function createAdminApp(
   app.get('/api/admin/notification-metrics', async (c) => {
     try { return c.json(await getNotificationMetrics(c.env)) }
     catch { console.error('Admin notification metrics read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/financial-reconciliation', async (c) => {
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    if (!hasCapability(actor,'financial_reconciliation_review')) return c.json({ error:'forbidden' },403)
+    const input=parseFinancialReconciliationPageInput(new URL(c.req.url))
+    if (!input) return c.json({ error:'invalid_request' },400)
+    try { return c.json(await listFinancialReconciliationConflicts(input,c.env)) }
+    catch { console.error('Financial reconciliation queue read failed.'); return c.json({ error:'unavailable' },503) }
+  })
+  app.get('/api/admin/financial-reconciliation/:id', async (c) => {
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    if (!hasCapability(actor,'financial_reconciliation_review')) return c.json({ error:'forbidden' },403)
+    const id=positiveId(c.req.param('id'))
+    if (!id) return c.json({ error:'invalid_request' },400)
+    try {
+      const detail=await getFinancialReconciliationConflict(id,c.env)
+      return detail ? c.json({ ...detail,canReview:true }) : c.json({ error:'not_found' },404)
+    } catch { console.error('Financial reconciliation detail read failed.'); return c.json({ error:'unavailable' },503) }
   })
   app.get('/api/admin/notifications', async (c) => {
     const input = parseNotificationPageInput(new URL(c.req.url))

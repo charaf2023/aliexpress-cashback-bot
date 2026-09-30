@@ -5,6 +5,7 @@ import { StartWithdrawalProcessing } from './StartWithdrawalProcessing'
 import { RejectWithdrawal } from './RejectWithdrawal'
 import { WithdrawalMethodsPage } from './WithdrawalMethodsPage'
 import { OrderResyncAction } from './OrderResyncAction'
+import { FinancialReconciliationActions } from './FinancialReconciliationActions'
 import {
   WithdrawalAllocationsPanel,
   type WithdrawalAllocationSummaryView,
@@ -37,6 +38,7 @@ export { formatAdminUsd } from './presentation'
 const navigation = [
   { path: '/', label: 'Dashboard', icon: 'D' }, { path: '/orders', label: 'Orders', icon: 'O' },
   { path: '/withdrawals', label: 'Withdrawals', icon: 'W' }, { path: '/funding', label: 'Funding', icon: 'F' },
+  { path: '/financial-reconciliation', label: 'Financial Reconciliation', icon: 'R' },
   { path: '/users', label: 'Users', icon: 'U' }, { path: '/notifications', label: 'Notifications', icon: 'N' },
   { path: '/analytics', label: 'Analytics', icon: 'A' }, { path: '/settings', label: 'Settings', icon: 'S' },
 ]
@@ -158,6 +160,7 @@ interface OrderDetail {
   orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; canResync:boolean; manualResyncAvailableAt:string|null
   items:Array<{number:number;subOrderId:string;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null;parentOrderId:string|null;firstSeenAt:string|null;lastSyncedAt:string|null;fundingState:string|null;withdrawalState:string|null;financialLockLevel:string;consistencyWarnings:string[]}>
   resyncHistory:Array<{startedAt:string;completedAt:string|null;actor:string;actorRole:string;requestId:string;reason:string;resultCode:string;claimBefore:string|null;claimAfter:string|null;changedOrderCount:number;itemsCreated:number;itemsSettled:number;itemsCancelled:number;itemsReversed:number;settlementIssues:number;warnings:string[];changedFields:string[]}>
+  financialReconciliationConflicts:Array<{id:number;conflictType:string;reviewStatus:string;firstDetectedAt:string|null;lastObservedAt:string|null}>
 }
 function OrderDetailPage(){
   const {orderId=''}=useParams()
@@ -180,6 +183,7 @@ function OrderDetailPage(){
       <OrderResyncAction orderId={data.orderId} canResync={data.canResync}
         availableAt={data.manualResyncAvailableAt}
         onRefresh={(text)=>{setMessage(text);setRefreshKey((value)=>value+1)}}/>
+      {data.financialReconciliationConflicts.length>0&&<section className="notice error"><strong>Active financial reconciliation warning</strong><span>{data.financialReconciliationConflicts.length} committed-cashback discrepancy {data.financialReconciliationConflicts.length===1?'requires':'require'} finance review. Customer entitlement remains unchanged.</span>{data.financialReconciliationConflicts.map((conflict)=><Link key={conflict.id} to={`/financial-reconciliation/${conflict.id}`}>Review conflict #{conflict.id}</Link>)}</section>}
       {data.items.length === 0 ? <Empty title="No cashback items" description="AliExpress has not reported an eligible cashback item for this claim."/> :
         <DataTable heads={['Item','Sub-order','Provider status','Cashback state','Customer amount','Funding','Withdrawal','Financial lock','Last synchronized','Consistency']}>
           {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td>{item.subOrderId}</td><td>{item.aliExpressStatus??EMPTY_VALUE}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.sourceCurrency)}</td><td>{item.fundingState??EMPTY_VALUE}</td><td>{item.withdrawalState??EMPTY_VALUE}</td><td>{item.financialLockLevel}</td><td>{formatAdminDate(item.lastSyncedAt)}</td><td>{item.consistencyWarnings.length?item.consistencyWarnings.join('; '):'Healthy'}</td></tr>)}
@@ -191,6 +195,67 @@ function OrderDetailPage(){
       </section>
     </>}</AsyncState>
   </>
+}
+
+const CONFLICT_TYPES = [
+  'provider_invalid_after_funding','provider_reversal_after_reservation','provider_reversal_after_payment',
+  'commission_reduced_after_funding','settlement_amount_changed_after_funding','settlement_currency_changed_after_funding',
+] as const
+function conflictLabel(value:string){return value.replaceAll('_',' ').replace(/^./,(character)=>character.toUpperCase())}
+function formatExactDifference(value:string|null,currency:string|null){
+  if(value===null)return 'Not directly comparable'
+  return value.startsWith('-')?`−${formatAdminAmount(value.slice(1),currency)}`:formatAdminAmount(value,currency)
+}
+interface FinancialConflictRow {
+  id:number;claimId:number;parentOrderId:string;subOrderId:string;cashbackItemId:number;customerId:number;customer:string
+  conflictType:string;providerStatus:string;cashbackState:string;committedCashbackAmount:string|null;committedCurrency:string|null
+  committedSourceCommission:string|null;providerSourceCommission:string|null;providerCashbackEquivalent:string|null;providerCurrency:string|null
+  cashbackDifference:string|null;amountsComparable:boolean;firstDetectionSource:string;lastDetectionSource:string;reviewStatus:string
+  firstDetectedAt:string|null;lastObservedAt:string|null;acknowledgedAt:string|null;acknowledgedBy:string|null;acknowledgementNote:string|null
+  resolvedExternalAt:string|null;resolvedExternalBy:string|null;resolutionNote:string|null;stale:boolean;staleThresholdHours:number;noCustomerBalanceChange:boolean
+}
+interface FinancialConflictPage extends PageResult<FinancialConflictRow>{metrics:{openCount:number;oldestOpenAt:string|null;detectedLast24Hours:number;staleThresholdHours:number}}
+function FinancialReconciliationPage(){
+  const [params,setParams]=useSearchParams();const page=readListPage(params)
+  const state=useApi<FinancialConflictPage>(buildAdminListPath('/api/admin/financial-reconciliation',params,['reviewStatus','conflictType','cashbackState','providerStatus','detectionSource','ageHours','user','order']))
+  const field=(key:ListQueryKey)=>params.get(key)??''
+  return <><PageHeading title="Financial Reconciliation" description="Provider discrepancies against financially committed cashback. This queue never changes customer entitlement."/>
+    <div className="toolbar">
+      <select value={field('reviewStatus')||'open'} onChange={(event)=>setParams(updateListQuery(params,'reviewStatus',event.target.value))} aria-label="Filter by review status"><option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="resolved_external">Resolved externally</option><option value="all">All statuses</option></select>
+      <select value={field('conflictType')} onChange={(event)=>setParams(updateListQuery(params,'conflictType',event.target.value))} aria-label="Filter by conflict type"><option value="">All conflict types</option>{CONFLICT_TYPES.map((value)=><option key={value} value={value}>{conflictLabel(value)}</option>)}</select>
+      <select value={field('cashbackState')} onChange={(event)=>setParams(updateListQuery(params,'cashbackState',event.target.value))} aria-label="Filter by cashback state"><option value="">All committed states</option>{['available','reserved_for_withdrawal','paid'].map((value)=><option key={value} value={value}>{adminStatus('cashback',value).label}</option>)}</select>
+      <select value={field('providerStatus')} onChange={(event)=>setParams(updateListQuery(params,'providerStatus',event.target.value))} aria-label="Filter by provider status"><option value="">All provider statuses</option>{['Payment Completed','Buyer Confirmed Receipt','Completed Settlement','Invalid'].map((value)=><option key={value}>{value}</option>)}</select>
+      <select value={field('detectionSource')} onChange={(event)=>setParams(updateListQuery(params,'detectionSource',event.target.value))} aria-label="Filter by detection source"><option value="">All detection sources</option><option value="scheduled">Scheduled sync</option><option value="manual_future">Manual re-check</option></select>
+      <input value={field('order')} onChange={(event)=>setParams(updateListQuery(params,'order',event.target.value))} placeholder="Exact parent or sub-order ID" aria-label="Filter by exact order ID"/>
+      <input value={field('user')} onChange={(event)=>setParams(updateListQuery(params,'user',event.target.value))} placeholder="Customer record ID" inputMode="numeric" aria-label="Filter by customer record ID"/>
+      <input value={field('ageHours')} onChange={(event)=>setParams(updateListQuery(params,'ageHours',event.target.value))} placeholder="Minimum age (hours)" inputMode="numeric" aria-label="Filter by minimum age"/>
+    </div>
+    <AsyncState state={state}>{(data)=><><div className="metric-grid"><article className="metric-card"><span>Open conflicts</span><strong>{data.metrics.openCount}</strong><small>Requires finance review</small></article><article className="metric-card"><span>Oldest open conflict</span><strong>{formatAdminDate(data.metrics.oldestOpenAt)}</strong><small>Stale after {data.metrics.staleThresholdHours} hours</small></article><article className="metric-card"><span>Detected in last 24 hours</span><strong>{data.metrics.detectedLast24Hours}</strong><small>Scheduled and manual sources</small></article></div>
+      {data.items.length===0?<Empty title="No reconciliation conflicts" description="No provider discrepancy matched this queue view."/>:<><DataTable heads={['Conflict','Age','Order','Customer','Category','Cashback','Committed amount','Provider','Difference','Source','Review status']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/financial-reconciliation/${row.id}`}>#{row.id}</Link></td><td>{formatAdminDate(row.firstDetectedAt)}{row.stale?' · stale':''}</td><td><Link to={`/orders/${row.parentOrderId}`}>{row.parentOrderId}</Link><br/><small>{row.subOrderId}</small></td><td>{row.customer}</td><td>{conflictLabel(row.conflictType)}</td><td>{adminStatus('cashback',row.cashbackState).label}</td><td>{formatAdminAmount(row.committedCashbackAmount,row.committedCurrency)}</td><td>{row.providerStatus}</td><td>{row.amountsComparable?formatExactDifference(row.cashbackDifference,row.committedCurrency):'Not directly comparable'}</td><td>{row.lastDetectionSource==='scheduled'?'Scheduled sync':'Manual re-check'}</td><td>{conflictLabel(row.reviewStatus)}</td></tr>)}
+      </DataTable><Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/></>}</>}</AsyncState>
+  </>
+}
+
+interface FinancialConflictDetail extends FinancialConflictRow{
+  canReview:boolean
+  funding:Array<{batchId:number;status:string;currency:string;amount:string|null;includedAt:string|null}>
+  withdrawals:Array<{withdrawalId:number;status:string;amountUsd:string|null;requestedAt:string|null;paidAt:string|null}>
+  reviews:Array<{action:string;previousStatus:string;resultingStatus:string;actor:string;actorRole:string;requestId:string;reason:string;reviewedAt:string|null}>
+  audit:Array<{actor:string;actorRole:string;actionType:string;requestId:string;reason:string;outcome:string;beforeState:string|null;afterState:string|null;errorCategory:string|null;occurredAt:string|null}>
+}
+function FinancialReconciliationDetailPage(){
+  const {id=''}=useParams();const [refreshKey,setRefreshKey]=useState(0);const [message,setMessage]=useState('')
+  const state=useApi<FinancialConflictDetail>(`/api/admin/financial-reconciliation/${encodeURIComponent(id)}`,refreshKey)
+  return <><Breadcrumb to="/financial-reconciliation" label="Back to Financial Reconciliation"/><PageHeading title="Reconciliation conflict" description="Finance review of provider observations versus an immutable committed cashback snapshot."/>{message&&<section className="notice" role="status">{message}</section>}<AsyncState state={state}>{(data)=><>
+    <section className="notice error"><strong>NO CUSTOMER BALANCE CHANGE HAS BEEN PERFORMED.</strong><span>This record is operational visibility only. Review status cannot alter cashback, funding, withdrawals, or paid history.</span></section>
+    <DetailGrid items={[["Conflict",`#${data.id}`],["Review status",conflictLabel(data.reviewStatus)],["Category",conflictLabel(data.conflictType)],["Parent order",data.parentOrderId],["Sub-order",data.subOrderId],["Customer",data.customer],["Cashback state",adminStatus('cashback',data.cashbackState).label],["First detected",formatAdminDate(data.firstDetectedAt)],["Last observed",formatAdminDate(data.lastObservedAt)],["Detection source",data.lastDetectionSource==='scheduled'?'Scheduled sync':'Manual re-check']]}/>
+    <div className="split-grid"><section className="status-panel block"><h2>Immutable committed snapshot</h2><div className="summary-row"><span>Customer cashback</span><strong>{formatAdminAmount(data.committedCashbackAmount,data.committedCurrency)}</strong></div><div className="summary-row"><span>Provider commission at commitment</span><strong>{formatAdminAmount(data.committedSourceCommission,data.committedCurrency)}</strong></div></section><section className="status-panel block"><h2>Current provider observation</h2><div className="summary-row"><span>Status</span><strong>{data.providerStatus}</strong></div><div className="summary-row"><span>Provider commission</span><strong>{formatAdminAmount(data.providerSourceCommission,data.providerCurrency)}</strong></div><div className="summary-row"><span>Comparable cashback equivalent</span><strong>{data.amountsComparable?formatAdminAmount(data.providerCashbackEquivalent,data.providerCurrency):'Not directly comparable'}</strong></div><div className="summary-row"><span>Difference</span><strong>{data.amountsComparable?formatExactDifference(data.cashbackDifference,data.committedCurrency):'Not directly comparable'}</strong></div></section></div>
+    <FinancialReconciliationActions conflictId={data.id} reviewStatus={data.reviewStatus} canReview={data.canReview} onComplete={(text)=>{setMessage(text);setRefreshKey((value)=>value+1)}}/>
+    <section className="status-panel block"><h2>Financial relationships</h2><p>Cashback item #{data.cashbackItemId} · Claim #{data.claimId}</p>{data.funding.length===0?<InlineEmpty text="No funding relationship found."/>:<DataTable heads={['Funding batch','Status','Amount','Included']} >{data.funding.map((entry)=><tr key={entry.batchId}><td><Link to={`/funding/${entry.batchId}`}>#{entry.batchId}</Link></td><td>{entry.status}</td><td>{formatAdminAmount(entry.amount,entry.currency)}</td><td>{formatAdminDate(entry.includedAt)}</td></tr>)}</DataTable>}{data.withdrawals.length===0?<InlineEmpty text="No withdrawal relationship found."/>:<DataTable heads={['Withdrawal','Status','Mapped amount','Requested','Paid']} >{data.withdrawals.map((entry)=><tr key={entry.withdrawalId}><td><Link to={`/withdrawals/${entry.withdrawalId}`}>#{entry.withdrawalId}</Link></td><td>{entry.status}</td><td>{usd(entry.amountUsd)}</td><td>{formatAdminDate(entry.requestedAt)}</td><td>{formatAdminDate(entry.paidAt)}</td></tr>)}</DataTable>}</section>
+    <section className="status-panel block"><h2>Review history</h2>{data.reviews.length===0?<InlineEmpty text="No finance review action recorded."/>:<DataTable heads={['When','Action','Actor','State change','Note','Reference']}>{data.reviews.map((entry)=><tr key={`${entry.requestId}-${entry.reviewedAt}`}><td>{formatAdminDate(entry.reviewedAt)}</td><td>{conflictLabel(entry.action)}</td><td>{entry.actor}</td><td>{conflictLabel(entry.previousStatus)} → {conflictLabel(entry.resultingStatus)}</td><td>{entry.reason}</td><td>{entry.requestId}</td></tr>)}</DataTable>}</section>
+    <section className="status-panel block"><h2>Detection and audit history</h2><DataTable heads={['When','Event','Actor','Outcome','State','Category']}>{data.audit.map((entry)=><tr key={`${entry.requestId}-${entry.occurredAt}`}><td>{formatAdminDate(entry.occurredAt)}</td><td>{conflictLabel(entry.actionType)}</td><td>{entry.actor}</td><td>{entry.outcome}</td><td>{entry.beforeState??EMPTY_VALUE} → {entry.afterState??EMPTY_VALUE}</td><td>{entry.errorCategory?conflictLabel(entry.errorCategory):EMPTY_VALUE}</td></tr>)}</DataTable></section>
+  </>}</AsyncState></>
 }
 
 interface WithdrawalRow { id:number;amountUsd:string;method:string;status:string;requestedAt:string;updatedAt:string;customer:string;destination:string;network:string|null;operator:string|null;itemCount:number;allocationCount:number;methodSummary:string|null }
@@ -525,5 +590,5 @@ function NotFoundPage(){return <><PageHeading title="Page not found" description
 export function AdminApp(){
   const [open,setOpen]=useState(false);const location=useLocation();const identity=useApi<{identity:{email:string|null}}>('/api/admin/me')
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
-  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} Restricted</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>Guarded admin actions</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main></div>
+  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} Restricted</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>Guarded admin actions</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main></div>
 }

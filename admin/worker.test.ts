@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn(async () => ({ result_code: 'retry_scheduled', resulting_status: 'pending', resulting_attempt_count: 3 })) }))
+vi.mock('./server/financial-reconciliation-read-service',()=>({
+  listFinancialReconciliationConflicts:vi.fn(async()=>({items:[],page:1,limit:25,total:0,metrics:{openCount:0,oldestOpenAt:null,detectedLast24Hours:0,staleThresholdHours:72}})),
+  getFinancialReconciliationConflict:vi.fn(async(id:number)=>id===8?({id:8,reviewStatus:'open'}):null),
+  listActiveFinancialReconciliationConflictsForOrder:vi.fn(async()=>[]),
+}))
+vi.mock('./server/financial-reconciliation-actions',()=>({
+  parseFinancialReconciliationReviewBody:(body:Record<string,unknown>)=>body?.confirmReview===true&&typeof body.idempotencyKey==='string'&&typeof body.reason==='string'?{confirmReview:true,idempotencyKey:body.idempotencyKey,reason:body.reason}:null,
+  reviewFinancialReconciliationConflict:vi.fn(async()=>({resultCode:'acknowledged',resultingStatus:'acknowledged',reviewedAt:'2026-09-30T10:00:00Z'})),
+}))
 vi.mock('./server/notification-read-service', () => ({
   getNotificationDetail: vi.fn(async (id:number) => id === 1 ? ({ id:1,eventType:'order_detected',status:'failed',createdAt:'2026-01-01T00:00:00.000Z',availableAt:'2026-01-01T00:00:00.000Z',deliveryAttempts:8,automaticRetryCeiling:8,automaticRetriesExhausted:true,manualRetryUsed:false,retryEligible:true,retryReason:'eligible',lastAttemptAt:null,failureCategory:'Delivery failed',lockState:'not_locked',lockedAt:null,staleLock:false,staleLockMinutes:10,sentAt:null }) : null),
   listNotificationActionAudit: vi.fn(async () => ([{ occurredAt:'2026-01-01T00:00:00.000Z',actor:'support@example.test',actorRole:'support',actionType:'notification.retry',requestId:'safe-request',reason:'delivery review',outcome:'completed',beforeState:'failed',afterState:'pending',errorCategory:null }]))
@@ -86,5 +95,25 @@ describe('admin Worker hardening', () => {
     const response = await createAdminApp(support).request('https://admin.test/api/admin/actions/notifications/1/retry', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': 'test-token', 'content-type': 'application/json', origin: 'https://admin.test', cookie: 'admin_csrf=test-csrf', 'x-csrf-token': 'test-csrf' }, body: JSON.stringify({ idempotencyKey: 'request-1234567890', reason: 'delivery review' }) }, { ...env, ADMIN_ACTIONS_DATABASE_URL: 'configured' })
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toMatchObject({ status: 'retry_scheduled', notificationId: 1 })
+  })
+
+  it('serves the reconciliation queue and detail only to finance',async()=>{
+    const finance=async()=>({email:'finance@example.test',subject:'finance-subject',groups:['finance'],issuedAt:null})
+    const headers={'Cf-Access-Jwt-Assertion':'test-token'}
+    expect((await createAdminApp(verified).request('https://admin.test/api/admin/financial-reconciliation',{headers},env)).status).toBe(403)
+    expect((await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation?reviewStatus=all',{headers},env)).status).toBe(200)
+    expect((await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)).status).toBe(200)
+  })
+
+  it('requires finance, Origin, CSRF, JSON, recent Access auth, reason, and confirmation for review actions',async()=>{
+    const finance=async()=>({email:'finance@example.test',subject:'finance-subject',groups:['finance'],issuedAt:null})
+    const request=(headers:Record<string,string>,body:unknown)=>createAdminApp(finance,async()=>{}).request('https://admin.test/api/admin/actions/financial-reconciliation/8/acknowledge',{
+      method:'POST',headers:{'Cf-Access-Jwt-Assertion':'test-token',...headers},body:JSON.stringify(body),
+    },{...env,ADMIN_ACTIONS_DATABASE_URL:'unused'})
+    const valid={idempotencyKey:'reconciliation-review-0001',reason:'Reviewing provider discrepancy',confirmReview:true}
+    const response=await request({'content-type':'application/json',origin:'https://admin.test',cookie:'admin_csrf=csrf', 'x-csrf-token':'csrf'},valid)
+    expect(response.status).toBe(200)
+    expect((await request({'content-type':'application/json'},valid)).status).toBe(403)
+    expect((await request({'content-type':'application/json',origin:'https://admin.test',cookie:'admin_csrf=csrf','x-csrf-token':'csrf'},{...valid,confirmReview:false})).status).toBe(400)
   })
 })
