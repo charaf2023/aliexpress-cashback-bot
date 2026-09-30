@@ -1310,4 +1310,89 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select has_column_privilege('admin_action_executor','public.withdrawal_request_items','cashback_amount_usd','UPDATE');").output).toBe('f')
     expect(query("set role admin_actions; update cashback_items set state='paid';",true).status).not.toBe(0)
   })
+
+  it('creates a frozen exact-decimal draft and confirms funds with atomic availability and notification', () => {
+    resetManualOrderFixture('settled_waiting_withdrawal')
+    query("update cashback_items set settled_at='2026-09-20T10:00:00Z' where id=1;")
+    const create=`set role admin_actions; select result_code||'|'||batch_id::text||'|'||item_count::text||'|'||total::text from admin_actions_api.create_funding_draft('USD',array[1],'finance-actor','finance@example.invalid','finance','funding-create-request','funding-create-key-0001','Affiliate statement matched');`
+    const created=query(create).output.split('|');expect(created[0]).toBe('created');const batchId=Number(created[1]);expect(created.slice(2)).toEqual(['1','3'])
+    expect(query("select status||'|'||item_count::text||'|'||coalesce(net_received_amount::text,'') from funding_batches where id="+batchId+";").output).toBe('draft|1|')
+    expect(query("select state||'|'||(funded_at is null)::text from cashback_items;").output).toBe('settled_waiting_withdrawal|true')
+    expect(query('select count(*) from customer_notification_outbox;').output).toBe('0')
+    const confirm=`set role admin_actions; select result_code||'|'||funded_total::text||'|'||item_count::text from admin_actions_api.confirm_funding_received(${batchId},'3.00'::numeric,'AFFILIATE-RECEIPT-001',true,'finance-actor','finance@example.invalid','finance','funding-confirm-request','funding-confirm-key-0001','Confirmed against external affiliate receipt');`
+    expect(query(confirm).output).toBe('confirmed|3|1')
+    expect(query("select status||'|'||net_received_amount::text||'|'||external_reference from funding_batches where id="+batchId+";").output).toBe('confirmed|3.00|AFFILIATE-RECEIPT-001')
+    expect(query("select state||'|'||cashback_amount::text||'|'||(funded_at is not null)::text from cashback_items;").output).toBe('available|3|true')
+    expect(query("select event_type||'|'||dedupe_key from customer_notification_outbox;").output).toBe(`cashback_available|cashback_available:1:${batchId}`)
+    expect(query(confirm).output).toBe('duplicate|3|1')
+    expect(query(`select count(*) from customer_notification_outbox where dedupe_key='cashback_available:1:${batchId}';`).output).toBe('1')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='funding.confirm' and outcome='completed';").output).toBe('1')
+  })
+
+  it('cancels only an untouched draft and frees its exact item selection without making cashback available', () => {
+    resetManualOrderFixture('settled_waiting_withdrawal')
+    query("update cashback_items set settled_at='2026-09-20T10:00:00Z' where id=1;")
+    const created=query("set role admin_actions; select result_code||'|'||batch_id::text from admin_actions_api.create_funding_draft('USD',array[1],'finance-actor','finance@example.invalid','finance','funding-create-request','funding-create-key-0002','Statement pending confirmation');").output.split('|');const batchId=Number(created[1]);
+    expect(created[0]).toBe('created')
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.cancel_funding_draft(${batchId},'finance-actor','finance@example.invalid','finance','funding-cancel-request','funding-cancel-key-0001','Statement was duplicated');`).output).toBe('cancelled')
+    expect(query(`select status||'|'||(cancelled_at is not null)::text from funding_batches where id=${batchId};`).output).toBe('cancelled|true')
+    expect(query("select state from cashback_items;").output).toBe('settled_waiting_withdrawal')
+    expect(query(`select reservation_state from funding_batch_items where funding_batch_id=${batchId};`).output).toBe('released')
+    expect(query('select count(*) from customer_notification_outbox;').output).toBe('0')
+    expect(query("set role admin_actions; select result_code from admin_actions_api.create_funding_draft('USD',array[1],'finance-actor','finance@example.invalid','finance','funding-create-next-request','funding-create-next-key-001','Fresh statement selection');").output).toBe('created')
+    expect(query("select string_agg(reservation_state,',' order by id) from funding_batch_items;").output).toBe('released,active')
+  })
+
+  it('rolls back funding state, snapshot, notification, audit and idempotency when audit fails', () => {
+    resetManualOrderFixture('settled_waiting_withdrawal')
+    query("update cashback_items set settled_at='2026-09-20T10:00:00Z' where id=1;")
+    const created=query("set role admin_actions; select result_code||'|'||batch_id::text from admin_actions_api.create_funding_draft('USD',array[1],'finance-actor','finance@example.invalid','finance','funding-create-request','funding-create-key-0003','Statement pending confirmation');").output.split('|');const batchId=Number(created[1]);expect(created[0]).toBe('created')
+    query("alter table admin_actions_api.admin_action_audit add constraint test_funding_audit_failure check (action_type <> 'funding.confirm') not valid;")
+    const confirm=`set role admin_actions; select result_code from admin_actions_api.confirm_funding_received(${batchId},3,'AFFILIATE-RECEIPT-002',true,'finance-actor','finance@example.invalid','finance','funding-confirm-request','funding-confirm-key-0002','Confirmed against statement');`
+    expect(query(confirm,true).status).not.toBe(0)
+    expect(query(`select status from funding_batches where id=${batchId};`).output).toBe('draft')
+    expect(query("select state from cashback_items;").output).toBe('settled_waiting_withdrawal')
+    expect(query('select count(*) from funding_batch_items;').output).toBe('1')
+    expect(query('select count(*) from customer_notification_outbox;').output).toBe('0')
+    expect(query("select count(*) from admin_actions_api.admin_action_idempotency where action_type='funding.confirm';").output).toBe('0')
+    query('alter table admin_actions_api.admin_action_audit drop constraint test_funding_audit_failure;')
+  })
+
+  it('rolls back funding, notification, audit and idempotency when notification enqueue fails', () => {
+    resetManualOrderFixture('settled_waiting_withdrawal')
+    query("update cashback_items set settled_at='2026-09-20T10:00:00Z' where id=1;")
+    const created=query("set role admin_actions; select result_code||'|'||batch_id::text from admin_actions_api.create_funding_draft('USD',array[1],'finance-actor','finance@example.invalid','finance','funding-create-request','funding-create-key-0004','Statement pending confirmation');").output.split('|');const batchId=Number(created[1]);expect(created[0]).toBe('created')
+    query("alter table public.customer_notification_outbox add constraint test_funding_notification_failure check (event_type <> 'cashback_available') not valid;")
+    const confirm=`set role admin_actions; select result_code from admin_actions_api.confirm_funding_received(${batchId},3,'AFFILIATE-RECEIPT-003',true,'finance-actor','finance@example.invalid','finance','funding-confirm-request','funding-confirm-key-0003','Confirmed against statement');`
+    expect(query(confirm,true).status).not.toBe(0)
+    expect(query(`select status from funding_batches where id=${batchId};`).output).toBe('draft')
+    expect(query("select state from cashback_items;").output).toBe('settled_waiting_withdrawal')
+    expect(query('select count(*) from customer_notification_outbox;').output).toBe('0')
+    expect(query("select count(*) from admin_actions_api.admin_action_idempotency where action_type='funding.confirm';").output).toBe('0')
+    query('alter table public.customer_notification_outbox drop constraint test_funding_notification_failure;')
+  })
+
+  it('serializes two draft creations for the same selected cashback item', async () => {
+    resetManualOrderFixture('settled_waiting_withdrawal')
+    query("update cashback_items set settled_at='2026-09-20T10:00:00Z' where id=1;")
+    const create=(key:string,req:string)=>`set role admin_actions; select result_code from admin_actions_api.create_funding_draft('USD',array[1],'finance-actor','finance@example.invalid','finance','${req}','${key}','Statement selection reviewed');`
+    const results=await Promise.all([concurrentQuery(create('funding-create-race-key-0001','funding-create-race-a')),concurrentQuery(create('funding-create-race-key-0002','funding-create-race-b'))])
+    expect(results.map((value)=>value.trim()).sort()).toEqual(['conflict','created'])
+    expect(query('select count(*) from funding_batch_items;').output).toBe('1')
+    expect(query("select count(*) from funding_batches where status='draft';").output).toBe('1')
+  })
+
+  it('serializes two confirmation attempts and emits one financial transition and notice', async () => {
+    resetManualOrderFixture('settled_waiting_withdrawal')
+    query("update cashback_items set settled_at='2026-09-20T10:00:00Z' where id=1;")
+    const created=query("set role admin_actions; select batch_id from admin_actions_api.create_funding_draft('USD',array[1],'finance-actor','finance@example.invalid','finance','funding-create-request','funding-create-key-0005','Statement pending confirmation');").output
+    const batchId=Number(created)
+    const confirm=(actor:string,key:string,req:string)=>`set role admin_actions; select result_code from admin_actions_api.confirm_funding_received(${batchId},3,'AFFILIATE-RECEIPT-RACE',true,'${actor}','finance@example.invalid','finance','${req}','${key}','Confirmed against statement');`
+    const results=await Promise.all([concurrentQuery(confirm('finance-actor-a','funding-confirm-race-key-001','funding-confirm-race-a')),concurrentQuery(confirm('finance-actor-b','funding-confirm-race-key-002','funding-confirm-race-b'))])
+    expect(results.map((value)=>value.trim()).sort()).toEqual(['confirmed','conflict'])
+    expect(query("select state from cashback_items;").output).toBe('available')
+    expect(query("select status from funding_batches where id="+batchId+";").output).toBe('confirmed')
+    expect(query("select count(*) from customer_notification_outbox where event_type='cashback_available';").output).toBe('1')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='funding.confirm' and outcome='completed';").output).toBe('1')
+  })
 })

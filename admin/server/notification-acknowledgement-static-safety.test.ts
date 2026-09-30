@@ -11,7 +11,7 @@ describe('Phase 3C.5 operational action boundary', () => {
   const actionService = source('./notification-actions.ts')
 
   it('preserves the notification routes alongside the two guarded withdrawal routes', () => {
-    expect(worker.match(/app\.post\(/g)).toHaveLength(15)
+    expect(worker.match(/app\.post\(/g)).toHaveLength(18)
     expect(worker).toContain('/api/admin/actions/notifications/:notificationId/retry')
     expect(worker).toContain('/api/admin/actions/notifications/:notificationId/acknowledge')
     expect(worker).toContain('/api/admin/actions/withdrawals/:withdrawalId/start-processing')
@@ -23,7 +23,9 @@ describe('Phase 3C.5 operational action boundary', () => {
     expect(worker).toContain('/api/admin/actions/withdrawal-methods/:methodId/update')
     expect(worker).toContain("enabled ? 'enable' : 'disable'")
     expect(worker.match(/actions\/orders\/:orderId\/resync/g)).toHaveLength(1)
-    expect(worker).not.toMatch(/actions\/(?:funding|users)/)
+    expect(worker).toContain('/api/admin/actions/funding/drafts')
+    expect(worker).toContain('/api/admin/actions/funding/:id/confirm')
+    expect(worker).toContain('/api/admin/actions/funding/:id/cancel')
   })
 
   it('does not send Telegram messages or accept sensitive notification fields', () => {

@@ -29,11 +29,12 @@ import {
   parseFinancialReconciliationReviewBody,
   reviewFinancialReconciliationConflict,
 } from './server/financial-reconciliation-actions'
+import { cancelFundingDraft, confirmFundingReceived, createFundingDraft, parseCancelFundingBody, parseConfirmFundingBody, parseCreateFundingDraftBody } from './server/funding-actions'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
   getUserDetail, getWithdrawalDetail, listFunding, listNotifications,
-  listOrders, listUsers, listWithdrawals, listWithdrawalPaymentMethods,
+  listOrders, listUsers, listWithdrawals, listWithdrawalPaymentMethods, listFundingCandidates,
   type AdminReadEnv, type PageInput,
 } from './server/read-service'
 
@@ -853,16 +854,93 @@ export function createAdminApp(
     catch { console.error('Admin withdrawal detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/funding', async (c) => {
-    const input = parsePageInput(new URL(c.req.url))
+    const input = parsePageInput(new URL(c.req.url), { statuses: ['draft','confirmed','cancelled'] })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
-    try { return c.json(await listFunding(input, c.env)) }
+    try { const actor=actorFromAccessIdentity(c.get('accessIdentity')); return c.json({...await listFunding(input, c.env),canCreate:hasCapability(actor,'funding_create')}) }
     catch { console.error('Admin funding read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/funding/:id', async (c) => {
     const id = positiveId(c.req.param('id'))
     if (!id) return c.json({ error: 'invalid_request' }, 400)
-    try { const detail = await getFundingDetail(id, c.env); return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404) }
+    try { const detail = await getFundingDetail(id, c.env); if(!detail)return c.json({ error: 'not_found' },404); const actor=actorFromAccessIdentity(c.get('accessIdentity')); return c.json({...detail,canConfirm:hasCapability(actor,'funding_confirm'),canCancel:hasCapability(actor,'funding_cancel')}) }
     catch { console.error('Admin funding detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/funding-eligible', async (c) => {
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    if(!hasCapability(actor,'funding_create')) return c.json({error:'forbidden'},403)
+    const currency=c.req.query('currency')?.trim().toUpperCase()
+    if(!currency || !/^[A-Z]{3,12}$/.test(currency)) return c.json({error:'invalid_request'},400)
+    try{return c.json({items:await listFundingCandidates(currency,c.env)})}catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/actions/funding/drafts', async (c) => {
+    const actor=c.get('actionActor')
+    if(!hasCapability(actor,'funding_create')) return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
+    if(!http.ok) return c.json({error:http.error},403)
+    let body:unknown
+    try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseCreateFundingDraftBody(body)
+    if(!parsed) return c.json({error:'invalid_request'},400)
+    const requestId=crypto.randomUUID(),startedAt=Date.now(),actorCapability=actor.roles.join(',')||'read_only'
+    try{
+      const result=await createFundingDraft({...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId},c.env)
+      logAdminOperationalEvent({event:'funding.create',requestId,batchId:result.batchId??undefined,outcome:result.resultCode==='created'?'created':result.resultCode==='duplicate'?'duplicate':'conflict',durationMs:Date.now()-startedAt,actorCapability})
+      if(result.resultCode==='conflict') return c.json({error:'conflict'},409)
+      return c.json({status:result.resultCode,batchId:result.batchId,currency:result.currency,itemCount:result.itemCount,total:result.total},result.resultCode==='created'?201:200)
+    }catch{
+      logAdminOperationalEvent({event:'funding.create',requestId,outcome:'unavailable',durationMs:Date.now()-startedAt,actorCapability})
+      return c.json({error:'unavailable'},503)
+    }
+  })
+  app.post('/api/admin/actions/funding/:id/confirm', async (c) => {
+    const actor=c.get('actionActor')
+    if(!hasCapability(actor,'funding_confirm')) return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
+    if(!http.ok) return c.json({error:http.error},403)
+    const batchId=positiveId(c.req.param('id'))
+    if(!batchId) return c.json({error:'invalid_request'},400)
+    let body:unknown
+    try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseConfirmFundingBody(body)
+    if(!parsed) return c.json({error:'invalid_request'},400)
+    const requestId=crypto.randomUUID(),startedAt=Date.now(),actorCapability=actor.roles.join(',')||'read_only'
+    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{
+      logAdminOperationalEvent({event:'funding.confirm',requestId,batchId,outcome:'recent_auth_required',durationMs:Date.now()-startedAt,actorCapability})
+      return c.json({error:'recent_auth_required'},403)
+    }
+    try{
+      const result=await confirmFundingReceived({batchId,...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId},c.env)
+      logAdminOperationalEvent({event:'funding.confirm',requestId,batchId,outcome:result.resultCode==='confirmed'?'confirmed':result.resultCode==='duplicate'?'duplicate':result.resultCode==='not_found'?'not_found':'conflict',durationMs:Date.now()-startedAt,actorCapability})
+      if(result.resultCode==='not_found') return c.json({error:'not_found'},404)
+      if(result.resultCode==='conflict') return c.json({error:'conflict'},409)
+      return c.json({status:result.resultCode,batchId,statusAfter:result.status,currency:result.currency,total:result.fundedTotal,itemCount:result.itemCount,confirmedAt:result.confirmedAt})
+    }catch{
+      logAdminOperationalEvent({event:'funding.confirm',requestId,batchId,outcome:'unavailable',durationMs:Date.now()-startedAt,actorCapability})
+      return c.json({error:'unavailable'},503)
+    }
+  })
+  app.post('/api/admin/actions/funding/:id/cancel', async (c) => {
+    const actor=c.get('actionActor')
+    if(!hasCapability(actor,'funding_cancel')) return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
+    if(!http.ok) return c.json({error:http.error},403)
+    const batchId=positiveId(c.req.param('id'))
+    if(!batchId) return c.json({error:'invalid_request'},400)
+    let body:unknown
+    try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseCancelFundingBody(body)
+    if(!parsed) return c.json({error:'invalid_request'},400)
+    const requestId=crypto.randomUUID(),startedAt=Date.now(),actorCapability=actor.roles.join(',')||'read_only'
+    try{
+      const result=await cancelFundingDraft({batchId,...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId},c.env)
+      logAdminOperationalEvent({event:'funding.cancel',requestId,batchId,outcome:result.resultCode==='cancelled'?'cancelled':result.resultCode==='duplicate'?'duplicate':result.resultCode==='not_found'?'not_found':'conflict',durationMs:Date.now()-startedAt,actorCapability})
+      if(result.resultCode==='not_found') return c.json({error:'not_found'},404)
+      if(result.resultCode==='conflict') return c.json({error:'conflict'},409)
+      return c.json({status:result.resultCode,batchId,resultingStatus:result.status,cancelledAt:result.cancelledAt})
+    }catch{
+      logAdminOperationalEvent({event:'funding.cancel',requestId,batchId,outcome:'unavailable',durationMs:Date.now()-startedAt,actorCapability})
+      return c.json({error:'unavailable'},503)
+    }
   })
   app.get('/api/admin/users', async (c) => {
     const input = parsePageInput(new URL(c.req.url), { allowSearch: true })

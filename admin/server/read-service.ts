@@ -776,15 +776,19 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
 
 export async function listFunding(input: PageInput, env: AdminReadEnv): Promise<PageResult<Record<string, unknown>>> {
   const db = createDatabase(env)
-  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from funding_batches`)
+  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from funding_batches where (${input.status === undefined} or status=${input.status})`)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select id, status, currency, funded_cashback_total::text, item_count, created_at, confirmed_at, received_at
-    from funding_batches order by created_at desc, id desc limit ${input.limit} offset ${offset(input)}
+    select b.id, b.status, b.currency, coalesce(b.funded_cashback_total, sum(f.cashback_amount))::text as batch_total,
+      coalesce(b.item_count, count(f.id))::int as item_count, b.created_at, b.confirmed_at, b.received_at,
+      b.cancelled_at, exists(select 1 from funding_batch_items f2 join order_reconciliation_api.order_financial_reconciliation_conflicts_safe x on x.cashback_item_id=f2.cashback_item_id where f2.funding_batch_id=b.id and x.review_status in ('open','acknowledged')) as has_open_conflict
+    from funding_batches b left join funding_batch_items f on f.funding_batch_id=b.id
+    where (${input.status === undefined} or b.status=${input.status})
+    group by b.id order by b.created_at desc, b.id desc limit ${input.limit} offset ${offset(input)}
   `)
   return { items: result.rows.map((row) => ({
     id: count(row.id), status: String(row.status), currency: String(row.currency),
-    fundedCashbackTotal: row.funded_cashback_total === null ? null : decimal(row.funded_cashback_total),
-    itemCount: count(row.item_count), createdAt: iso(row.created_at), confirmedAt: iso(row.confirmed_at), receivedAt: iso(row.received_at),
+    fundedCashbackTotal: row.batch_total === null ? null : decimal(row.batch_total),
+    itemCount: count(row.item_count), createdAt: iso(row.created_at), confirmedAt: iso(row.confirmed_at), receivedAt: iso(row.received_at), cancelledAt: iso(row.cancelled_at), hasOpenConflict: bool(row.has_open_conflict),
   })), page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0) }
 }
 
@@ -794,14 +798,19 @@ export async function getFundingDetail(id: number, env: AdminReadEnv) {
     select id, status, source, currency, gross_withdrawal_amount::text,
       withdrawal_fee::text, net_received_amount::text, received_at,
       eligibility_cutoff_at, funded_cashback_total::text, item_count,
-      created_at, confirmed_at, updated_at
+      coalesce(funded_cashback_total,(select sum(f.cashback_amount) from public.funding_batch_items f where f.funding_batch_id=funding_batches.id),0)::text as batch_total,
+      created_at, confirmed_at, updated_at, cancelled_at, cancellation_reason, external_reference
     from funding_batches where id = ${id} limit 1
   `)
   const batch = batchResult.rows[0]
   if (!batch) return null
   const itemResult = await db.execute<Record<string, unknown>>(sql`
     select fbi.cashback_amount::text, fbi.currency, fbi.created_at,
-      ci.state, c.order_id, u.telegram_user_id
+      fbi.source_commission_snapshot::text, fbi.commission_basis_snapshot, fbi.settled_at_snapshot,fbi.reservation_state,
+      ci.id as cashback_item_id, ci.sub_order_id, ci.state, ci.source_currency, ci.cashback_amount::text as current_amount,
+      c.id as claim_id, c.order_id, u.telegram_user_id,
+      exists(select 1 from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x where x.cashback_item_id=ci.id and x.review_status in ('open','acknowledged')) as has_open_conflict,
+      (fbi.reservation_state='active' and ci.state='settled_waiting_withdrawal' and ci.cashback_amount=fbi.cashback_amount and ci.source_currency=fbi.currency and ci.settled_at=fbi.settled_at_snapshot and ci.source_commission is not distinct from fbi.source_commission_snapshot and ci.commission_basis_field is not distinct from fbi.commission_basis_snapshot and not exists(select 1 from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x where x.cashback_item_id=ci.id and x.review_status in ('open','acknowledged'))) as ready
     from funding_batch_items fbi
     inner join cashback_items ci on ci.id = fbi.cashback_item_id
     inner join cashback_claims c on c.id = ci.claim_id
@@ -817,23 +826,47 @@ export async function getFundingDetail(id: number, env: AdminReadEnv) {
     grossWithdrawalAmount: batch.gross_withdrawal_amount === null ? null : decimal(batch.gross_withdrawal_amount),
     withdrawalFee: batch.withdrawal_fee === null ? null : decimal(batch.withdrawal_fee),
     netReceivedAmount: batch.net_received_amount === null ? null : decimal(batch.net_received_amount),
-    fundedCashbackTotal: batch.funded_cashback_total === null ? null : decimal(batch.funded_cashback_total),
+    fundedCashbackTotal: decimal(batch.batch_total),
     itemCount: count(batch.item_count),
     receivedAt: iso(batch.received_at),
     eligibilityCutoffAt: iso(batch.eligibility_cutoff_at),
     createdAt: iso(batch.created_at),
     confirmedAt: iso(batch.confirmed_at),
     updatedAt: iso(batch.updated_at),
+    cancelledAt: iso(batch.cancelled_at), cancellationReason: batch.cancellation_reason === null ? null : String(batch.cancellation_reason),
+    externalReference: batch.external_reference === null ? null : String(batch.external_reference),
+    readinessBlockers: String(batch.status)!=='draft' ? [] : itemResult.rows.flatMap((row) => row.has_open_conflict === true ? [`Cashback item #${String(row.cashback_item_id)} has an unresolved financial reconciliation conflict.`] : row.ready === true ? [] : [`Cashback item #${String(row.cashback_item_id)} changed or is not eligible for funding.`]),
+    readinessEligible: String(batch.status)==='draft' && itemResult.rows.length>0 && itemResult.rows.every((row)=>row.ready===true),
+    audit: (await db.execute<Record<string, unknown>>(sql`select occurred_at,actor_email,actor_role,action_type,request_id,reason,outcome,before_state,after_state from admin_actions_api.funding_action_audit_safe where target_reference=${String(id)} order by occurred_at desc limit 50`)).rows.map((row)=>({occurredAt:iso(row.occurred_at),actor:row.actor_email===null?'Authenticated admin':String(row.actor_email),actorRole:String(row.actor_role),action:String(row.action_type),requestId:String(row.request_id),reason:String(row.reason??''),outcome:String(row.outcome),beforeState:row.before_state===null?null:String(row.before_state),afterState:row.after_state===null?null:String(row.after_state)})),
     items: itemResult.rows.map((row, index) => ({
       number: index + 1,
+      cashbackItemId: count(row.cashback_item_id), claimId:count(row.claim_id), subOrderId:String(row.sub_order_id),
       orderId: String(row.order_id),
       customer: maskIdentifier(String(row.telegram_user_id)),
       state: String(row.state),
       amount: decimal(row.cashback_amount),
       currency: String(row.currency),
       includedAt: iso(row.created_at),
+      sourceCommission:row.source_commission_snapshot===null?null:decimal(row.source_commission_snapshot),
+      commissionBasis:row.commission_basis_snapshot===null?null:String(row.commission_basis_snapshot),
+      settledAt:iso(row.settled_at_snapshot), currentAmount:row.current_amount===null?null:decimal(row.current_amount), sourceCurrency:row.source_currency===null?null:String(row.source_currency),
+      hasOpenConflict:bool(row.has_open_conflict), ready:bool(row.ready), reservationState:String(row.reservation_state),
     })),
   }
+}
+
+export async function listFundingCandidates(currency: string, env: AdminReadEnv) {
+  const db=createDatabase(env)
+  const result=await db.execute<Record<string,unknown>>(sql`
+    select ci.id,ci.sub_order_id,ci.cashback_amount::text,ci.source_currency,ci.source_commission::text,
+      ci.commission_basis_field,ci.settled_at,c.order_id,u.telegram_user_id,
+      exists(select 1 from public.funding_batch_items f where f.cashback_item_id=ci.id and f.reservation_state in ('active','funded')) as already_selected,
+      exists(select 1 from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x where x.cashback_item_id=ci.id and x.review_status in ('open','acknowledged')) as has_open_conflict
+    from public.cashback_items ci join public.cashback_claims c on c.id=ci.claim_id join public.users u on u.id=c.user_id
+    where ci.state='settled_waiting_withdrawal' and ci.source_currency=${currency}
+    order by ci.settled_at,ci.id limit 500
+  `)
+  return result.rows.map((row)=>({id:count(row.id),subOrderId:String(row.sub_order_id),orderId:String(row.order_id),customer:maskIdentifier(String(row.telegram_user_id)),amount:decimal(row.cashback_amount),currency:String(row.source_currency),sourceCommission:row.source_commission===null?null:decimal(row.source_commission),commissionBasis:row.commission_basis_field===null?null:String(row.commission_basis_field),settledAt:iso(row.settled_at),alreadySelected:bool(row.already_selected),hasOpenConflict:bool(row.has_open_conflict)}))
 }
 
 export async function listUsers(input: PageInput, env: AdminReadEnv): Promise<PageResult<Record<string, unknown>>> {

@@ -337,18 +337,32 @@ function WithdrawalDetailPage(){
   </>
 }
 
-interface FundingRow{id:number;status:string;currency:string;fundedCashbackTotal:string|null;itemCount:number;createdAt:string;confirmedAt:string|null;receivedAt:string|null}
+interface FundingCandidate{id:number;subOrderId:string;orderId:string;customer:string;amount:string;currency:string;sourceCommission:string|null;commissionBasis:string|null;settledAt:string|null;alreadySelected:boolean;hasOpenConflict:boolean}
+function CreateFundingDraft(){
+  const [currency,setCurrency]=useState('USD');const [refresh,setRefresh]=useState(0);const [selected,setSelected]=useState<number[]>([]);const [reason,setReason]=useState('');const [busy,setBusy]=useState(false);const [message,setMessage]=useState('')
+  const state=useApi<{items:FundingCandidate[]}>(`/api/admin/funding-eligible?currency=${encodeURIComponent(currency)}`,refresh)
+  const create=async()=>{if(!selected.length||reason.trim().length<3||!window.confirm(`Create a draft with ${selected.length} selected ${currency} items? This does not make cashback available.`))return
+    setBusy(true);setMessage('');try{const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf');const result=await adminPost<{batchId:number}>('/api/admin/actions/funding/drafts',{currency,cashbackItemIds:selected,reason:reason.trim(),idempotencyKey:crypto.randomUUID(),confirmSelection:true},csrf.csrfToken);window.location.assign(`/funding/${result.batchId}`)}catch(error){setMessage(error instanceof Error?error.message:'Draft creation failed');if(error instanceof AdminApiError&&error.status===409)setRefresh((v)=>v+1)}finally{setBusy(false)}}
+  return <section className="status-panel block"><h2>Create funding draft</h2><p>Select exact settled cashback items. Creation only reserves them into an untouched draft; it does not make funds available.</p><div className="toolbar"><label>Currency <input value={currency} onChange={(event)=>{setCurrency(event.target.value.toUpperCase());setSelected([])}} maxLength={12}/></label><label>Finance reason <input value={reason} onChange={(event)=>setReason(event.target.value)} maxLength={500}/></label></div><AsyncState state={state}>{(data)=>data.items.length===0?<InlineEmpty text="No settled funding candidates in this currency."/>:<DataTable heads={['Select','Parent / sub-order','Customer','Settled cashback','Settlement snapshot','Settled at','Conflict']}>
+    {data.items.map((item)=><tr key={item.id}><td><input type="checkbox" aria-label={`Select cashback item ${item.id}`} disabled={item.alreadySelected||item.hasOpenConflict} checked={selected.includes(item.id)} onChange={(event)=>setSelected((old)=>event.target.checked?[...old,item.id]:old.filter((id)=>id!==item.id))}/></td><td>{item.orderId} / {item.subOrderId}</td><td>{item.customer}</td><td>{formatAdminAmount(item.amount,item.currency)}</td><td>{item.sourceCommission===null?EMPTY_VALUE:`${formatAdminAmount(item.sourceCommission,item.currency)} via ${item.commissionBasis??'snapshot'}`}</td><td>{formatAdminDate(item.settledAt)}</td><td>{item.alreadySelected?'In an active or historical batch':item.hasOpenConflict?'Open financial conflict':'Clear'}</td></tr>)}
+  </DataTable>}</AsyncState><button type="button" className="primary-button" disabled={busy||!selected.length||reason.trim().length<3} onClick={create}>{busy?'Creating…':'Create selected draft'}</button>{message&&<p role="status">{message}</p>}</section>
+}
+
+interface FundingRow{id:number;status:string;currency:string;fundedCashbackTotal:string|null;itemCount:number;createdAt:string;confirmedAt:string|null;receivedAt:string|null;cancelledAt?:string|null;hasOpenConflict?:boolean}
+interface FundingPageData extends PageResult<FundingRow>{canCreate:boolean}
 function FundingPage(){
   const [params,setParams]=useSearchParams()
-  const state=useApi<PageResult<FundingRow>>(buildAdminListPath('/api/admin/funding',params,[]))
+  const state=useApi<FundingPageData>(buildAdminListPath('/api/admin/funding',params,['status']))
   return <>
-    <PageHeading title="Funding" description="Funding batches are visible but cannot be changed."/>
+    <PageHeading title="Funding" description="Finance confirms funds received externally; this application never initiates affiliate payments."/>
+    <div className="toolbar"><select value={params.get('status')??''} onChange={(event)=>setParams(updateListQuery(params,'status',event.target.value))} aria-label="Filter funding status"><option value="">All statuses</option>{['draft','confirmed','cancelled'].map((value)=><option key={value} value={value}>{value}</option>)}</select></div>
     <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
-      <DataTable heads={['Batch','Created','Status','Currency','Customer cashback','Items','Received','Confirmed']}>
-        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/funding/${row.id}`}>#{row.id}</Link></td><td>{formatAdminDate(row.createdAt)}</td><td><Badge domain="funding" value={row.status}/></td><td>{row.currency}</td><td>{formatAdminAmount(row.fundedCashbackTotal,row.currency)}</td><td>{row.itemCount}</td><td>{formatAdminDate(row.receivedAt)}</td><td>{formatAdminDate(row.confirmedAt)}</td></tr>)}
+      <DataTable heads={['Batch','Created','Status','Currency','Customer cashback','Items','Readiness','Received','Confirmed']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/funding/${row.id}`}>#{row.id}</Link></td><td>{formatAdminDate(row.createdAt)}</td><td><Badge domain="funding" value={row.status}/></td><td>{row.currency}</td><td>{formatAdminAmount(row.fundedCashbackTotal,row.currency)}</td><td>{row.itemCount}</td><td>{row.hasOpenConflict?'Financial conflict':'Review detail'}</td><td>{formatAdminDate(row.receivedAt)}</td><td>{formatAdminDate(row.confirmedAt)}</td></tr>)}
       </DataTable>
       <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
     </>}</AsyncState>
+    {state.data?.canCreate&&<CreateFundingDraft/>}
   </>
 }
 
@@ -359,14 +373,34 @@ interface FundingDetail extends FundingRow {
   netReceivedAmount:string|null
   eligibilityCutoffAt:string
   updatedAt:string
-  items:Array<{number:number;orderId:string;customer:string;state:string;amount:string;currency:string;includedAt:string}>
+  canConfirm:boolean;canCancel:boolean;readinessEligible:boolean
+  cancellationReason:string|null;externalReference:string|null;readinessBlockers:string[];audit:Array<{occurredAt:string|null;actor:string;actorRole:string;action:string;requestId:string;reason:string;outcome:string;beforeState:string|null;afterState:string|null}>
+  items:Array<{number:number;cashbackItemId:number;claimId:number;subOrderId:string;orderId:string;customer:string;state:string;amount:string;currency:string;includedAt:string;sourceCommission:string|null;commissionBasis:string|null;settledAt:string|null;currentAmount:string|null;sourceCurrency:string|null;hasOpenConflict:boolean;ready:boolean;reservationState:string}>
+}
+function FundingBatchActions({data,onDone}:{data:FundingDetail;onDone:()=>void}){
+  const [reason,setReason]=useState('');const [net,setNet]=useState('');const [externalReference,setExternalReference]=useState('');const [busy,setBusy]=useState(false);const [message,setMessage]=useState('')
+  const mutate=async(kind:'confirm'|'cancel')=>{
+    if(reason.trim().length<3)return
+    const label=kind==='confirm'?'Confirm only after the affiliate funds represented by this batch have actually been received. The selected settled cashback will become available.':'Cancel this untouched draft? Its selected items remain settled and unavailable.'
+    if(!window.confirm(label))return
+    setBusy(true);setMessage('')
+    try{const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf');const body=kind==='confirm'?{netReceivedAmount:net,externalReference,reason:reason.trim(),idempotencyKey:crypto.randomUUID(),confirmFundsReceived:true}:{reason:reason.trim(),idempotencyKey:crypto.randomUUID(),confirmCancel:true};await adminPost(`/api/admin/actions/funding/${data.id}/${kind}`,body,csrf.csrfToken);setMessage(kind==='confirm'?'Funding confirmed; cashback is now available.':'Draft cancelled; cashback remains settled.');onDone()}
+    catch(error){setMessage(error instanceof Error?error.message:'Funding action failed.');if(error instanceof AdminApiError&&error.status===409)onDone()}finally{setBusy(false)}
+  }
+  if(data.status!=='draft'||(!data.canConfirm&&!data.canCancel))return null
+  return <section className="status-panel block"><h2>Finance actions</h2>
+    {data.canConfirm&&<div className="action-form"><p><strong>Confirm only after the affiliate funds represented by this batch have actually been received.</strong> The application does not verify receipt with a bank or provider and does not initiate a payment.</p><p>Selected cashback total: {formatAdminAmount(data.fundedCashbackTotal,data.currency)}. Provide the exact externally received net amount and reference.</p><label>Exact net amount received <input value={net} onChange={(event)=>setNet(event.target.value)} inputMode="decimal" placeholder="0.00"/></label><label>External receipt reference <input value={externalReference} onChange={(event)=>setExternalReference(event.target.value)} maxLength={200}/></label><label>Mandatory finance reason <input value={reason} onChange={(event)=>setReason(event.target.value)} maxLength={500}/></label><button type="button" className="primary-button" disabled={busy||!data.readinessEligible||!net||!externalReference.trim()||reason.trim().length<3} onClick={()=>mutate('confirm')}>{busy?'Submitting…':'Confirm funds received'}</button></div>}
+    {data.canCancel&&<div className="action-form"><label>Reason for cancellation <input value={reason} onChange={(event)=>setReason(event.target.value)} maxLength={500}/></label><button type="button" className="secondary-button" disabled={busy||reason.trim().length<3} onClick={()=>mutate('cancel')}>Cancel untouched draft</button></div>}
+    {message&&<p role="status">{message}</p>}
+  </section>
 }
 function FundingDetailPage(){
   const {id=''}=useParams()
-  const state=useApi<FundingDetail>(`/api/admin/funding/${id}`)
+  const [refresh,setRefresh]=useState(0)
+  const state=useApi<FundingDetail>(`/api/admin/funding/${id}`,refresh)
   return <>
     <Breadcrumb to="/funding" label="Back to Funding"/>
-    <PageHeading title="Funding detail" description="Read-only batch amounts, eligibility, and included cashback items."/>
+    <PageHeading title="Funding detail" description="Review frozen settled-cashback snapshots. Confirmation records externally received funds; it does not send payment."/>
     <AsyncState state={state}>{(data)=><>
       <DetailGrid items={[
         ['Batch',`#${data.id}`],['Status',adminStatus('funding',data.status).label],['Source',data.source],
@@ -376,12 +410,16 @@ function FundingDetailPage(){
         ['Customer cashback',formatAdminAmount(data.fundedCashbackTotal,data.currency)],
         ['Item coverage',`${data.items.length} of ${data.itemCount}`],
         ['Received',formatAdminDate(data.receivedAt)],['Eligibility cutoff',formatAdminDate(data.eligibilityCutoffAt)],
-        ['Created',formatAdminDate(data.createdAt)],['Confirmed',formatAdminDate(data.confirmedAt)],
+        ['Created',formatAdminDate(data.createdAt)],['Confirmed',formatAdminDate(data.confirmedAt)],['Cancelled',formatAdminDate(data.cancelledAt??null)],['External receipt reference',data.externalReference??EMPTY_VALUE],['Readiness',data.status!=='draft'?'Terminal':data.readinessEligible?'Ready':'Blocked'],
       ]}/>
+      {data.status==='draft'&&data.readinessBlockers.length>0&&<section className="notice error"><strong>Funding readiness blockers</strong>{data.readinessBlockers.map((blocker)=><span key={blocker}>{blocker}</span>)}<span>Cashback remains settled and unavailable until a valid confirmation succeeds.</span></section>}
+      {data.cancellationReason&&<section className="notice"><strong>Cancellation reason</strong><span>{data.cancellationReason}</span></section>}
+      <FundingBatchActions data={data} onDone={()=>setRefresh((value)=>value+1)}/>
       {data.items.length===0?<Empty title="No included items" description="This funding batch does not currently cover cashback items."/>:
-        <DataTable heads={['Item','Order','Customer','Cashback state','Amount','Included']}>
-          {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td><Link className="table-link" to={`/orders/${item.orderId}`}>{item.orderId}</Link></td><td>{item.customer}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.currency)}</td><td>{formatAdminDate(item.includedAt)}</td></tr>)}
+        <DataTable heads={['Cashback item','Parent / sub-order','Claim','Customer','Cashback state','Funding snapshot','Commission snapshot','Settled','Selection history','Current status']}>
+          {data.items.map((item)=><tr key={item.number}><td>#{item.cashbackItemId}</td><td><Link className="table-link" to={`/orders/${item.orderId}`}>{item.orderId}</Link> / {item.subOrderId}</td><td>#{item.claimId}</td><td>{item.customer}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.currency)}</td><td>{item.sourceCommission===null?EMPTY_VALUE:`${item.sourceCommission} (${item.commissionBasis??'basis unavailable'})`}</td><td>{formatAdminDate(item.settledAt)}</td><td>{item.reservationState}</td><td>{item.currentAmount===null?EMPTY_VALUE:`${formatAdminAmount(item.currentAmount,item.sourceCurrency)} · ${item.sourceCurrency}`}{item.hasOpenConflict&&<strong> · unresolved financial conflict</strong>}</td></tr>)}
         </DataTable>}
+      <section className="status-panel block"><h2>Funding action history</h2>{data.audit.length===0?<InlineEmpty text="No finance funding actions recorded."/>:<DataTable heads={['Time','Action','Actor','Role','Outcome','Reason','State change','Request']} >{data.audit.map((entry)=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.action}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE} → {entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}</DataTable>}</section>
     </>}</AsyncState>
   </>
 }

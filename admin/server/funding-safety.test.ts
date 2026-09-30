@@ -1,0 +1,40 @@
+import {readFileSync} from 'node:fs'
+import {describe,expect,it} from 'vitest'
+const source=(path:string)=>readFileSync(path,'utf8')
+describe('Phase 3E.1 funding mutation boundary',()=>{
+  const migration=source('drizzle/0041_safe_funding_administration.sql')
+  const worker=source('admin/worker.ts')
+  const actions=source('admin/server/funding-actions.ts')
+  it('exposes only draft creation, funds-received confirmation, and draft cancellation routes',()=>{
+    expect(worker).toContain("app.post('/api/admin/actions/funding/drafts'")
+    expect(worker).toContain("app.post('/api/admin/actions/funding/:id/confirm'")
+    expect(worker).toContain("app.post('/api/admin/actions/funding/:id/cancel'")
+    expect(worker).not.toMatch(/actions\/funding\/[^'`]*edit|actions\/funding\/[^'`]*status/i)
+  })
+  it('uses finance capability, recent auth for confirmation, Origin/CSRF, reason, exact amount and idempotency',()=>{
+    expect(worker).toContain("hasCapability(actor,'funding_confirm')")
+    expect(worker).toContain('recentAuthVerifier(c.req.raw,c.get(\'accessIdentity\'),c.env)')
+    expect(worker).toContain('validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)')
+    expect(actions).toContain('confirmFundsReceived !== true')
+    expect(actions).toContain('validateIdempotencyKey')
+    expect(actions).toContain('DECIMAL.test(value.netReceivedAmount)')
+  })
+  it('keeps mutation inside narrow procedures and commits notification with state/audit/idempotency',()=>{
+    expect(migration.match(/CREATE OR REPLACE FUNCTION admin_actions_api\.(?:create_funding_draft|confirm_funding_received|cancel_funding_draft)/g)).toHaveLength(3)
+    expect(migration.match(/SECURITY DEFINER/g)?.length).toBeGreaterThanOrEqual(3)
+    expect(migration).toContain('SET search_path = pg_catalog, admin_actions_api')
+    expect(migration).toContain("SET state='available',funded_at=v_now,updated_at=v_now")
+    expect(migration).toContain('INSERT INTO public.customer_notification_outbox')
+    expect(migration).toContain('INSERT INTO admin_actions_api.admin_action_audit')
+    expect(migration).toContain("SET status='completed',response_code=200")
+    expect(migration).toMatch(/REVOKE ALL ON FUNCTION admin_actions_api\.confirm_funding_received[\s\S]+?FROM PUBLIC,admin_readonly,bot_replacement_actions/)
+    expect(migration).toMatch(/GRANT EXECUTE ON FUNCTION admin_actions_api\.confirm_funding_received[\s\S]+?TO admin_actions/)
+  })
+  it('does not provide a legacy general-database funding mutation path or provider/payment integration',()=>{
+    const legacy=source('src/funding/service.ts')
+    expect(legacy).toContain('Funding drafts must be created through the finance action boundary')
+    expect(legacy).toContain('Funding confirmation must use the finance action boundary')
+    expect(actions).not.toMatch(/createDatabase\(|DATABASE_URL|fetch\(|sendMessage|withdrawal_requests.*UPDATE/i)
+    expect(migration).not.toMatch(/\b(?:fetch|http|curl|sendMessage|telegram_token)\b/i)
+  })
+})

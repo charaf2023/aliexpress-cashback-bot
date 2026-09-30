@@ -130,49 +130,8 @@ export async function createFundingBatch(
   input: CreateFundingBatchInput,
   env: DatabaseEnv,
 ): Promise<CreatedFundingBatch> {
-  const currency = normalizeCurrency(input.currency)
-  const eligibilityCutoffAt = normalizeDate(
-    input.eligibilityCutoffAt,
-    'eligibilityCutoffAt',
-  )
-  const receivedAt = normalizeDate(input.receivedAt, 'receivedAt')
-  const grossWithdrawalAmount = optionalNonNegativeDecimal(
-    input.grossWithdrawalAmount,
-    'grossWithdrawalAmount',
-  )
-  const withdrawalFee = optionalNonNegativeDecimal(
-    input.withdrawalFee,
-    'withdrawalFee',
-  )
-  const netReceivedAmount = normalizeNonNegativeDecimal(
-    input.netReceivedAmount,
-    'netReceivedAmount',
-  )
-  const db = createDatabase(env)
-  const [batch] = await db
-    .insert(fundingBatches)
-    .values({
-      status: 'draft',
-      source: 'aliexpress',
-      currency,
-      grossWithdrawalAmount,
-      withdrawalFee,
-      netReceivedAmount,
-      receivedAt,
-      eligibilityCutoffAt,
-      note: normalizeNote(input.note),
-    })
-    .returning({
-      id: fundingBatches.id,
-      status: fundingBatches.status,
-      currency: fundingBatches.currency,
-    })
-
-  if (!batch || batch.status !== 'draft') {
-    throw new Error('Funding batch could not be created.')
-  }
-
-  return { id: batch.id, status: 'draft', currency: batch.currency }
+  void input; void env
+  throw new Error('Funding drafts must be created through the finance action boundary.')
 }
 
 export async function previewFundingBatch(
@@ -298,6 +257,8 @@ export async function confirmFundingBatch(
   batchId: number,
   env: DatabaseEnv,
 ): Promise<FundingBatchConfirmation> {
+  void batchId; void env
+  throw new Error('Funding confirmation must use the finance action boundary.')
   const normalizedBatchId = normalizeBatchId(batchId)
   const alreadyConfirmed = await confirmedBatchResult(
     normalizedBatchId,
@@ -305,7 +266,7 @@ export async function confirmFundingBatch(
   )
 
   if (alreadyConfirmed) {
-    return alreadyConfirmed
+    return alreadyConfirmed as FundingBatchConfirmation
   }
 
   const db = createDatabase(env)
@@ -467,7 +428,7 @@ export async function confirmFundingBatch(
   )
 
   if (concurrentlyConfirmed) {
-    return concurrentlyConfirmed
+    return concurrentlyConfirmed as FundingBatchConfirmation
   }
 
   const preview = await previewFundingBatch(normalizedBatchId, env)

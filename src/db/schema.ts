@@ -192,6 +192,9 @@ export const fundingBatches = pgTable(
     }),
     itemCount: integer('item_count').default(0).notNull(),
     note: text('note'),
+    cancellationReason: text('cancellation_reason'),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    externalReference: text('external_reference'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -218,17 +221,23 @@ export const fundingBatchItems = pgTable(
       .references(() => fundingBatches.id),
     cashbackItemId: integer('cashback_item_id')
       .notNull()
-      .unique()
       .references(() => cashbackItems.id),
     cashbackAmount: numeric('cashback_amount', {
       mode: 'string',
     }).notNull(),
     currency: text('currency').notNull(),
+    sourceCommissionSnapshot: numeric('source_commission_snapshot', { mode: 'string' }),
+    commissionBasisSnapshot: text('commission_basis_snapshot'),
+    settledAtSnapshot: timestamp('settled_at_snapshot', { withTimezone: true }),
+    reservationState: text('reservation_state').default('active').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
       .notNull(),
   },
   (table) => [
+    check('funding_batch_items_reservation_state_valid', sql`${table.reservationState} in ('active','funded','released')`),
+    uniqueIndex('funding_batch_items_cashback_active_unique').on(table.cashbackItemId)
+      .where(sql`${table.reservationState} in ('active','funded')`),
     index('funding_batch_items_batch_id_idx').on(
       table.fundingBatchId,
     ),
