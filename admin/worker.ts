@@ -854,9 +854,29 @@ export function createAdminApp(
     catch { console.error('Admin withdrawal detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/funding', async (c) => {
-    const input = parsePageInput(new URL(c.req.url), { statuses: ['draft','confirmed','cancelled'] })
+    const url = new URL(c.req.url)
+    const input = parsePageInput(url, { statuses: ['draft','confirmed','cancelled'] })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
-    try { const actor=actorFromAccessIdentity(c.get('accessIdentity')); return c.json({...await listFunding(input, c.env),canCreate:hasCapability(actor,'funding_create')}) }
+    const dateParam=(key:string)=>{
+      const value=url.searchParams.get(key)
+      if(value===null||value==='')return undefined
+      const parsed=new Date(`${value}T00:00:00Z`)
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(value)||!Number.isFinite(parsed.getTime())||parsed.toISOString().slice(0,10)!==value)return null
+      return value
+    }
+    const currencyRaw=url.searchParams.get('currency')
+    const currency=currencyRaw===null||currencyRaw===''?undefined:currencyRaw.trim().toUpperCase()
+    const staleRaw=url.searchParams.get('stale')
+    const readinessRaw=url.searchParams.get('readiness')
+    const createdFrom=dateParam('createdFrom'),createdTo=dateParam('createdTo'),confirmedFrom=dateParam('confirmedFrom'),confirmedTo=dateParam('confirmedTo')
+    if((currency!==undefined&&!/^[A-Z]{3,12}$/.test(currency))||[createdFrom,createdTo,confirmedFrom,confirmedTo].includes(null)
+      ||(staleRaw!==null&&staleRaw!==''&&staleRaw!=='true'&&staleRaw!=='false')
+      ||(readinessRaw!==null&&readinessRaw!==''&&!['ready','blocked','stale'].includes(readinessRaw)))return c.json({error:'invalid_request'},400)
+    const fundingInput={...input,currency,createdFrom:createdFrom??undefined,createdTo:createdTo??undefined,
+      confirmedFrom:confirmedFrom??undefined,confirmedTo:confirmedTo??undefined,
+      stale:staleRaw===null||staleRaw===''?undefined:staleRaw==='true',
+      readiness:readinessRaw==null||readinessRaw===''?undefined:readinessRaw as 'ready'|'blocked'|'stale'}
+    try { const actor=actorFromAccessIdentity(c.get('accessIdentity')); return c.json({...await listFunding(fundingInput, c.env),canCreate:hasCapability(actor,'funding_create')}) }
     catch { console.error('Admin funding read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/funding/:id', async (c) => {

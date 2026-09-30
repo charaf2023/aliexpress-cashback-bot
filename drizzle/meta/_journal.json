@@ -295,6 +295,13 @@
       "when": 1791806400000,
       "tag": "0041_safe_funding_administration",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1791892800000,
+      "tag": "0042_funding_batch_immutability",
+      "breakpoints": true
     }
   ]
 }

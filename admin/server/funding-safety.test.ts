@@ -38,3 +38,31 @@ describe('Phase 3E.1 funding mutation boundary',()=>{
     expect(migration).not.toMatch(/\b(?:fetch|http|curl|sendMessage|telegram_token)\b/i)
   })
 })
+
+describe('Phase 3E.2 funding operational hardening',()=>{
+  const migration=source('drizzle/0042_funding_batch_immutability.sql')
+  const service=source('src/funding/service.ts')
+  const readModel=source('admin/server/read-service.ts')
+  const ui=source('admin/app/AdminApp.tsx')
+  it('keeps the legacy service fail-closed without dead direct mutation SQL',()=>{
+    expect(service).toContain('Funding confirmation must use the finance action boundary')
+    expect(service).not.toMatch(/UPDATE\s+(?:public\.)?cashback_items|INSERT\s+INTO\s+(?:public\.)?funding_batch_items|UPDATE\s+(?:public\.)?funding_batches/i)
+  })
+  it('enforces exact receipt totals and immutable terminal snapshots in the database',()=>{
+    expect(migration).toContain('NEW.net_received_amount IS DISTINCT FROM v_total')
+    expect(migration).toContain('terminal funding batch is immutable')
+    expect(migration).toContain('funding_batches_terminal_immutable')
+    expect(migration).toContain('SECURITY DEFINER')
+    expect(migration).toContain('SET search_path=pg_catalog,admin_actions_api')
+    expect(migration).toContain('REVOKE ALL ON FUNCTION admin_actions_api.guard_funding_batch_transition() FROM PUBLIC')
+  })
+  it('shows stale age, readiness drift, and read-only eligible totals without auto-mutating drafts',()=>{
+    expect(readModel).toContain('FUNDING_DRAFT_STALE_DAYS = 7')
+    expect(readModel).toContain('stale_review_required')
+    expect(readModel).toContain('eligibleByCurrency')
+    expect(ui).toContain('Stale draft — review before confirmation')
+    expect(ui).toContain('I reviewed this stale draft')
+    expect(ui).toContain('must match exactly')
+    expect(readModel).not.toMatch(/UPDATE\s+(?:public\.)?funding_batches/i)
+  })
+})

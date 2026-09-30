@@ -56,6 +56,18 @@ function decimal(value: unknown): string {
   return normalizeExactDecimalResult(value, '0')
 }
 
+export const FUNDING_DRAFT_STALE_DAYS = 7
+
+export interface FundingListInput extends PageInput {
+  currency?: string
+  createdFrom?: string
+  createdTo?: string
+  confirmedFrom?: string
+  confirmedTo?: string
+  stale?: boolean
+  readiness?: 'ready' | 'blocked' | 'stale'
+}
+
 function compactDecimal(value: unknown): string {
   const exact = decimal(value)
   return exact.includes('.') ? exact.replace(/0+$/, '').replace(/\.$/, '') : exact
@@ -774,22 +786,76 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
   }
 }
 
-export async function listFunding(input: PageInput, env: AdminReadEnv): Promise<PageResult<Record<string, unknown>>> {
+export async function listFunding(input: FundingListInput, env: AdminReadEnv) {
   const db = createDatabase(env)
-  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from funding_batches where (${input.status === undefined} or status=${input.status})`)
+  const staleDays = FUNDING_DRAFT_STALE_DAYS
+  const blocked = sql`(
+    (select count(*) from public.funding_batch_items f where f.funding_batch_id=b.id) <> b.item_count
+    or exists(select 1 from public.funding_batch_items f
+      left join public.cashback_items ci on ci.id=f.cashback_item_id
+      where f.funding_batch_id=b.id and (f.reservation_state<>'active' or ci.id is null
+        or ci.state<>'settled_waiting_withdrawal' or ci.source_currency is distinct from b.currency
+        or f.currency is distinct from b.currency or ci.cashback_amount is distinct from f.cashback_amount
+        or ci.source_commission is distinct from f.source_commission_snapshot
+        or ci.commission_basis_field is distinct from f.commission_basis_snapshot
+        or ci.settled_at is distinct from f.settled_at_snapshot
+        or exists(select 1 from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x
+          where x.cashback_item_id=ci.id and x.review_status in ('open','acknowledged'))
+        or exists(select 1 from public.funding_batch_items other where other.cashback_item_id=f.cashback_item_id
+          and other.id<>f.id and other.reservation_state in ('active','funded'))))
+  )`
+  const filters = sql`(${input.status === undefined} or b.status=${input.status})
+    and (${input.currency === undefined} or b.currency=${input.currency})
+    and (${input.createdFrom === undefined} or b.created_at >= ${input.createdFrom}::date)
+    and (${input.createdTo === undefined} or b.created_at < (${input.createdTo}::date + interval '1 day'))
+    and (${input.confirmedFrom === undefined} or (b.confirmed_at is not null and b.confirmed_at >= ${input.confirmedFrom}::date))
+    and (${input.confirmedTo === undefined} or (b.confirmed_at is not null and b.confirmed_at < (${input.confirmedTo}::date + interval '1 day')))
+    and (${input.stale === undefined} or (b.status='draft' and (b.created_at < now() - make_interval(days => ${staleDays}))=${input.stale}))
+    and (${input.readiness === undefined} or
+      (${input.readiness === 'stale'} and b.status='draft' and b.created_at < now() - make_interval(days => ${staleDays})) or
+      (${input.readiness === 'blocked'} and b.status='draft' and ${blocked}) or
+      (${input.readiness === 'ready'} and b.status='draft' and b.created_at >= now() - make_interval(days => ${staleDays}) and not ${blocked}))`
+  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from public.funding_batches b where ${filters}`)
   const result = await db.execute<Record<string, unknown>>(sql`
     select b.id, b.status, b.currency, coalesce(b.funded_cashback_total, sum(f.cashback_amount))::text as batch_total,
       coalesce(b.item_count, count(f.id))::int as item_count, b.created_at, b.confirmed_at, b.received_at,
-      b.cancelled_at, exists(select 1 from funding_batch_items f2 join order_reconciliation_api.order_financial_reconciliation_conflicts_safe x on x.cashback_item_id=f2.cashback_item_id where f2.funding_batch_id=b.id and x.review_status in ('open','acknowledged')) as has_open_conflict
-    from funding_batches b left join funding_batch_items f on f.funding_batch_id=b.id
-    where (${input.status === undefined} or b.status=${input.status})
+      b.cancelled_at, (b.status='draft' and b.created_at < now()-make_interval(days => ${staleDays})) as stale,
+      (b.status='draft' and ${blocked}) as blocked,
+      exists(select 1 from funding_batch_items f2 join order_reconciliation_api.order_financial_reconciliation_conflicts_safe x on x.cashback_item_id=f2.cashback_item_id where f2.funding_batch_id=b.id and x.review_status in ('open','acknowledged')) as has_open_conflict
+    from public.funding_batches b left join public.funding_batch_items f on f.funding_batch_id=b.id
+    where ${filters}
     group by b.id order by b.created_at desc, b.id desc limit ${input.limit} offset ${offset(input)}
   `)
+  const metricsResult = await db.execute<Record<string, unknown>>(sql`
+    select
+      (select count(*)::int from public.funding_batches where status='draft') as draft_count,
+      (select count(*)::int from public.funding_batches where status='draft' and created_at < now()-make_interval(days => ${staleDays})) as stale_draft_count,
+      (select count(*)::int from public.funding_batches b where b.status='draft' and ${blocked}) as blocked_draft_count,
+      (select count(*)::int from public.funding_batches where status='confirmed' and confirmed_at >= now()-interval '30 days') as confirmed_last_30_days
+  `)
+  const eligibleResult = await db.execute<Record<string, unknown>>(sql`
+    select ci.source_currency as currency,count(*)::int as item_count,coalesce(sum(ci.cashback_amount),0)::text as exact_total
+    from public.cashback_items ci
+    where ci.state='settled_waiting_withdrawal' and ci.source_currency is not null
+      and ci.cashback_amount is not null and ci.cashback_amount>0 and ci.cashback_amount<'Infinity'::numeric
+      and ci.settled_at is not null and ci.source_commission is not null and ci.source_commission>=0
+      and ci.source_commission<'Infinity'::numeric
+      and ci.cashback_amount=ci.source_commission*ci.customer_share_bps/10000
+      and not exists(select 1 from public.funding_batch_items f where f.cashback_item_id=ci.id and f.reservation_state in ('active','funded'))
+      and not exists(select 1 from public.withdrawal_request_items w where w.cashback_item_id=ci.id)
+      and not exists(select 1 from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x
+        where x.cashback_item_id=ci.id and x.review_status in ('open','acknowledged'))
+    group by ci.source_currency order by ci.source_currency
+  `)
+  const metrics=metricsResult.rows[0]??{}
   return { items: result.rows.map((row) => ({
     id: count(row.id), status: String(row.status), currency: String(row.currency),
     fundedCashbackTotal: row.batch_total === null ? null : decimal(row.batch_total),
     itemCount: count(row.item_count), createdAt: iso(row.created_at), confirmedAt: iso(row.confirmed_at), receivedAt: iso(row.received_at), cancelledAt: iso(row.cancelled_at), hasOpenConflict: bool(row.has_open_conflict),
-  })), page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0) }
+    stale:bool(row.stale),blocked:bool(row.blocked),readiness:row.status!=='draft'?'terminal':row.blocked===true?'blocked':row.stale===true?'stale':'ready',
+  })), page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0),
+    metrics:{draftCount:count(metrics.draft_count??0),staleDraftCount:count(metrics.stale_draft_count??0),blockedDraftCount:count(metrics.blocked_draft_count??0),confirmedLast30Days:count(metrics.confirmed_last_30_days??0),staleThresholdDays:staleDays,
+      eligibleByCurrency:eligibleResult.rows.map(row=>({currency:String(row.currency),itemCount:count(row.item_count),exactTotal:decimal(row.exact_total)}))} }
 }
 
 export async function getFundingDetail(id: number, env: AdminReadEnv) {
@@ -799,7 +865,9 @@ export async function getFundingDetail(id: number, env: AdminReadEnv) {
       withdrawal_fee::text, net_received_amount::text, received_at,
       eligibility_cutoff_at, funded_cashback_total::text, item_count,
       coalesce(funded_cashback_total,(select sum(f.cashback_amount) from public.funding_batch_items f where f.funding_batch_id=funding_batches.id),0)::text as batch_total,
-      created_at, confirmed_at, updated_at, cancelled_at, cancellation_reason, external_reference
+      created_at, confirmed_at, updated_at, cancelled_at, cancellation_reason, external_reference,
+      (status='draft' and created_at<now()-make_interval(days => ${FUNDING_DRAFT_STALE_DAYS})) as stale,
+      greatest(0,floor(extract(epoch from (now()-created_at))/86400))::int as draft_age_days
     from funding_batches where id = ${id} limit 1
   `)
   const batch = batchResult.rows[0]
@@ -818,6 +886,11 @@ export async function getFundingDetail(id: number, env: AdminReadEnv) {
     where fbi.funding_batch_id = ${id}
     order by fbi.id
   `)
+  const draftStale=bool(batch.stale)
+  const readinessBlockers=String(batch.status)!=='draft'?[]:[
+    ...(itemResult.rows.length!==count(batch.item_count)?['Frozen item count no longer matches the draft snapshot.']:[]),
+    ...itemResult.rows.flatMap((row) => row.has_open_conflict === true ? [`Cashback item #${String(row.cashback_item_id)} has an unresolved financial reconciliation conflict.`] : row.ready === true ? [] : [`Cashback item #${String(row.cashback_item_id)} changed or is not eligible for funding.`]),
+  ]
   return {
     id: count(batch.id),
     status: String(batch.status),
@@ -835,7 +908,9 @@ export async function getFundingDetail(id: number, env: AdminReadEnv) {
     updatedAt: iso(batch.updated_at),
     cancelledAt: iso(batch.cancelled_at), cancellationReason: batch.cancellation_reason === null ? null : String(batch.cancellation_reason),
     externalReference: batch.external_reference === null ? null : String(batch.external_reference),
-    readinessBlockers: String(batch.status)!=='draft' ? [] : itemResult.rows.flatMap((row) => row.has_open_conflict === true ? [`Cashback item #${String(row.cashback_item_id)} has an unresolved financial reconciliation conflict.`] : row.ready === true ? [] : [`Cashback item #${String(row.cashback_item_id)} changed or is not eligible for funding.`]),
+    draftAgeDays:count(batch.draft_age_days), stale:draftStale, staleThresholdDays:FUNDING_DRAFT_STALE_DAYS,
+    readinessState:String(batch.status)!=='draft'?'terminal':readinessBlockers.length>0?'blocked':draftStale?'stale_review_required':'ready',
+    readinessBlockers,
     readinessEligible: String(batch.status)==='draft' && itemResult.rows.length>0 && itemResult.rows.every((row)=>row.ready===true),
     audit: (await db.execute<Record<string, unknown>>(sql`select occurred_at,actor_email,actor_role,action_type,request_id,reason,outcome,before_state,after_state from admin_actions_api.funding_action_audit_safe where target_reference=${String(id)} order by occurred_at desc limit 50`)).rows.map((row)=>({occurredAt:iso(row.occurred_at),actor:row.actor_email===null?'Authenticated admin':String(row.actor_email),actorRole:String(row.actor_role),action:String(row.action_type),requestId:String(row.request_id),reason:String(row.reason??''),outcome:String(row.outcome),beforeState:row.before_state===null?null:String(row.before_state),afterState:row.after_state===null?null:String(row.after_state)})),
     items: itemResult.rows.map((row, index) => ({

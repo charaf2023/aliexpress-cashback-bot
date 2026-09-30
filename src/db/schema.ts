@@ -166,6 +166,9 @@ export const cashbackItems = pgTable(
     check('cashback_items_state_valid', sql`${table.state} in ('pending', 'settled_waiting_withdrawal', 'available', 'reserved_for_withdrawal', 'paid', 'cancelled', 'reversed')`),
     index('cashback_items_claim_id_idx').on(table.claimId),
     index('cashback_items_state_idx').on(table.state),
+    index('cashback_items_funding_candidate_idx')
+      .on(table.sourceCurrency, table.settledAt, table.id)
+      .where(sql`${table.state} = 'settled_waiting_withdrawal'`),
   ],
 )
 
