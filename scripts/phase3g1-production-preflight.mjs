@@ -71,6 +71,20 @@ if (settingsSchema.installed) {
     ) order by p.proname
   `
   for (const row of defs) console.log(`function.${row.function_name}=owner:${row.owner};security_definer:${row.prosecdef};config:${row.settings};public_execute:${row.public_execute}`)
+  const executor = await sql`
+    select rolcanlogin,rolinherit,rolsuper,rolcreatedb,rolcreaterole,rolreplication,rolbypassrls
+    from pg_roles where rolname='admin_action_executor'
+  `
+  console.log(`executor_role=${JSON.stringify(executor[0] ?? null)}`)
+  const executeMatrix = await sql`
+    select
+      has_function_privilege('admin_actions','admin_actions_api.record_business_setting_version(text,numeric,integer,integer,text,text,text,text,text,text)','EXECUTE') as admin_helper,
+      has_function_privilege('admin_readonly','admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)','EXECUTE') as readonly_minimum,
+      has_function_privilege('admin_readonly','admin_actions_api.set_customer_share_bps(integer,integer,text,text,text,text,text,text)','EXECUTE') as readonly_share,
+      has_function_privilege('public','admin_actions_api.record_business_setting_version(text,numeric,integer,integer,text,text,text,text,text,text)','EXECUTE') as public_helper,
+      has_function_privilege('public','admin_actions_api.set_customer_share_bps(integer,integer,text,text,text,text,text,text)','EXECUTE') as public_share
+  `
+  for (const [name,value] of Object.entries(executeMatrix[0])) console.log(`setting_privilege.${name}=${value}`)
   const constraints = await sql`
     select conname from pg_constraint where conrelid='admin_actions_api.business_setting_versions'::regclass
       and conname in ('business_setting_versions_typed_value_check','business_setting_versions_period_check') order by conname
