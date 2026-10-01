@@ -18,7 +18,7 @@ export function BusinessSettingsPanel(){
   const [notice,setNotice]=useState('')
   const [refresh,setRefresh]=useState(0)
   useEffect(()=>{let active=true;adminGet<SettingsResponse>('/api/admin/settings').then(value=>active&&setData(value)).catch((caught:Error)=>active&&setError(caught.message));return()=>{active=false}},[refresh])
-  if(error)return <section className="notice error">Settings could not be loaded.</section>
+  if(error)return <section className="notice error"><strong>Settings unavailable</strong><p>{error}</p></section>
   if(!data)return <section className="empty-panel"><h2>Loading settings</h2></section>
   const minimum=data.settings.find(row=>row.code==='minimum_withdrawal_usd')
   const share=data.settings.find(row=>row.code==='customer_share_bps')
@@ -30,12 +30,12 @@ export function BusinessSettingsPanel(){
   </section>
 }
 
-function PageSetting({title,description,setting,editable,displayValue,endpoint,onSaved}:{title:string;description:string;setting?:SettingVersion;editable:boolean;displayValue:(value:string)=>string;endpoint:string;onSaved:(message:string)=>void}){
+export function PageSetting({title,description,setting,editable,displayValue,endpoint,onSaved}:{title:string;description:string;setting?:SettingVersion;editable:boolean;displayValue:(value:string)=>string;endpoint:string;onSaved:(message:string)=>void}){
   const [open,setOpen]=useState(false)
   if(!setting)return <section className="notice error">Required setting is unavailable. Changes are disabled.</section>
   return <section className="status-panel block business-setting-card">
     <div className="business-setting-heading"><div><h2>{title}</h2><p>{description}</p></div>{editable&&<button type="button" onClick={()=>setOpen(true)}>Change</button>}</div>
-    <dl><div><dt>Current</dt><dd>{displayValue(setting.value)}</dd></div><div><dt>Effective since</dt><dd>{formatAdminDate(setting.effectiveFrom)}</dd></div><div><dt>Version</dt><dd>{setting.versionId}</dd></div><div><dt>Last changed by</dt><dd>{setting.changedBy}</dd></div><div><dt>Reason</dt><dd>{setting.reason}</dd></div></dl>
+    <dl><div><dt>Current</dt><dd>{displayValue(setting.value)}{setting.code==='customer_share_bps'&&<small className="setting-basis-points">{setting.rawValue} bps</small>}</dd></div><div><dt>Effective since</dt><dd>{formatAdminDate(setting.effectiveFrom)}</dd></div><div><dt>Version</dt><dd>{setting.versionId}</dd></div><div><dt>Last changed by</dt><dd>{setting.changedBy}</dd></div><div><dt>Reason</dt><dd>{setting.reason}</dd></div></dl>
     <details><summary>Version history</summary><ol>{/* Filled by the parent-provided current setting only; complete history is fetched below. */}<SettingHistory code={setting.code}/></ol></details>
     {open&&<SettingDialog title={title} setting={setting} displayValue={displayValue} endpoint={endpoint} close={()=>setOpen(false)} onSaved={onSaved}/>}
   </section>

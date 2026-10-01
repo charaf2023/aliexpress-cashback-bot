@@ -3,12 +3,16 @@ export class AdminApiError extends Error {
     super(
       code === 'recent_auth_required'
         ? 'A fresh Cloudflare Access login is required for this sensitive financial action.'
-        : status === 403
-        ? 'Authentication required.'
-        : status === 404
+        : status === 401
+          ? 'Authentication required. Sign in through Cloudflare Access and try again.'
+          : status === 403
+            ? 'You are signed in but do not have permission to view or perform this action.'
+            : status === 404
           ? 'The requested admin record was not found.'
           : status === 400
             ? 'The admin request was invalid.'
+            : status === 422
+              ? 'The admin request could not be validated.'
             : status === 409
               ? 'The record no longer meets the action preconditions. Current status will be reloaded.'
             : status === 503
@@ -19,9 +23,36 @@ export class AdminApiError extends Error {
 }
 
 export async function adminGet<T>(path: string): Promise<T> {
-  const response = await fetch(path, { headers: { Accept: 'application/json' } })
-  if (!response.ok) throw new AdminApiError(response.status)
-  return response.json() as Promise<T>
+  let response: Response
+  try {
+    response = await fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+  } catch {
+    throw new AdminApiError(503, 'api_unreachable')
+  }
+  if (response.redirected) {
+    try {
+      if (new URL(response.url).hostname.endsWith('.cloudflareaccess.com')) {
+        throw new AdminApiError(401, 'unauthenticated')
+      }
+    } catch (error) {
+      if (error instanceof AdminApiError) throw error
+    }
+  }
+  if (!response.ok) {
+    let code: string | undefined
+    try {
+      const value = await response.json() as { error?: unknown }
+      if (typeof value.error === 'string') code = value.error
+    } catch {
+      // Response bodies may contain HTML or arbitrary backend details.
+    }
+    throw new AdminApiError(response.status, code)
+  }
+  try {
+    return await response.json() as T
+  } catch {
+    throw new AdminApiError(503, 'invalid_response')
+  }
 }
 
 export interface PageResult<T> {

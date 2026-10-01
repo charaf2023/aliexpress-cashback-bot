@@ -25,7 +25,7 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
       const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean).map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
       return Object.fromEntries(fields.map((field, index) => {
         const value = values[index] ?? ''
-        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count','claim_count','provider_order_count','cashback_count','withdrawal_count','notification_count','notification_failed_count','active_conflict_count','customer_item_count','cashback_item_count','allocation_count'].includes(field) ? Number(value) : ['present','mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review','awaiting_claims','pending_claims','pending_cashback_items','has_conflict','stale_lock'].includes(field) ? value === 't' : value]
+        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count','claim_count','provider_order_count','cashback_count','withdrawal_count','notification_count','notification_failed_count','active_conflict_count','customer_item_count','cashback_item_count','allocation_count','total','draft_count','stale_draft_count','blocked_draft_count','confirmed_last_30_days'].includes(field) ? Number(value) : ['present','mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review','awaiting_claims','pending_claims','pending_cashback_items','has_conflict','stale_lock','stale','blocked','has_open_conflict'].includes(field) ? value === 't' : value]
       }))
     }) }
   },
@@ -33,7 +33,7 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
 import { createWithdrawalRequest } from '../../src/withdrawals/service'
 import { inspectScheduledOrderWork } from '../../src/jobs/order-sync'
 import { deliverCustomerNotifications } from '../../src/notifications/service'
-import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupportSection, listOrders, listWithdrawals } from './read-service'
+import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupportSection, listOrders, listWithdrawals, listFunding } from './read-service'
 import { getOperationsOverview } from './operations-read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
@@ -1484,7 +1484,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     const beforeShare=query("select id::text||'|'||integer_value::text from admin_actions_api.business_setting_versions where setting_code='customer_share_bps' and effective_to is null;").output
     const [shareVersion,shareBps]=beforeShare.split('|')
     const itemSnapshots=query("select string_agg(id::text||':'||coalesce(customer_share_bps::text,'null'),',' order by id) from cashback_items;").output
-    const updatedShare=query(`set role admin_actions; select result_code||'|'||version_id::text from admin_actions_api.set_customer_share_bps(3500,${shareVersion},'settings-finance-actor','finance@example.invalid','finance','settings-share-request','settings-share-key-0001','Adjust future cashback share');`).output
+    const updatedShare=query(`set role admin_actions; select result_code||'|'||version_id::text from admin_actions_api.set_customer_share_bps(7000,${shareVersion},'settings-finance-actor','finance@example.invalid','finance','settings-share-request','settings-share-key-0001','Adjust future cashback share');`).output
     expect(updatedShare).toMatch(/^updated\|\d+$/)
     expect(query("select string_agg(id::text||':'||coalesce(customer_share_bps::text,'null'),',' order by id) from cashback_items;").output).toBe(itemSnapshots)
     const updatedShareVersion=updatedShare.split('|')[1]
@@ -1516,5 +1516,32 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(overview.jobs.find(job=>job.jobType==='payment_discovery')?.resultCounts).toEqual({
       ordersFetched:3,ordersUpserted:2,cashbackCreated:1,cashbackSettled:1,cashbackCancelled:0,cashbackReversed:0,
     })
+  })
+  it('loads the Funding list with all optional filters absent',async()=>{
+    const result=await listFunding({page:1,limit:25},{DATABASE_URL:'local-fixture'})
+    expect(result.items.every(item=>['draft','confirmed','cancelled'].includes(item.status))).toBe(true)
+    expect(result.total).toBe(result.items.length)
+    expect(result.metrics.eligibleByCurrency).toEqual([])
+  })
+  it('binds every Funding optional filter safely, alone and in combination',async()=>{
+    const filters = [
+      {status:'draft'},
+      {currency:'USD'},
+      {createdFrom:'2020-01-01'},
+      {createdTo:'2030-01-01'},
+      {confirmedFrom:'2020-01-01',confirmedTo:'2030-01-01'},
+      {stale:true},
+      {readiness:'ready' as const},
+      {readiness:'blocked' as const},
+      {readiness:'stale' as const},
+      {status:'draft',currency:'USD',createdFrom:'2020-01-01',createdTo:'2030-01-01',stale:false,readiness:'ready' as const},
+      {status:'confirmed',currency:'USD',confirmedFrom:'2020-01-01',confirmedTo:'2030-01-01'},
+    ]
+    for(const filter of filters){
+      const result=await listFunding({page:1,limit:25,...filter},{DATABASE_URL:'local-fixture'})
+      expect(result.page).toBe(1)
+      expect(result.limit).toBe(25)
+      expect(result.total).toBeGreaterThanOrEqual(0)
+    }
   })
 })

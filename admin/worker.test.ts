@@ -2,6 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('./server/read-service', async (importOriginal) => ({
   ...await importOriginal<typeof import('./server/read-service')>(),
+  getReadOnlySettings: vi.fn(async () => ({ targetMarket: 'DZ', settings: [
+    { versionId: 1, code: 'minimum_withdrawal_usd', value: '5.00', rawValue: '5.00', effectiveFrom: '2026-09-01T00:00:00Z', effectiveTo: null, changedBy: 'finance', reason: 'current policy' },
+    { versionId: 2, code: 'customer_share_bps', value: '30', rawValue: 3000, effectiveFrom: '2026-09-01T00:00:00Z', effectiveTo: null, changedBy: 'finance', reason: 'current policy' },
+  ], history: [] })),
+  listFunding: vi.fn(async () => ({ items: [], page: 1, limit: 25, total: 0, metrics: { draftCount: 0, staleDraftCount: 0, blockedDraftCount: 0, confirmedLast30Days: 0, staleThresholdDays: 7, eligibleByCurrency: [] } })),
   listUsers: vi.fn(async () => ({items:[{id:7,customer:'••••1234'}],page:1,limit:25,total:1})),
   getUserDetail: vi.fn(async (id:number) => id===7?({id:7,customer:'••••1234',balances:[{currency:'USD',state:'available',amount:'0.30'}],warnings:[]}):null),
   listCustomerSupportSection: vi.fn(async () => ({items:[{id:2,event_type:'cashback_available'}],page:1,limit:25,total:1})),
@@ -31,7 +36,7 @@ const env = {
   CF_ACCESS_AUD: 'test-audience',
 }
 
-const verified = async () => ({ email: 'admin@example.test', subject: 'admin', groups: [], issuedAt: null })
+const verified = async () => ({ email: 'staff@example.test', subject: 'staff', groups: ['read_only'], issuedAt: null })
 const support = async () => ({ email: 'support@example.test', subject: 'support', groups: ['support'], issuedAt: null })
 
 describe('admin Worker hardening', () => {
@@ -62,6 +67,27 @@ describe('admin Worker hardening', () => {
     expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer')
     expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+  })
+
+  it('distinguishes unauthenticated, invalid, unknown, and recognized staff identities', async () => {
+    const app = createAdminApp(verified)
+    expect((await app.request('https://admin.test/api/admin/me')).status).toBe(401)
+    expect((await createAdminApp(async () => { throw new Error('invalid') }).request('https://admin.test/api/admin/me', { headers: { 'Cf-Access-Jwt-Assertion': 'bad' } }, env)).status).toBe(401)
+    expect((await createAdminApp(async () => ({ email: 'staff@example.test', subject: 'unknown', groups: [], issuedAt: null })).request('https://admin.test/api/admin/me', { headers: { 'Cf-Access-Jwt-Assertion': 'test-token' } }, env)).status).toBe(403)
+    const finance = await createAdminApp(async () => ({ email: 'staff@example.test', subject: 'finance', groups: ['finance'], issuedAt: null })).request('https://admin.test/api/admin/me', { headers: { 'Cf-Access-Jwt-Assertion': 'test-token' } }, env)
+    expect(finance.status).toBe(200)
+    await expect(finance.json()).resolves.toMatchObject({ roles: ['finance'], roleLabel: 'Finance', capabilities: expect.arrayContaining(['business_settings_manage', 'funding_confirm', 'order_resync']) })
+  })
+
+  it('resolves staff roles through the full Access identity when the JWT omitted group claims', async () => {
+    const app = createAdminApp(
+      async () => ({ email: 'staff@example.test', subject: 'staff', groups: [], issuedAt: null }),
+      undefined,
+      async (_request, identity) => ({ ...identity, groups: ['finance'] }),
+    )
+    const response = await app.request('https://admin.test/api/admin/me', { headers: { 'Cf-Access-Jwt-Assertion': 'test-token' } }, env)
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toMatchObject({ roleLabel: 'Finance', capabilities: expect.arrayContaining(['business_settings_manage']) })
   })
 
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('rejects %s mutation routes', async (method) => {
@@ -104,12 +130,31 @@ describe('admin Worker hardening', () => {
     await expect(response.json()).resolves.toMatchObject({ status: 'retry_scheduled', notificationId: 1 })
   })
 
-  it('serves the reconciliation queue and detail only to finance',async()=>{
+  it('allows recognized staff to read reconciliation while finance alone receives review capability',async()=>{
     const finance=async()=>({email:'finance@example.test',subject:'finance-subject',groups:['finance'],issuedAt:null})
     const headers={'Cf-Access-Jwt-Assertion':'test-token'}
-    expect((await createAdminApp(verified).request('https://admin.test/api/admin/financial-reconciliation',{headers},env)).status).toBe(403)
+    expect((await createAdminApp(verified).request('https://admin.test/api/admin/financial-reconciliation',{headers},env)).status).toBe(200)
     expect((await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation?reviewStatus=all',{headers},env)).status).toBe(200)
-    expect((await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)).status).toBe(200)
+    const financeDetail=await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)
+    expect(financeDetail.status).toBe(200)
+    await expect(financeDetail.json()).resolves.toMatchObject({canReview:true})
+    const readonlyDetail=await createAdminApp(verified).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)
+    await expect(readonlyDetail.json()).resolves.toMatchObject({canReview:false})
+  })
+
+  it.each(['read_only','support','operations','finance'] as const)('%s reads Settings and Funding with capability-specific controls', async (role) => {
+    const staff = async () => ({ email: 'staff@example.test', subject: 'staff', groups: [role], issuedAt: null })
+    const headers = { 'Cf-Access-Jwt-Assertion': 'test-token' }
+    const app = createAdminApp(staff)
+    const settings = await app.request('https://admin.test/api/admin/settings', { headers }, env)
+    expect(settings.status).toBe(200)
+    await expect(settings.json()).resolves.toMatchObject({
+      settings: expect.arrayContaining([expect.objectContaining({ code: 'minimum_withdrawal_usd', value: '5.00' }), expect.objectContaining({ code: 'customer_share_bps', value: '30', rawValue: 3000 })]),
+      canManage: role === 'finance',
+    })
+    const funding = await app.request('https://admin.test/api/admin/funding', { headers }, env)
+    expect(funding.status).toBe(200)
+    await expect(funding.json()).resolves.toMatchObject({ items: [], canCreate: role === 'finance' })
   })
 
   it.each(['read_only','support','operations','finance'] as const)('allows %s to read the customer support console only',async(role)=>{
@@ -126,7 +171,7 @@ describe('admin Worker hardening', () => {
 
   it('denies customer-console reads to identities with no recognized staff role',async()=>{
     const headers={'Cf-Access-Jwt-Assertion':'test-token'}
-    const app=createAdminApp(verified)
+    const app=createAdminApp(async()=>({email:'staff@example.test',subject:'unknown',groups:['employees'],issuedAt:null}))
     expect((await app.request('https://admin.test/api/admin/users',{headers},env)).status).toBe(403)
     expect((await app.request('https://admin.test/api/admin/users/7',{headers},env)).status).toBe(403)
     expect((await app.request('https://admin.test/api/admin/users/7/orders',{headers},env)).status).toBe(403)

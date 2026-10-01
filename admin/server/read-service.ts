@@ -802,13 +802,13 @@ export async function listFunding(input: FundingListInput, env: AdminReadEnv) {
         or exists(select 1 from public.funding_batch_items other where other.cashback_item_id=f.cashback_item_id
           and other.id<>f.id and other.reservation_state in ('active','funded'))))
   )`
-  const filters = sql`(${input.status === undefined} or b.status=${input.status})
-    and (${input.currency === undefined} or b.currency=${input.currency})
-    and (${input.createdFrom === undefined} or b.created_at >= ${input.createdFrom}::date)
-    and (${input.createdTo === undefined} or b.created_at < (${input.createdTo}::date + interval '1 day'))
-    and (${input.confirmedFrom === undefined} or (b.confirmed_at is not null and b.confirmed_at >= ${input.confirmedFrom}::date))
-    and (${input.confirmedTo === undefined} or (b.confirmed_at is not null and b.confirmed_at < (${input.confirmedTo}::date + interval '1 day')))
-    and (${input.stale === undefined} or (b.status='draft' and (b.created_at < now() - make_interval(days => ${staleDays}))=${input.stale}))
+  const filters = sql`(${input.status === undefined} or b.status=${input.status ?? null})
+    and (${input.currency === undefined} or b.currency=${input.currency ?? null})
+    and (${input.createdFrom === undefined} or b.created_at >= ${input.createdFrom ?? null}::date)
+    and (${input.createdTo === undefined} or b.created_at < (${input.createdTo ?? null}::date + interval '1 day'))
+    and (${input.confirmedFrom === undefined} or (b.confirmed_at is not null and b.confirmed_at >= ${input.confirmedFrom ?? null}::date))
+    and (${input.confirmedTo === undefined} or (b.confirmed_at is not null and b.confirmed_at < (${input.confirmedTo ?? null}::date + interval '1 day')))
+    and (${input.stale === undefined} or (b.status='draft' and (b.created_at < now() - make_interval(days => ${staleDays}))=${input.stale ?? null}))
     and (${input.readiness === undefined} or
       (${input.readiness === 'stale'} and b.status='draft' and b.created_at < now() - make_interval(days => ${staleDays})) or
       (${input.readiness === 'blocked'} and b.status='draft' and ${blocked}) or

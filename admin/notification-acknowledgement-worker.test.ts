@@ -39,7 +39,7 @@ describe('notification acknowledgement action route', () => {
     const denied = await createAdminApp(identity(['read_only'])).request('https://admin.test/api/admin/actions/notifications/12/acknowledge', { method:'POST', headers:actionHeaders, body }, env)
     expect(denied.status).toBe(403)
     const missing = await createAdminApp(identity(['support'])).request('https://admin.test/api/admin/actions/notifications/12/acknowledge', { method:'POST', headers:{ 'Content-Type':'application/json' }, body }, env)
-    expect(missing.status).toBe(403)
+    expect(missing.status).toBe(401)
   })
 
   it('enforces Origin, CSRF, Content-Type, identifiers, and request schema', async () => {

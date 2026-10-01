@@ -49,6 +49,7 @@ export interface AdminActor {
 
 export function actorFromAccessIdentity(identity: AccessIdentity): AdminActor {
   const roles = (identity.groups ?? [])
+    .map((group) => group.trim().toLowerCase())
     .filter((group): group is AdminRole => (ADMIN_ROLES as readonly string[]).includes(group))
   return {
     subject: identity.subject ?? 'unknown',
@@ -58,6 +59,21 @@ export function actorFromAccessIdentity(identity: AccessIdentity): AdminActor {
     // Sensitive routes must use verifyRecentAccessAuthentication separately.
     authenticatedAt: null,
   }
+}
+
+export function isKnownAdminReader(actor: AdminActor): boolean {
+  return actor.roles.some((role) => ADMIN_ROLES.includes(role))
+}
+
+const roleLabels: Record<AdminRole, string> = {
+  read_only: 'Read only',
+  support: 'Support',
+  operations: 'Operations',
+  finance: 'Finance',
+}
+
+export function adminRoleLabel(actor: AdminActor): string {
+  return actor.roles.length ? actor.roles.map((role) => roleLabels[role]).join(' · ') : 'Restricted'
 }
 
 export function hasCapability(actor: AdminActor, capability: AdminCapability): boolean {

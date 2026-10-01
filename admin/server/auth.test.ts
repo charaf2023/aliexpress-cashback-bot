@@ -4,10 +4,11 @@ import {
   exportJWK,
   generateKeyPair,
 } from 'jose'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearAccessKeyResolverCacheForTests,
   getAccessKeyResolver,
+  resolveAccessIdentity,
   verifyAccessJwt,
   verifyRecentAccessAuthentication,
 } from './auth'
@@ -118,8 +119,45 @@ describe('Cloudflare Access JWT verification', () => {
       CF_ACCESS_TEAM_DOMAIN: issuer,
       CF_ACCESS_AUD: audience,
     })
-    expect(response.status).toBe(403)
-    await expect(response.json()).resolves.toEqual({ error: 'forbidden' })
+    expect(response.status).toBe(401)
+    await expect(response.json()).resolves.toEqual({ error: 'unauthenticated' })
+  })
+})
+
+describe('complete Cloudflare Access identity resolution', () => {
+  const identity = { email: 'finance@example.test', subject: 'subject-123', groups: [], issuedAt: 1 }
+  const config = { CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com' }
+
+  it('loads full Access groups when the signed application JWT omitted the role claim', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({
+      user_uuid: 'subject-123', email: 'finance@example.test', service_token_status: false,
+      groups: [{ id: 'opaque-group-id', name: 'finance' }, { id: 'another-id', name: 'support' }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
+    await expect(resolveAccessIdentity(request, identity, config, fetcher)).resolves.toMatchObject({
+      subject: 'subject-123', groups: ['finance', 'support'],
+    })
+    expect(fetcher).toHaveBeenCalledWith(
+      new URL('/cdn-cgi/access/get-identity', 'https://test-team.cloudflareaccess.com/'),
+      expect.objectContaining({ headers: expect.objectContaining({ Cookie: 'CF_Authorization=header.payload.signature' }), redirect: 'error' }),
+    )
+  })
+
+  it('does not trust a full-identity response for a different user', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({
+      user_uuid: 'different-subject', email: 'finance@example.test', groups: [{ name: 'finance' }],
+    }), { status: 200 }))
+    const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
+    await expect(resolveAccessIdentity(request, identity, config, fetcher)).resolves.toMatchObject({
+      subject: 'subject-123', groups: [],
+    })
+  })
+
+  it('uses already verified known role claims without an extra identity request', async () => {
+    const fetcher = vi.fn()
+    const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
+    await expect(resolveAccessIdentity(request, { ...identity, groups: ['finance'] }, config, fetcher)).resolves.toMatchObject({ groups: ['finance'] })
+    expect(fetcher).not.toHaveBeenCalled()
   })
 })
 

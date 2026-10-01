@@ -20,7 +20,7 @@ const env = {
   CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com',
   CF_ACCESS_AUD: 'test-audience',
 }
-const verified = async () => ({ email:'admin@example.test',subject:'admin',groups:[],issuedAt:null })
+const verified = async () => ({ email:'admin@example.test',subject:'admin',groups:['read_only'],issuedAt:null })
 const headers = { 'Cf-Access-Jwt-Assertion': 'test-token' }
 
 describe('notification operations routes', () => {

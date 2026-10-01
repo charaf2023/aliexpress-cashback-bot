@@ -23,8 +23,8 @@ describe('start withdrawal processing protected route', () => {
   })
   it('denies missing and invalid Access assertions', async () => {
     const missing = { ...headers }; delete missing['Cf-Access-Jwt-Assertion']
-    expect((await createAdminApp(identity(['operations'])).request(url, { method: 'POST', headers: missing, body }, env)).status).toBe(403)
-    expect((await createAdminApp(async () => { throw new Error('invalid JWT') }).request(url, { method: 'POST', headers, body }, env)).status).toBe(403)
+    expect((await createAdminApp(identity(['operations'])).request(url, { method: 'POST', headers: missing, body }, env)).status).toBe(401)
+    expect((await createAdminApp(async () => { throw new Error('invalid JWT') }).request(url, { method: 'POST', headers, body }, env)).status).toBe(401)
     expect(startWithdrawalProcessing).not.toHaveBeenCalled()
   })
   it('accepts the CSRF cookie after the Access cookie using standard cookie separators', async () => {

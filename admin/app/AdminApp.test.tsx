@@ -21,4 +21,10 @@ describe('admin API error presentation', () => {
     expect(new AdminApiError(503).message).toContain('temporarily unavailable')
     expect(new AdminApiError(404).message).not.toBe(new AdminApiError(503).message)
   })
+
+  it('distinguishes authentication failure from an authenticated capability denial', () => {
+    expect(new AdminApiError(401).message.toLowerCase()).toContain('sign in')
+    expect(new AdminApiError(403).message.toLowerCase()).toContain('do not have permission')
+    expect(new AdminApiError(403).message).not.toBe(new AdminApiError(401).message)
+  })
 })

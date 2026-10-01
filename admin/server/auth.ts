@@ -16,6 +16,8 @@ export interface AccessIdentity {
   issuedAt: number | null
 }
 
+type FullAccessIdentityFetcher = typeof fetch
+
 export interface RecentAccessAuthentication {
   authenticatedAt: number
 }
@@ -67,6 +69,54 @@ function authorizationCookie(request: Request): string | null {
   return token.length <= 8192 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)
     ? token
     : null
+}
+
+const ADMIN_ACCESS_ROLES = new Set(['read_only', 'support', 'operations', 'finance'])
+
+/**
+ * Access application JWTs can omit IdP groups (or trim custom claims). If the
+ * signed token does not contain one of our known staff groups, resolve the
+ * complete identity from Access and bind it to the already verified subject.
+ * The assertion is never forwarded; only the browser's Access cookie is sent
+ * to the official same-team get-identity endpoint.
+ */
+export async function resolveAccessIdentity(
+  request: Request,
+  verifiedIdentity: AccessIdentity,
+  config: AccessConfig,
+  fetcher: FullAccessIdentityFetcher = fetch,
+): Promise<AccessIdentity> {
+  if (verifiedIdentity.groups.some((group) => ADMIN_ACCESS_ROLES.has(group.trim().toLowerCase()))) return verifiedIdentity
+  const cookie = authorizationCookie(request)
+  if (!cookie || !verifiedIdentity.subject) return verifiedIdentity
+  const issuer = requireAccessIssuer(config.CF_ACCESS_TEAM_DOMAIN)
+  const response = await fetcher(new URL('/cdn-cgi/access/get-identity', `${issuer}/`), {
+    method: 'GET',
+    headers: { Accept: 'application/json', Cookie: `CF_Authorization=${cookie}` },
+    cache: 'no-store',
+    redirect: 'error',
+  })
+  const contentLength = Number(response.headers.get('content-length') ?? '0')
+  if (!response.ok || (Number.isFinite(contentLength) && contentLength > ACCESS_IDENTITY_MAX_BYTES)) return verifiedIdentity
+  const raw = await response.text()
+  if (raw.length > ACCESS_IDENTITY_MAX_BYTES) return verifiedIdentity
+  let value: unknown
+  try { value = JSON.parse(raw) } catch { return verifiedIdentity }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return verifiedIdentity
+  const record = value as Record<string, unknown>
+  if (record.service_token_status === true) return verifiedIdentity
+  const fullSubject = typeof record.user_uuid === 'string' ? record.user_uuid : typeof record.sub === 'string' ? record.sub : null
+  if (!fullSubject || fullSubject !== verifiedIdentity.subject) return verifiedIdentity
+  if (verifiedIdentity.email && typeof record.email === 'string'
+    && record.email.toLowerCase() !== verifiedIdentity.email.toLowerCase()) return verifiedIdentity
+  if (!Array.isArray(record.groups)) return verifiedIdentity
+  const groups = record.groups.flatMap((group): string[] => {
+    if (typeof group === 'string') return [group]
+    if (!group || typeof group !== 'object' || Array.isArray(group)) return []
+    const name = (group as Record<string, unknown>).name
+    return typeof name === 'string' ? [name] : []
+  })
+  return { ...verifiedIdentity, groups }
 }
 
 /**

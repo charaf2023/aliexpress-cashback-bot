@@ -24,6 +24,14 @@ describe('admin action security foundation', () => {
     expect(hasCapability(operations, 'order_resync')).toBe(false)
     expect(hasCapability(operations, 'financial_reconciliation_review')).toBe(false)
   })
+  it('matches configured role names without case sensitivity but does not infer from email', () => {
+    const finance = actorFromAccessIdentity({ subject: 'sub', email: 'staff@example.test', groups: [' Finance '], issuedAt: null })
+    expect(finance.roles).toEqual(['finance'])
+    expect(hasCapability(finance, 'business_settings_manage')).toBe(true)
+    const unknown = actorFromAccessIdentity({ subject: 'sub', email: 'finance@example.test', groups: ['employees'], issuedAt: null })
+    expect(unknown.roles).toEqual([])
+    expect(hasCapability(unknown, 'business_settings_manage')).toBe(false)
+  })
   it('rejects HTTP requests without origin, JSON, and double-submit CSRF', () => {
     const base = { method: 'POST', headers: { 'content-type': 'application/json' } }
     expect(validateActionHttpRequest(new Request('https://admin.test/api/admin/actions/x', base), 'https://admin.test').ok).toBe(false)

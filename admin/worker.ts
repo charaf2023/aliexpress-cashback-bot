@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
 import type { AliExpressEnv } from '../src/aliexpress/client'
-import { verifyAccessJwt, verifyRecentAccessAuthentication, type AccessConfig, type AccessIdentity } from './server/auth'
-import { actorFromAccessIdentity, hasCapability, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor } from './server/action-security'
+import { resolveAccessIdentity, verifyAccessJwt, verifyRecentAccessAuthentication, type AccessConfig, type AccessIdentity } from './server/auth'
+import { ADMIN_CAPABILITIES, actorFromAccessIdentity, adminRoleLabel, hasCapability, isKnownAdminReader, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor } from './server/action-security'
 import { acknowledgeFailedNotification, retryFailedNotification } from './server/notification-actions'
 import { getNotificationDetail, listNotificationActionAudit } from './server/notification-read-service'
 import { getNotificationMetrics, listOperationalNotifications } from './server/notification-operations-service'
@@ -112,6 +112,7 @@ function positiveId(value: string): number | null {
 export function createAdminApp(
   accessVerifier: typeof verifyAccessJwt = verifyAccessJwt,
   recentAuthVerifier: typeof verifyRecentAccessAuthentication = verifyRecentAccessAuthentication,
+  identityResolver: typeof resolveAccessIdentity = resolveAccessIdentity,
 ): AdminApp {
   const app: AdminApp = new Hono()
   app.use('*', async (c, next) => {
@@ -125,21 +126,33 @@ export function createAdminApp(
 
   app.use('/api/admin/*', async (c, next) => {
     const token = c.req.header('Cf-Access-Jwt-Assertion')
-    if (!token) return c.json({ error: 'forbidden' }, 403)
+    if (!token) return c.json({ error: 'unauthenticated' }, 401)
+    let verifiedIdentity: AccessIdentity
     try {
-      c.set('accessIdentity', await accessVerifier(token, c.env))
-      await next()
+      verifiedIdentity = await accessVerifier(token, c.env)
     } catch {
-      return c.json({ error: 'forbidden' }, 403)
+      return c.json({ error: 'unauthenticated' }, 401)
     }
-  })
-
-  app.use('/api/admin/actions/*', async (c, next) => {
-    c.set('actionActor', actorFromAccessIdentity(c.get('accessIdentity')))
+    let identity: AccessIdentity
+    try { identity = await identityResolver(c.req.raw, verifiedIdentity, c.env) }
+    catch { return c.json({ error: 'identity_unavailable' }, 503) }
+    const actor = actorFromAccessIdentity(identity)
+    if (!isKnownAdminReader(actor)) return c.json({ error: 'forbidden' }, 403)
+    c.set('accessIdentity', identity)
+    c.set('actionActor', actor)
     await next()
   })
 
-  app.get('/api/admin/me', (c) => c.json({ identity: c.get('accessIdentity') }))
+  app.get('/api/admin/me', (c) => {
+    const identity = c.get('accessIdentity')
+    const actor = c.get('actionActor')
+    return c.json({
+      identity: { email: identity.email },
+      roles: actor.roles,
+      roleLabel: adminRoleLabel(actor),
+      capabilities: ADMIN_CAPABILITIES.filter((capability) => hasCapability(actor, capability)),
+    })
+  })
   app.get('/api/admin/operations', async (c) => {
     const actor=actorFromAccessIdentity(c.get('accessIdentity'))
     if (!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
@@ -1009,7 +1022,7 @@ export function createAdminApp(
   })
   app.get('/api/admin/financial-reconciliation', async (c) => {
     const actor=actorFromAccessIdentity(c.get('accessIdentity'))
-    if (!hasCapability(actor,'financial_reconciliation_review')) return c.json({ error:'forbidden' },403)
+    if (!isKnownAdminReader(actor)) return c.json({ error:'forbidden' },403)
     const input=parseFinancialReconciliationPageInput(new URL(c.req.url))
     if (!input) return c.json({ error:'invalid_request' },400)
     try { return c.json(await listFinancialReconciliationConflicts(input,c.env)) }
@@ -1017,12 +1030,12 @@ export function createAdminApp(
   })
   app.get('/api/admin/financial-reconciliation/:id', async (c) => {
     const actor=actorFromAccessIdentity(c.get('accessIdentity'))
-    if (!hasCapability(actor,'financial_reconciliation_review')) return c.json({ error:'forbidden' },403)
+    if (!isKnownAdminReader(actor)) return c.json({ error:'forbidden' },403)
     const id=positiveId(c.req.param('id'))
     if (!id) return c.json({ error:'invalid_request' },400)
     try {
       const detail=await getFinancialReconciliationConflict(id,c.env)
-      return detail ? c.json({ ...detail,canReview:true }) : c.json({ error:'not_found' },404)
+      return detail ? c.json({ ...detail,canReview:hasCapability(actor,'financial_reconciliation_review') }) : c.json({ error:'not_found' },404)
     } catch { console.error('Financial reconciliation detail read failed.'); return c.json({ error:'unavailable' },503) }
   })
   app.get('/api/admin/notifications', async (c) => {
