@@ -8,6 +8,8 @@ import {
   type TelegramWebhookEnv,
 } from './telegram/webhook'
 import { deliverCustomerNotifications } from './notifications/service'
+import { createDatabase } from './db/client'
+import { sql } from 'drizzle-orm'
 
 type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv
 
@@ -32,12 +34,19 @@ async function executeScheduledOrderSync(
   cron: string,
   env: WorkerEnv,
 ): Promise<void> {
-  console.log('Order synchronization job started.')
+  const runId = crypto.randomUUID()
+  const startedAt = new Date()
+  const startedMs = Date.now()
+  let summary: Awaited<ReturnType<typeof runScheduledOrderJob>> | null = null
+  const scheduledJobType = cron === '*/10 * * * *' ? 'payment_discovery'
+    : cron === '7 * * * *' ? 'lifecycle' : 'invalid'
+  console.log('Scheduled synchronization started.', { run_id: runId, job_type: scheduledJobType })
   try {
-    const summary = await runScheduledOrderJob(cron, env)
+    summary = await runScheduledOrderJob(cron, env)
 
     if (!summary.jobSuccessful) {
       console.error('Order synchronization job failed.', {
+        run_id: runId,
         job_type: summary.jobType,
         failure: summary.failure,
       })
@@ -45,6 +54,7 @@ async function executeScheduledOrderSync(
     }
 
     console.log('Order synchronization job succeeded.', {
+    run_id: runId,
     job_type: summary.jobType,
     orders_fetched: summary.ordersFetched,
     eligible_orders: summary.eligibleOrders,
@@ -67,6 +77,9 @@ async function executeScheduledOrderSync(
       summary.cashbackItemsRemainingPending,
     cashback_settlement_issues: summary.cashbackSettlementIssues,
     })
+  } catch {
+    console.error('Scheduled synchronization failed.', { run_id: runId, job_type: scheduledJobType })
+    throw new Error('Scheduled synchronization failed.')
   } finally {
     try {
       const delivery = await deliverCustomerNotifications(env)
@@ -76,6 +89,28 @@ async function executeScheduledOrderSync(
       })
     } catch {
       console.error('Customer notification delivery failed.')
+    }
+    try {
+      if (!summary) {
+        const db = createDatabase(env)
+        await db.execute(sql`select operations_api.record_scheduled_job_run(
+          ${runId}::uuid, ${scheduledJobType}, 'failed', ${startedAt}, ${Date.now() - startedMs},
+          0, 0, 0, 0, 0, 0, 'runtime_failure'
+        )`)
+      } else {
+        const db = createDatabase(env)
+        await db.execute(sql`select operations_api.record_scheduled_job_run(
+          ${runId}::uuid, ${summary.jobType}, ${summary.jobSuccessful ? 'succeeded' : 'failed'},
+          ${startedAt}, ${Date.now() - startedMs}, ${summary.ordersFetched},
+          ${summary.ordersUpserted}, ${summary.cashbackItemsCreated},
+          ${summary.cashbackItemsSettledWaitingWithdrawal}, ${summary.cashbackItemsCancelled},
+          ${summary.cashbackItemsReversed},
+          ${summary.jobSuccessful ? null : summary.failure ?? 'runtime_failure'}
+        )`)
+      }
+    } catch {
+      // Durable run history is best-effort when PostgreSQL itself is unavailable.
+      console.error('Scheduled job history could not be recorded.')
     }
   }
 }

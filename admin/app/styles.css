@@ -164,3 +164,10 @@ body { margin: 0; min-width: 320px; }
 .danger-button{border:1px solid #b42318;background:#fff;color:#b42318;border-radius:8px;padding:9px 13px;font-weight:700}
 .danger-button:hover,.danger-button:focus-visible{background:#fff4f2;box-shadow:0 0 0 3px #f044381f}
 .danger-button:disabled{opacity:.55;cursor:not-allowed}
+.operations-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:16px;margin:20px 0}
+.operations-card h2{margin:0;font-size:1rem}
+.operations-card p{margin:10px 0;color:var(--muted,#667085);font-size:.9rem}
+.operations-card a{display:inline-block;margin-top:8px}
+.operations-card-heading{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.health-level{display:inline-flex;align-items:center;border-radius:999px;padding:4px 9px;text-transform:capitalize;font-size:.75rem;font-weight:700;background:#edf1f5;color:#475467}
+.health-level.healthy{background:#e7f6ed;color:#167044}.health-level.warning{background:#fff3d6;color:#8a5700}.health-level.critical{background:#fee4e2;color:#b42318}.health-level.unknown{background:#edf1f5;color:#475467}

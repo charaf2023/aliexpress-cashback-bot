@@ -7,6 +7,7 @@ import { WithdrawalMethodsPage } from './WithdrawalMethodsPage'
 import { BusinessSettingsPanel } from './BusinessSettingsPanel'
 import { OrderResyncAction } from './OrderResyncAction'
 import { FinancialReconciliationActions } from './FinancialReconciliationActions'
+import { OperationsPage } from './OperationsPage'
 import {
   WithdrawalAllocationsPanel,
   type WithdrawalAllocationSummaryView,
@@ -38,6 +39,7 @@ export { formatAdminUsd } from './presentation'
 
 const navigation = [
   { path: '/', label: 'Dashboard', icon: 'D' }, { path: '/orders', label: 'Orders', icon: 'O' },
+  { path: '/operations', label: 'Operations', icon: '!' },
   { path: '/withdrawals', label: 'Withdrawals', icon: 'W' }, { path: '/funding', label: 'Funding', icon: 'F' },
   { path: '/financial-reconciliation', label: 'Financial Reconciliation', icon: 'R' },
   { path: '/users', label: 'Users', icon: 'U' }, { path: '/notifications', label: 'Notifications', icon: 'N' },
@@ -673,7 +675,7 @@ function Empty({title='No results',description='No production records matched th
 }
 function InlineEmpty({text}:{text:string}){return <p className="inline-empty">{text}</p>}
 function Breadcrumb({to,label}:{to:string;label:string}){return <nav className="breadcrumb" aria-label="Breadcrumb"><Link to={to}>{label}</Link></nav>}
-function NotFoundPage(){return <><PageHeading title="Page not found" description="This admin route does not exist."/><Empty title="Page not found" description="Use the sidebar to return to an admin page."/></>}
+function NotFoundPage(){const location=useLocation();return location.pathname==='/operations'?<OperationsPage/>:<><PageHeading title="Page not found" description="This admin route does not exist."/><Empty title="Page not found" description="Use the sidebar to return to an admin page."/></>}
 
 export function AdminApp(){
   const [open,setOpen]=useState(false);const location=useLocation();const identity=useApi<{identity:{email:string|null}}>('/api/admin/me')

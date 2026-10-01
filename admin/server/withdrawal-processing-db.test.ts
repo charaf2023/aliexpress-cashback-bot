@@ -34,6 +34,7 @@ import { createWithdrawalRequest } from '../../src/withdrawals/service'
 import { inspectScheduledOrderWork } from '../../src/jobs/order-sync'
 import { deliverCustomerNotifications } from '../../src/notifications/service'
 import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupportSection, listOrders, listWithdrawals } from './read-service'
+import { getOperationsOverview } from './operations-read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
 // loopback-only PostgreSQL cluster and applies the real forward migrations.
@@ -1494,5 +1495,26 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role admin_readonly; update admin_actions_api.business_setting_versions set integer_value=1;",true).status).not.toBe(0)
     expect(query("select has_function_privilege('admin_actions','admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)','EXECUTE')||'|'||has_function_privilege('bot_replacement_actions','admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)','EXECUTE')||'|'||coalesce((select bool_or(x.privilege_type='EXECUTE') from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x where p.oid='admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)'::regprocedure and x.grantee=0),false);").output).toBe('true|false|false')
     expect(query("select has_table_privilege('admin_actions','public.withdrawal_requests','UPDATE')||'|'||has_table_privilege('admin_actions','admin_actions_api.business_setting_versions','INSERT,UPDATE,DELETE')||'|'||has_table_privilege('bot_replacement_actions','admin_actions_api.business_setting_versions','INSERT,UPDATE,DELETE');").output).toBe('false|false|false')
+  })
+  it('records safe scheduled-run history once and keeps reads/writes isolated by role',()=>{
+    const call="set role neondb_owner; select operations_api.record_scheduled_job_run('00000000-0000-4000-8000-000000000044'::uuid,'payment_discovery','succeeded',now()-interval '2 seconds',2000,3,2,1,1,0,0,null); reset role;"
+    query("insert into operations_api.scheduled_job_runs(run_id,job_type,status,started_at,completed_at,duration_ms) values('00000000-0000-4000-8000-000000000045'::uuid,'invalid','succeeded',now()-interval '91 days',now()-interval '91 days',1);")
+    expect(query(call).status).toBe(0)
+    expect(query(call).status).toBe(0)
+    expect(query("select count(*) from operations_api.scheduled_job_runs where run_id='00000000-0000-4000-8000-000000000044';").output).toBe('1')
+    expect(query("select count(*) from operations_api.scheduled_job_runs where run_id='00000000-0000-4000-8000-000000000045';").output).toBe('0')
+    expect(query("set role admin_readonly; select count(*) from operations_api.scheduled_job_runs; reset role;").status).toBe(0)
+    expect(query("set role admin_readonly; insert into operations_api.scheduled_job_runs(run_id,job_type,status,started_at,duration_ms) values(gen_random_uuid(),'invalid','succeeded',now(),0);",true).status).not.toBe(0)
+    expect(query("select has_function_privilege('neondb_owner','operations_api.record_scheduled_job_run(uuid,text,text,timestamptz,integer,integer,integer,integer,integer,integer,integer,text)','EXECUTE')||'|'||has_function_privilege('admin_actions','operations_api.record_scheduled_job_run(uuid,text,text,timestamptz,integer,integer,integer,integer,integer,integer,integer,text)','EXECUTE')||'|'||has_function_privilege('bot_replacement_actions','operations_api.record_scheduled_job_run(uuid,text,text,timestamptz,integer,integer,integer,integer,integer,integer,integer,text)','EXECUTE')||'|'||coalesce((select bool_or(x.privilege_type='EXECUTE') from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x where p.oid='operations_api.record_scheduled_job_run(uuid,text,text,timestamptz,integer,integer,integer,integer,integer,integer,integer,text)'::regprocedure and x.grantee=0),false);").output).toBe('true|false|false|false')
+    expect(query("select has_table_privilege('neondb_owner','admin_actions_api.order_resync_action_safe','SELECT')||'|'||has_table_privilege('admin_readonly','admin_actions_api.order_resync_action_safe','SELECT')||'|'||has_table_privilege('bot_replacement_actions','admin_actions_api.order_resync_action_safe','SELECT');").output).toBe('true|true|false')
+  })
+  it('reads the bounded Operations dashboard model from isolated PostgreSQL',async()=>{
+    const overview=await getOperationsOverview({DATABASE_URL:'local-fixture'})
+    expect(overview.health.database).toBe('healthy')
+    expect(overview.jobs).toHaveLength(3)
+    expect(overview.facts.manuallyResyncedOrders24h).toBeGreaterThanOrEqual(0)
+    expect(overview.jobs.find(job=>job.jobType==='payment_discovery')?.resultCounts).toEqual({
+      ordersFetched:3,ordersUpserted:2,cashbackCreated:1,cashbackSettled:1,cashbackCancelled:0,cashbackReversed:0,
+    })
   })
 })
