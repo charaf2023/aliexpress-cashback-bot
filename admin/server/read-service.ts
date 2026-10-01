@@ -10,8 +10,6 @@ import {
 
 export interface AdminReadEnv extends DatabaseEnv {
   ALIEXPRESS_SHIP_TO_COUNTRY?: string
-  CUSTOMER_COMMISSION_SHARE_PERCENT?: string
-  CUSTOMER_MIN_WITHDRAWAL_USD?: string
 }
 
 export interface PageInput {
@@ -1217,11 +1215,42 @@ export async function listWithdrawalPaymentMethods(env: AdminReadEnv) {
   }
 }
 
-export function getReadOnlySettings(env: AdminReadEnv) {
+export async function getReadOnlySettings(env: AdminReadEnv) {
+  const db = createDatabase(env)
+  const result = await db.execute<Record<string, unknown>>(sql`
+    select version_id,setting_code,numeric_value::text as numeric_value,integer_value,
+      effective_from,actor_email,actor_role,reason
+    from admin_actions_api.business_setting_current_safe
+    order by setting_code
+  `)
+  const history = await db.execute<Record<string, unknown>>(sql`
+    select version_id,setting_code,numeric_value::text as numeric_value,integer_value,
+      effective_from,effective_to,actor_email,actor_role,reason
+    from admin_actions_api.business_setting_history_safe
+    order by setting_code,effective_from desc,version_id desc
+  `)
+  const percent = (bps: unknown) => {
+    const value = typeof bps === 'number' ? bps : Number(bps)
+    if (!Number.isSafeInteger(value) || value < 1 || value > 10000) throw new Error('Invalid customer share setting.')
+    const whole = Math.floor(value / 100)
+    const fraction = String(value % 100).padStart(2, '0').replace(/0+$/, '')
+    return fraction ? `${whole}.${fraction}` : String(whole)
+  }
+  const shape = (row: Record<string, unknown>) => ({
+    versionId: count(row.version_id), code: String(row.setting_code),
+    value: row.setting_code === 'customer_share_bps' ? percent(row.integer_value) : decimal(row.numeric_value),
+    rawValue: row.setting_code === 'customer_share_bps' ? count(row.integer_value) : decimal(row.numeric_value),
+    effectiveFrom: iso(row.effective_from), effectiveTo: row.effective_to == null ? null : iso(row.effective_to),
+    changedBy: row.actor_email == null ? String(row.actor_role) : String(row.actor_email),
+    reason: String(row.reason),
+  })
+  const settings = result.rows.map(shape)
+  if (settings.length !== 2 || !settings.some(row => row.code === 'minimum_withdrawal_usd')
+    || !settings.some(row => row.code === 'customer_share_bps')) throw new Error('Required business settings are unavailable.')
   return {
     targetMarket: env.ALIEXPRESS_SHIP_TO_COUNTRY ?? 'DZ',
-    customerCashbackSharePercent: env.CUSTOMER_COMMISSION_SHARE_PERCENT ?? '30',
-    minimumWithdrawalUsd: env.CUSTOMER_MIN_WITHDRAWAL_USD ?? '5',
-    mode: 'read_only' as const,
+    settings,
+    history: history.rows.map(shape),
+    mode: 'versioned_business_rules' as const,
   }
 }

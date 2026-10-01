@@ -67,9 +67,9 @@ export async function getUserUsdCashbackBalance(
   env: CashbackBalanceEnv,
 ): Promise<UserUsdCashbackBalance> {
   const normalizedUserId = normalizeUserId(userId)
-  const minimumWithdrawalUsd =
-    getCashbackBusinessConfig(env).customerMinimumWithdrawalUsd
   const db = createDatabase(env)
+  const business = await getCashbackBusinessConfig(env, db)
+  const minimumWithdrawalUsd = business.customerMinimumWithdrawalUsd
   const availableExpression = sql`coalesce(sum(case
     when ${cashbackItems.sourceCurrency} = 'USD'
       and ${cashbackItems.state} = 'available'

@@ -12,7 +12,7 @@ import { syncAffiliateOrderQueries } from './sync'
 
 const env = {
   DATABASE_URL: 'unused', ALIEXPRESS_APP_KEY: 'key', ALIEXPRESS_APP_SECRET: 'secret',
-  CUSTOMER_COMMISSION_SHARE_PERCENT: '30', ALIEXPRESS_TRACKING_ID: 'bot',
+  ALIEXPRESS_TRACKING_ID: 'bot',
   ALIEXPRESS_SHIP_TO_COUNTRY: 'DZ',
 }
 

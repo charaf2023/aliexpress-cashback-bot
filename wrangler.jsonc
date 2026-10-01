@@ -21,8 +21,6 @@
     "ALIEXPRESS_ORDER_LOOKBACK_HOURS": "72",
     "ALIEXPRESS_LIFECYCLE_LOOKBACK_HOURS": "168",
     "ALIEXPRESS_INVALID_LOOKBACK_DAYS": "180",
-    "CUSTOMER_COMMISSION_SHARE_PERCENT": "30",
-    "CUSTOMER_MIN_WITHDRAWAL_USD": "5"
   },
   "triggers": {
     "crons": ["*/10 * * * *", "7 * * * *", "23 3 * * *"]

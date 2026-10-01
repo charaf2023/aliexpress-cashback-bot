@@ -47,6 +47,21 @@ export const adminActionIdempotency = adminActionsApi.table('admin_action_idempo
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   completedAt: timestamp('completed_at', { withTimezone: true }),
 })
+
+export const businessSettingVersions = adminActionsApi.table('business_setting_versions', {
+  id: serial('id').primaryKey(),
+  settingCode: text('setting_code').notNull(),
+  numericValue: numeric('numeric_value', { mode: 'string', precision: 24, scale: 6 }),
+  integerValue: integer('integer_value'),
+  effectiveFrom: timestamp('effective_from', { withTimezone: true }).notNull(),
+  effectiveTo: timestamp('effective_to', { withTimezone: true }),
+  actorSubject: text('actor_subject').notNull(),
+  actorEmail: text('actor_email'),
+  actorRole: text('actor_role').notNull(),
+  reason: text('reason').notNull(),
+  idempotencyKey: text('idempotency_key').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+})
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   telegramUserId: text('telegram_user_id').notNull().unique(),
@@ -296,6 +311,8 @@ export const withdrawalRequests = pgTable(
       mode: 'string',
     }).notNull(),
     payoutMethod: text('payout_method').notNull(),
+  minimumWithdrawalSettingVersionId: integer('minimum_withdrawal_setting_version_id')
+    .references(() => businessSettingVersions.id),
     walletAddress: text('wallet_address'),
     walletNetwork: text('wallet_network'),
     phoneNumber: text('phone_number'),

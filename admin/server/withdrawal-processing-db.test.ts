@@ -191,13 +191,13 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     query(fixture)
   })
   it('executes the scheduled-work and empty-notification fast paths against PostgreSQL', async () => {
-    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used', CUSTOMER_COMMISSION_SHARE_PERCENT: '30' }))
+    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used' }))
       .resolves.toEqual({ awaitingClaims: true, pendingClaims: false, pendingCashbackItems: false })
     query("update cashback_claims set status='pending' where id=1;")
-    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used', CUSTOMER_COMMISSION_SHARE_PERCENT: '30' }))
+    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used' }))
       .resolves.toEqual({ awaitingClaims: false, pendingClaims: true, pendingCashbackItems: false })
     query("update cashback_claims set status='cancelled' where id=1;")
-    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used', CUSTOMER_COMMISSION_SHARE_PERCENT: '30' }))
+    await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used' }))
       .resolves.toEqual({ awaitingClaims: false, pendingClaims: false, pendingCashbackItems: false })
     await expect(deliverCustomerNotifications({ DATABASE_URL: 'never-used', TELEGRAM_BOT_TOKEN: 'not-used' }))
       .resolves.toEqual({ sent: 0, pending: 0 })
@@ -251,7 +251,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   })
   it('executes the existing customer reservation SQL atomically and produces exact mappings', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
-    const reservation = await createWithdrawalRequest({ userId: 1, destination: { payoutMethod: 'usdt_wallet', walletAddress: 'SYNTHETIC-NOT-A-WALLET', walletNetwork: 'SYNTHETIC' } }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })
+    const reservation = await createWithdrawalRequest({ userId: 1, destination: { payoutMethod: 'usdt_wallet', walletAddress: 'SYNTHETIC-NOT-A-WALLET', walletNetwork: 'SYNTHETIC' } }, { DATABASE_URL: 'never-used' })
     expect(reservation).toMatchObject({ successful: true, requestedAmountUsd: '5.1250003', reservedItemCount: 2 })
     expect(query('select sum(cashback_amount_usd)::text from public.withdrawal_request_items;').output).toBe('5.1250003')
     expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
@@ -261,7 +261,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     const reservation = await createWithdrawalRequest({ userId: 1, expectedAmountUsd: '5.1250003', allocations: [
       { paymentMethodId: 1, amountUsd: '3.1250001', destinationType: 'usdt_wallet', destinationData: { walletNetwork: 'TRC20', walletAddress: 'SYNTHETIC-NOT-A-WALLET' } },
       { paymentMethodId: 2, amountUsd: '2.0000002', destinationType: 'mobile_topup', destinationData: { phoneNumber: '0000000000', mobileOperator: 'SYNTHETIC' } },
-    ] }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })
+    ] }, { DATABASE_URL: 'never-used' })
     expect(reservation).toMatchObject({ successful: true, requestedAmountUsd: '5.1250003', reservedItemCount: 2 })
     expect(query("select allocation_model || '|' || payout_method from public.withdrawal_requests;").output).toBe('split|allocations')
     expect(query('select count(*)::text || \'|\' || sum(amount_usd)::text from public.withdrawal_payout_allocations;').output).toBe('2|5.1250003')
@@ -288,19 +288,19 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
     await createWithdrawalRequest({ userId: 1, expectedAmountUsd: '5.1250003', allocations: [
       { paymentMethodId: 1, amountUsd: '5.12', destinationType: 'usdt_wallet', destinationData: { walletNetwork: 'TRC20', walletAddress: 'SYNTHETIC-NOT-A-WALLET' } },
-    ] }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' }).catch(()=>null)
+    ] }, { DATABASE_URL: 'never-used' }).catch(()=>null)
     expect(query('select count(*) from public.withdrawal_requests;').output).toBe('0')
     query("update public.withdrawal_payment_methods set enabled=false where id=1;")
     await createWithdrawalRequest({ userId: 1, expectedAmountUsd: '5.1250003', allocations: [
       { paymentMethodId: 1, amountUsd: '5.1250003', destinationType: 'usdt_wallet', destinationData: { walletNetwork: 'TRC20', walletAddress: 'SYNTHETIC-NOT-A-WALLET' } },
-    ] }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' }).catch(()=>null)
+    ] }, { DATABASE_URL: 'never-used' }).catch(()=>null)
     expect(query('select count(*) from public.withdrawal_requests;').output).toBe('0')
     expect(query("select count(*) from public.cashback_items where state='available';").output).toBe('2')
   })
   it('rejects duplicate methods before any database reservation', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
     const allocation = { paymentMethodId: 1, amountUsd: '2.56250015', destinationType: 'usdt_wallet' as const, destinationData: { walletNetwork: 'TRC20', walletAddress: 'SYNTHETIC-NOT-A-WALLET' } }
-    await expect(createWithdrawalRequest({ userId: 1, allocations: [allocation, allocation] }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })).rejects.toThrow()
+    await expect(createWithdrawalRequest({ userId: 1, allocations: [allocation, allocation] }, { DATABASE_URL: 'never-used' })).rejects.toThrow()
     expect(query('select count(*) from public.withdrawal_requests;').output).toBe('0')
   })
   it('configures methods only through finance action functions and creates them disabled', () => {
@@ -319,7 +319,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   it('rolls back existing reservation when mapping insertion fails', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available'; alter table public.withdrawal_request_items add constraint simulated_mapping_failure check(cashback_amount_usd < 0);")
     try {
-      await expect(createWithdrawalRequest({ userId: 1, destination: { payoutMethod: 'usdt_wallet', walletAddress: 'SYNTHETIC-NOT-A-WALLET', walletNetwork: 'SYNTHETIC' } }, { DATABASE_URL: 'never-used', CUSTOMER_MIN_WITHDRAWAL_USD: '5' })).rejects.toThrow()
+      await expect(createWithdrawalRequest({ userId: 1, destination: { payoutMethod: 'usdt_wallet', walletAddress: 'SYNTHETIC-NOT-A-WALLET', walletNetwork: 'SYNTHETIC' } }, { DATABASE_URL: 'never-used' })).rejects.toThrow()
       expect(query('select count(*) from public.withdrawal_requests;').output).toBe('0')
       expect(query("select count(*) from public.cashback_items where state='available';").output).toBe('2')
     } finally { query('alter table public.withdrawal_request_items drop constraint simulated_mapping_failure;') }
@@ -1464,5 +1464,35 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='funding.confirm' and outcome='completed';").output).toBe(status==='confirmed'?'1':'0')
     const replay=query(cancel).output
     if(status==='cancelled')expect(replay).toBe('duplicate')
+  })
+
+  it('versions typed business settings with compare-and-set, replay, and isolated privileges',()=>{
+    const beforeMinimum=query("select id::text||'|'||numeric_value::text from admin_actions_api.business_setting_versions where setting_code='minimum_withdrawal_usd' and effective_to is null;").output
+    const [minimumVersion,minimumValue]=beforeMinimum.split('|')
+    const updateMinimum=query(`set role admin_actions; select result_code||'|'||version_id::text||'|'||value::text from admin_actions_api.set_minimum_withdrawal_usd('5.25'::numeric,${minimumVersion},'settings-finance-actor','finance@example.invalid','finance','settings-minimum-request','settings-minimum-key-0001','Adjust future withdrawal eligibility');`).output
+    expect(updateMinimum).toMatch(/^updated\|\d+\|5\.25$/)
+    const updatedMinimum=query("select id::text||'|'||numeric_value::text from admin_actions_api.business_setting_versions where setting_code='minimum_withdrawal_usd' and effective_to is null;").output
+    const [updatedVersion]=updatedMinimum.split('|')
+    const countBeforeReplay=query("select count(*) from admin_actions_api.business_setting_versions where setting_code='minimum_withdrawal_usd';").output
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.set_minimum_withdrawal_usd('5.25'::numeric,${minimumVersion},'settings-finance-actor','finance@example.invalid','finance','settings-minimum-replay','settings-minimum-key-0001','Adjust future withdrawal eligibility');`).output).toBe('duplicate')
+    expect(query("select count(*) from admin_actions_api.business_setting_versions where setting_code='minimum_withdrawal_usd';").output).toBe(countBeforeReplay)
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.set_minimum_withdrawal_usd('6.00'::numeric,${minimumVersion},'settings-other-finance','finance@example.invalid','finance','settings-minimum-stale','settings-minimum-key-0002','Attempt from stale settings page');`).output).toBe('stale')
+    const restoreMinimum=query(`set role admin_actions; select result_code from admin_actions_api.set_minimum_withdrawal_usd('${minimumValue}'::numeric,${updatedVersion},'settings-finance-actor','finance@example.invalid','finance','settings-minimum-restore','settings-minimum-key-0003','Restore isolated fixture setting');`).output
+    expect(restoreMinimum).toBe('updated')
+
+    const beforeShare=query("select id::text||'|'||integer_value::text from admin_actions_api.business_setting_versions where setting_code='customer_share_bps' and effective_to is null;").output
+    const [shareVersion,shareBps]=beforeShare.split('|')
+    const itemSnapshots=query("select string_agg(id::text||':'||coalesce(customer_share_bps::text,'null'),',' order by id) from cashback_items;").output
+    const updatedShare=query(`set role admin_actions; select result_code||'|'||version_id::text from admin_actions_api.set_customer_share_bps(3500,${shareVersion},'settings-finance-actor','finance@example.invalid','finance','settings-share-request','settings-share-key-0001','Adjust future cashback share');`).output
+    expect(updatedShare).toMatch(/^updated\|\d+$/)
+    expect(query("select string_agg(id::text||':'||coalesce(customer_share_bps::text,'null'),',' order by id) from cashback_items;").output).toBe(itemSnapshots)
+    const updatedShareVersion=updatedShare.split('|')[1]
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.set_customer_share_bps(${shareBps},${updatedShareVersion},'settings-finance-actor','finance@example.invalid','finance','settings-share-restore','settings-share-key-0002','Restore isolated fixture setting');`).output).toBe('updated')
+
+    expect(query("set role admin_actions; update admin_actions_api.business_setting_versions set integer_value=1 where setting_code='customer_share_bps';",true).status).not.toBe(0)
+    expect(query("set role admin_readonly; select count(*) from admin_actions_api.business_setting_current_safe;",true).status).toBe(0)
+    expect(query("set role admin_readonly; update admin_actions_api.business_setting_versions set integer_value=1;",true).status).not.toBe(0)
+    expect(query("select has_function_privilege('admin_actions','admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)','EXECUTE')||'|'||has_function_privilege('bot_replacement_actions','admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)','EXECUTE')||'|'||coalesce((select bool_or(x.privilege_type='EXECUTE') from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x where p.oid='admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)'::regprocedure and x.grantee=0),false);").output).toBe('true|false|false')
+    expect(query("select has_table_privilege('admin_actions','public.withdrawal_requests','UPDATE')||'|'||has_table_privilege('admin_actions','admin_actions_api.business_setting_versions','INSERT,UPDATE,DELETE')||'|'||has_table_privilege('bot_replacement_actions','admin_actions_api.business_setting_versions','INSERT,UPDATE,DELETE');").output).toBe('false|false|false')
   })
 })

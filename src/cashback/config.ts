@@ -1,18 +1,14 @@
-export const DEFAULT_CUSTOMER_COMMISSION_SHARE_PERCENT = '30'
-export const DEFAULT_CUSTOMER_MIN_WITHDRAWAL_USD = '5'
-
 const MAX_MINIMUM_WITHDRAWAL_INTEGER_DIGITS = 18
 const MAX_MINIMUM_WITHDRAWAL_SCALE = 6
 
-export interface CashbackBusinessEnv {
-  CUSTOMER_COMMISSION_SHARE_PERCENT?: string
-  CUSTOMER_MIN_WITHDRAWAL_USD?: string
-}
+export type CashbackBusinessEnv = DatabaseEnv
 
 export interface CashbackBusinessConfig {
   customerCommissionSharePercent: string
   customerCommissionShareBps: number
   customerMinimumWithdrawalUsd: string
+  customerCommissionShareVersionId: number
+  minimumWithdrawalVersionId: number
 }
 
 function parseCommissionSharePercent(value: string): {
@@ -24,7 +20,7 @@ function parseCommissionSharePercent(value: string): {
 
   if (!match) {
     throw new Error(
-      'CUSTOMER_COMMISSION_SHARE_PERCENT must be a percentage with no more than two decimal places.',
+      'Customer share setting must be a percentage with no more than two decimal places.',
     )
   }
 
@@ -34,9 +30,9 @@ function parseCommissionSharePercent(value: string): {
   )
   const basisPoints = wholePercent * 100n + fractionalBasisPoints
 
-  if (basisPoints <= 0n || basisPoints > 10_000n) {
+  if (basisPoints < 0n || basisPoints > 10_000n) {
     throw new Error(
-      'CUSTOMER_COMMISSION_SHARE_PERCENT must be greater than 0 and at most 100.',
+      'Customer share setting must be from 0 through 100 percent.',
     )
   }
 
@@ -64,22 +60,35 @@ function parsePositiveExactDecimal(
   return normalized
 }
 
-export function getCashbackBusinessConfig(
+export async function getCashbackBusinessConfig(
   env: CashbackBusinessEnv,
-): CashbackBusinessConfig {
-  const share = parseCommissionSharePercent(
-    env.CUSTOMER_COMMISSION_SHARE_PERCENT?.trim() ||
-      DEFAULT_CUSTOMER_COMMISSION_SHARE_PERCENT,
-  )
-  const customerMinimumWithdrawalUsd = parsePositiveExactDecimal(
-    env.CUSTOMER_MIN_WITHDRAWAL_USD?.trim() ||
-      DEFAULT_CUSTOMER_MIN_WITHDRAWAL_USD,
-    'CUSTOMER_MIN_WITHDRAWAL_USD',
-  )
-
+  database?: ReturnType<typeof createDatabase>,
+): Promise<CashbackBusinessConfig> {
+  const db = database ?? createDatabase(env)
+  const result = await db.execute<Record<string, unknown>>(sql`
+    select setting_code, numeric_value::text as numeric_value, integer_value, version_id
+    from admin_actions_api.business_setting_current_safe
+  `)
+  const byCode = new Map(result.rows.map(row => [String(row.setting_code), row]))
+  const shareRow = byCode.get('customer_share_bps')
+  const minimumRow = byCode.get('minimum_withdrawal_usd')
+  if (!shareRow || !minimumRow) throw new Error('Required business settings are unavailable.')
+  const rawBps = shareRow.integer_value
+  const bps = typeof rawBps === 'number' ? rawBps : Number(rawBps)
+  const share = parseCommissionSharePercent(`${Math.floor(bps / 100)}.${String(bps % 100).padStart(2, '0')}`)
+  const customerMinimumWithdrawalUsd = parsePositiveExactDecimal(String(minimumRow.numeric_value), 'minimum withdrawal setting')
+  const shareVersionId = Number(shareRow.version_id)
+  const minimumVersionId = Number(minimumRow.version_id)
+  if (!Number.isSafeInteger(shareVersionId) || shareVersionId < 1 || !Number.isSafeInteger(minimumVersionId) || minimumVersionId < 1) {
+    throw new Error('Business setting version is invalid.')
+  }
   return {
     customerCommissionSharePercent: share.percent,
     customerCommissionShareBps: share.basisPoints,
     customerMinimumWithdrawalUsd,
+    customerCommissionShareVersionId: shareVersionId,
+    minimumWithdrawalVersionId: minimumVersionId,
   }
 }
+import { sql } from 'drizzle-orm'
+import { createDatabase, type DatabaseEnv } from '../db/client'

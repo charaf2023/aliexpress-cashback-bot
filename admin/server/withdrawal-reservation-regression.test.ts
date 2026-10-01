@@ -10,17 +10,26 @@ vi.mock('../../src/cashback/balance', async original => ({
   ...await original<typeof import('../../src/cashback/balance')>(), getUserUsdCashbackBalance: balance,
 }))
 import { createWithdrawalRequest, normalizeWithdrawalExpectedAmountUsd } from '../../src/withdrawals/service'
-const env = { DATABASE_URL: 'unused', CUSTOMER_MIN_WITHDRAWAL_USD: '5' }
+const env = { DATABASE_URL: 'unused' }
 const input = { userId: 1, destination: { payoutMethod: 'usdt_wallet' as const, walletAddress: 'SYNTHETIC-NOT-A-WALLET', walletNetwork: 'SYNTHETIC' }, expectedAmountUsd: '5.125001' }
 beforeEach(() => {
-  execute.mockReset().mockResolvedValue({ rows: [{ withdrawal_request_id: 1, status: 'requested', requested_amount_usd: '5.125001', item_count: 2 }] })
+  execute.mockReset()
+    .mockResolvedValueOnce({ rows: [
+      { setting_code: 'customer_share_bps', integer_value: 3000, numeric_value: null, version_id: 1 },
+      { setting_code: 'minimum_withdrawal_usd', integer_value: null, numeric_value: '5.000000', version_id: 1 },
+    ] })
+    .mockResolvedValue({ rows: [{ withdrawal_request_id: 1, status: 'requested', requested_amount_usd: '5.125001', item_count: 2 }] })
   limit.mockReset().mockResolvedValue([])
   balance.mockReset().mockResolvedValue({ availableUsd: '5.125001', minimumWithdrawalUsd: '5', remainingToMinimumUsd: '0', canRequestWithdrawal: true })
 })
 describe('existing customer withdrawal reservation regression', () => {
   it('uses atomic deterministic USD item reservation and matching mappings', async () => {
     expect(await createWithdrawalRequest(input, env)).toMatchObject({ successful: true, requestedAmountUsd: '5.125001', reservedItemCount: 2 })
-    const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
+    const query = execute.mock.calls
+      .map(([statement]) => new PgDialect().sqlToQuery(statement as never))
+      .find(statement => statement.sql.includes('eligible as materialized'))
+    expect(query).toBeDefined()
+    if (!query) throw new Error('Withdrawal reservation query was not executed.')
     expect(query.sql).toContain('eligible as materialized')
     expect(query.sql).toContain('order by item.id')
     expect(query.sql).toContain('for update of item')
@@ -35,7 +44,8 @@ describe('existing customer withdrawal reservation regression', () => {
   it('does not reserve again when an active request exists', async () => {
     limit.mockResolvedValue([{ id: 1 }])
     expect(await createWithdrawalRequest(input, env)).toMatchObject({ result: 'active_request', successful: false })
-    expect(execute).not.toHaveBeenCalled()
+    expect(execute.mock.calls.map(([statement]) => new PgDialect().sqlToQuery(statement as never).sql)
+      .some(statement => statement.includes('eligible as materialized'))).toBe(false)
   })
   it('preserves exact decimal input and rejects numeric overrides', () => {
     expect(normalizeWithdrawalExpectedAmountUsd('999999999999999999.125001')).toBe('999999999999999999.125001')

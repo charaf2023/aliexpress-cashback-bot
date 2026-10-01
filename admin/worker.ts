@@ -11,6 +11,7 @@ import { logAdminOperationalEvent } from './server/observability'
 import { parseStartProcessingBody, startWithdrawalProcessing } from './server/withdrawal-processing'
 import { parseRejectWithdrawalBody, rejectWithdrawal } from './server/withdrawal-rejection'
 import { configureWithdrawalMethod, parseMethodConfigurationBody, parseMethodToggleBody, setWithdrawalMethodEnabled } from './server/payment-method-actions'
+import { parseCustomerShareAction, parseMinimumWithdrawalAction, updateCustomerShare, updateMinimumWithdrawal } from './server/business-settings-actions'
 import { parseDestinationRevealBody, revealWithdrawalAllocationDestination } from './server/destination-reveal'
 import { markUsdtAllocationPaid, parseMarkUsdtAllocationPaidBody } from './server/allocation-paid-usdt'
 import { markMobileAllocationPaid, parseMarkMobileAllocationPaidBody } from './server/allocation-paid-mobile'
@@ -756,6 +757,7 @@ export function createAdminApp(
       if (!hasCapability(actor, 'withdrawal_method_manage')) return c.json({ error: 'forbidden' }, 403)
       const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
       if (!http.ok) return c.json({ error: http.error }, 403)
+      try { await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env) } catch { return c.json({ error: 'recent_auth_required' }, 403) }
       const methodId = operation === 'update' ? positiveId(c.req.param('methodId')) : null
       if (operation === 'update' && !methodId) return c.json({ error: 'invalid_request' }, 400)
       let body: unknown
@@ -779,6 +781,7 @@ export function createAdminApp(
       if (!hasCapability(actor, 'withdrawal_method_manage')) return c.json({ error: 'forbidden' }, 403)
       const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
       if (!http.ok) return c.json({ error: http.error }, 403)
+      try { await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env) } catch { return c.json({ error: 'recent_auth_required' }, 403) }
       const methodId = positiveId(c.req.param('methodId'))
       if (!methodId) return c.json({ error: 'invalid_request' }, 400)
       let body: unknown
@@ -1059,7 +1062,40 @@ export function createAdminApp(
     try { return c.json(await getAnalytics(c.env)) }
     catch { console.error('Admin analytics read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
-  app.get('/api/admin/settings', (c) => c.json(getReadOnlySettings(c.env)))
+  app.get('/api/admin/settings', async (c) => {
+    try { return c.json({ ...(await getReadOnlySettings(c.env)), canManage: hasCapability(c.get('actionActor'),'business_settings_manage') }) }
+    catch { return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.post('/api/admin/actions/settings/minimum-withdrawal', async (c) => {
+    const actor=c.get('actionActor')
+    if(!hasCapability(actor,'business_settings_manage')) return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
+    if(!http.ok) return c.json({error:http.error},403)
+    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
+    let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseMinimumWithdrawalAction(body)
+    if(!parsed)return c.json({error:'invalid_request'},400)
+    try{
+      const result=await updateMinimumWithdrawal({...parsed,actorSubject:actor.subject,actorEmail:actor.email,actorRole:'finance',requestId:crypto.randomUUID()},c.env)
+      if(result.result_code==='stale')return c.json({error:'stale_setting_version',currentVersionId:result.version_id},409)
+      return c.json({status:result.result_code,versionId:result.version_id,value:result.value})
+    }catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/actions/settings/customer-share', async (c) => {
+    const actor=c.get('actionActor')
+    if(!hasCapability(actor,'business_settings_manage')) return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
+    if(!http.ok) return c.json({error:http.error},403)
+    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
+    let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseCustomerShareAction(body)
+    if(!parsed)return c.json({error:'invalid_request'},400)
+    try{
+      const result=await updateCustomerShare({...parsed,actorSubject:actor.subject,actorEmail:actor.email,actorRole:'finance',requestId:crypto.randomUUID()},c.env)
+      if(result.result_code==='stale')return c.json({error:'stale_setting_version',currentVersionId:result.version_id},409)
+      return c.json({status:result.result_code,versionId:result.version_id,value:result.value})
+    }catch{return c.json({error:'unavailable'},503)}
+  })
   app.all('/api/admin/*', (c) => c.json({ error: 'not_found' }, 404))
   app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw))
   return app

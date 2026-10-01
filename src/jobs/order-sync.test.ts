@@ -12,7 +12,6 @@ const env = {
   DATABASE_URL: 'unused',
   ALIEXPRESS_APP_KEY: 'key',
   ALIEXPRESS_APP_SECRET: 'secret',
-  CUSTOMER_COMMISSION_SHARE_PERCENT: '30',
 }
 
 function syncResult(

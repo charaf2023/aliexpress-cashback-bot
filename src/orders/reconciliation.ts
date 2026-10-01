@@ -83,8 +83,9 @@ export async function reconcileNormalizedParentOrders(
   }
   const trackingId = env.ALIEXPRESS_TRACKING_ID?.trim() || 'bot'
   const shipToCountry = (env.ALIEXPRESS_SHIP_TO_COUNTRY?.trim() || 'DZ').toUpperCase()
-  const shareBps = getCashbackBusinessConfig(env).customerCommissionShareBps
   const db = createDatabase(env)
+  const business = await getCashbackBusinessConfig(env, db)
+  const shareBps = business.customerCommissionShareBps
   const result = await db.execute<Record<string, unknown>>(sql`
     select * from order_reconciliation_api.reconcile_parent_order(
       ${parentOrderId}, ${observedAt}, ${trackingId}, ${shipToCountry},

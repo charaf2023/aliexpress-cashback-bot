@@ -39,6 +39,7 @@ interface Dependencies {
   fetchOrder: typeof getAffiliateOrdersByIds
   complete: typeof completeOrderResync
   fail: typeof completeOrderResyncFailure
+  getBusinessConfig: typeof getCashbackBusinessConfig
   now: () => Date
 }
 
@@ -47,6 +48,7 @@ const defaults: Dependencies = {
   fetchOrder: getAffiliateOrdersByIds,
   complete: completeOrderResync,
   fail: completeOrderResyncFailure,
+  getBusinessConfig: getCashbackBusinessConfig,
   now: () => new Date(),
 }
 
@@ -200,7 +202,7 @@ export async function resyncKnownOrder(input: {
   }
   const normalized = orders.map(payload)
   const responseHash = await sha256(JSON.stringify(normalized))
-  const business = getCashbackBusinessConfig(env)
+  const business = await dependencies.getBusinessConfig(env)
   const result = await dependencies.complete({
     attemptId: prepared.attemptId,
     actorSubject: input.actorSubject,

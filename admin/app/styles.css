@@ -109,6 +109,16 @@ body { margin: 0; min-width: 320px; }
 .tabs { display: flex; gap: 6px; overflow-x: auto; margin: 20px 0 14px; padding-bottom: 4px; }
 .tabs button { flex: 0 0 auto; border: 1px solid #d8e0eb; border-radius: 8px; background: #fff; padding: 9px 12px; color: #536177; cursor: pointer; font: inherit; font-size: 12px; }
 .tabs button.active { border-color: #5577dc; background: #edf2ff; color: #315bc4; font-weight: 700; }
+.business-settings { display: grid; gap: 14px; margin: 18px 0; }
+.business-setting-card h2 { margin-top: 0; }
+.business-setting-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.business-setting-heading p { max-width: 760px; color: #77859a; font-size: 13px; line-height: 1.5; }
+.business-setting-card dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap: 12px; }
+.business-setting-card dl div { padding: 10px; border-radius: 8px; background: #f6f8fc; }
+.business-setting-card dt { color: #77859a; font-size: 11px; }
+.business-setting-card dd { margin: 4px 0 0; overflow-wrap: anywhere; font-weight: 650; }
+.business-setting-card details { margin-top: 14px; }
+.business-setting-card details li { margin: 10px 0; color: #536177; font-size: 12px; line-height: 1.5; }
 .spinner { width: 28px; height: 28px; margin: auto; border: 3px solid #dce4ef; border-top-color: #4b72db; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .mobile-menu, .scrim { display: none; }

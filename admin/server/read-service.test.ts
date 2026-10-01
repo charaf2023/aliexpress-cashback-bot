@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest'
 import {
   ADMIN_ORDER_STATUSES,
   ADMIN_WITHDRAWAL_STATUSES,
-  getReadOnlySettings,
   listNotifications,
   getUserDetail,
   listCustomerSupportSection,
@@ -21,17 +20,13 @@ describe('admin read service safety', () => {
     expect(maskIdentifier(null)).toBe('Unavailable')
   })
 
-  it('returns only informational settings', () => {
-    expect(getReadOnlySettings({
-      ALIEXPRESS_SHIP_TO_COUNTRY: 'DZ',
-      CUSTOMER_COMMISSION_SHARE_PERCENT: '30',
-      CUSTOMER_MIN_WITHDRAWAL_USD: '5',
-    })).toEqual({
-      targetMarket: 'DZ',
-      customerCashbackSharePercent: '30',
-      minimumWithdrawalUsd: '5',
-      mode: 'read_only',
-    })
+  it('reads typed business settings and history from the safe database views', () => {
+    const source = readFileSync(fileURLToPath(new URL('./read-service.ts', import.meta.url)), 'utf8')
+    expect(source).toContain('export async function getReadOnlySettings')
+    expect(source).toContain('admin_actions_api.business_setting_current_safe')
+    expect(source).toContain('admin_actions_api.business_setting_history_safe')
+    expect(source).not.toContain('CUSTOMER_COMMISSION_SHARE_PERCENT')
+    expect(source).not.toContain('CUSTOMER_MIN_WITHDRAWAL_USD')
   })
 
   it('contains SELECT queries only and preserves exact PostgreSQL numeric results as text', () => {

@@ -371,9 +371,10 @@ export async function createWithdrawalRequest(
     input.expectedAmountUsd === undefined
       ? null
       : normalizeWithdrawalExpectedAmountUsd(input.expectedAmountUsd)
-  const minimumUsd =
-    getCashbackBusinessConfig(env).customerMinimumWithdrawalUsd
   const db = createDatabase(env)
+  const business = await getCashbackBusinessConfig(env, db)
+  const minimumUsd = business.customerMinimumWithdrawalUsd
+  const minimumVersionId = business.minimumWithdrawalVersionId
   const activeBeforeReservation = await hasActiveWithdrawalRequest(
     userId,
     env,
@@ -498,11 +499,14 @@ export async function createWithdrawalRequest(
         from eligible
       ),
       reservation_guard as (
-        select totals.item_count, totals.requested_amount_usd
+        select totals.item_count, totals.requested_amount_usd, setting.version_id as minimum_setting_version_id
         from totals
         cross join allocation_stats allocations
-        where totals.item_count > 0
-          and totals.requested_amount_usd >= cast(${minimumUsd} as numeric)
+        cross join admin_actions_api.business_setting_current_safe setting
+        where setting.setting_code='minimum_withdrawal_usd'
+          and setting.version_id=${minimumVersionId}
+          and totals.item_count > 0
+          and totals.requested_amount_usd >= setting.numeric_value
           and allocations.input_count between 1 and 5
           and allocations.method_count = allocations.input_count
           and allocations.distinct_method_count = allocations.input_count
@@ -524,10 +528,11 @@ export async function createWithdrawalRequest(
           status,
           allocation_model,
           requested_amount_usd,
-          payout_method
+          payout_method,
+          minimum_withdrawal_setting_version_id
         )
         select ${userId}, 'requested', 'split',
-          guard.requested_amount_usd, 'allocations'
+          guard.requested_amount_usd, 'allocations', guard.minimum_setting_version_id
         from reservation_guard guard
         returning id, status, requested_amount_usd
       ),
@@ -635,10 +640,13 @@ export async function createWithdrawalRequest(
       from eligible
     ),
     reservation_guard as (
-      select item_count, requested_amount_usd
+      select totals.item_count, totals.requested_amount_usd, setting.version_id as minimum_setting_version_id
       from totals
-      where item_count > 0
-        and requested_amount_usd >= cast(${minimumUsd} as numeric)
+      cross join admin_actions_api.business_setting_current_safe setting
+      where setting.setting_code='minimum_withdrawal_usd'
+        and setting.version_id=${minimumVersionId}
+        and item_count > 0
+        and requested_amount_usd >= setting.numeric_value
         and (
           ${expectedAmountUsd === null}
           or requested_amount_usd = cast(${expectedAmountUsd ?? '0'} as numeric)
@@ -659,7 +667,8 @@ export async function createWithdrawalRequest(
         wallet_address,
         wallet_network,
         phone_number,
-        mobile_operator
+        mobile_operator,
+        minimum_withdrawal_setting_version_id
       )
       select
         ${userId},
@@ -669,7 +678,8 @@ export async function createWithdrawalRequest(
         ${destination.walletAddress},
         ${destination.walletNetwork},
         ${destination.phoneNumber},
-        ${destination.mobileOperator}
+        ${destination.mobileOperator},
+        guard.minimum_setting_version_id
       from reservation_guard guard
       returning id, status, requested_amount_usd
     ),

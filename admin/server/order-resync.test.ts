@@ -6,7 +6,7 @@ const observedAt = new Date('2026-09-29T10:00:00.000Z')
 const env = {
   ADMIN_ACTIONS_DATABASE_URL: 'unused', ALIEXPRESS_APP_KEY: 'unused',
   ALIEXPRESS_APP_SECRET: 'unused', ALIEXPRESS_TRACKING_ID: 'bot',
-  ALIEXPRESS_SHIP_TO_COUNTRY: 'DZ', CUSTOMER_COMMISSION_SHARE_PERCENT: '30',
+  ALIEXPRESS_SHIP_TO_COUNTRY: 'DZ',
 }
 const providerOrder = (overrides: Record<string, unknown> = {}) => ({
   sub_order_id: '123456789012', order_id: '987654321098', tracking_id: 'bot',
@@ -32,6 +32,10 @@ function dependencies() {
     fetchOrder: vi.fn().mockResolvedValue(response()),
     complete: vi.fn().mockResolvedValue(completed),
     fail: vi.fn().mockResolvedValue({ resultCode:'PROVIDER_UNAVAILABLE', replayed:false }),
+    getBusinessConfig: vi.fn().mockResolvedValue({
+      customerCommissionShareBps:3000, customerCommissionSharePercent:'30',
+      customerMinimumWithdrawalUsd:'5', customerCommissionShareVersionId:1, minimumWithdrawalVersionId:1,
+    }),
     now: () => observedAt,
   }
 }
@@ -118,4 +122,3 @@ describe('single-order resync service', () => {
     expect(deps.fetchOrder).not.toHaveBeenCalled()
   })
 })
-

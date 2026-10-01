@@ -4,6 +4,7 @@ import { adminGet, adminPost, AdminApiError, type PageResult } from './api'
 import { StartWithdrawalProcessing } from './StartWithdrawalProcessing'
 import { RejectWithdrawal } from './RejectWithdrawal'
 import { WithdrawalMethodsPage } from './WithdrawalMethodsPage'
+import { BusinessSettingsPanel } from './BusinessSettingsPanel'
 import { OrderResyncAction } from './OrderResyncAction'
 import { FinancialReconciliationActions } from './FinancialReconciliationActions'
 import {
@@ -659,8 +660,7 @@ function AnalyticsPage(){
   </>
 }
 
-interface SettingsData{targetMarket:string;customerCashbackSharePercent:string;minimumWithdrawalUsd:string;mode:string}
-function SettingsPage(){const state=useApi<SettingsData>('/api/admin/settings');return <><PageHeading title="Settings" description="Core settings are informational; withdrawal methods use guarded finance actions."/><AsyncState state={state}>{(data)=><DetailGrid items={[['Target market',data.targetMarket],['Customer cashback share',`${data.customerCashbackSharePercent}%`],['Minimum withdrawal',usd(data.minimumWithdrawalUsd)],['Admin mode','Guarded notifications, withdrawals, and payment methods']]}/>}</AsyncState><WithdrawalMethodsPage/></>}
+function SettingsPage(){return <><PageHeading title="Settings" description="Typed business rules are versioned and future-effective; security and infrastructure controls remain deployment-managed."/><BusinessSettingsPanel/><WithdrawalMethodsPage/></>}
 
 function DetailGrid({items}:{items:Array<[string,string]>}){return <section className="detail-grid">{items.map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</section>}
 function Badge({domain,value}:{domain:AdminStatusDomain;value:string}){
