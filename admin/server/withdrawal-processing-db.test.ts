@@ -25,7 +25,7 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
       const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean).map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
       return Object.fromEntries(fields.map((field, index) => {
         const value = values[index] ?? ''
-        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count'].includes(field) ? Number(value) : ['mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review','awaiting_claims','pending_claims','pending_cashback_items'].includes(field) ? value === 't' : value]
+        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count','claim_count','provider_order_count','cashback_count','withdrawal_count','notification_count','notification_failed_count','active_conflict_count','customer_item_count','cashback_item_count','allocation_count'].includes(field) ? Number(value) : ['present','mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review','awaiting_claims','pending_claims','pending_cashback_items','has_conflict','stale_lock'].includes(field) ? value === 't' : value]
       }))
     }) }
   },
@@ -33,7 +33,7 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
 import { createWithdrawalRequest } from '../../src/withdrawals/service'
 import { inspectScheduledOrderWork } from '../../src/jobs/order-sync'
 import { deliverCustomerNotifications } from '../../src/notifications/service'
-import { getOrderDetail, getWithdrawalDetail, listOrders, listWithdrawals } from './read-service'
+import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupportSection, listOrders, listWithdrawals } from './read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
 // loopback-only PostgreSQL cluster and applies the real forward migrations.
@@ -233,6 +233,21 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       amountUsd: '5.1250003', destination: '\u2022\u2022\u2022\u2022LLET',
     })
     expect(JSON.stringify(result)).not.toContain('SYNTHETIC-NOT-A-WALLET')
+  })
+  it('executes customer summary, exact balances, warnings and every paginated support section against PostgreSQL',async()=>{
+    const overview=await getUserDetail(1,{DATABASE_URL:'never-used'})
+    expect(overview).toMatchObject({id:1,orderCount:1,providerOrderCount:2,cashbackCount:2,withdrawalCount:1})
+    expect(overview?.balances).toContainEqual({currency:'USD',state:'reserved_for_withdrawal',itemCount:2,amount:'5.1250003'})
+    const expected=['orders','cashback','funding','withdrawals','notifications','reconciliation','timeline'] as const
+    for(const section of expected){
+      const result=await listCustomerSupportSection(1,section,{page:1,limit:25},{DATABASE_URL:'never-used'})
+      expect(result).not.toBeNull()
+      expect(result?.page).toBe(1)
+    }
+    const withdrawals=await listCustomerSupportSection(1,'withdrawals',{page:1,limit:25},{DATABASE_URL:'never-used'})
+    expect(withdrawals?.items[0]).toMatchObject({id:1,amount:'5.1250003',cashback_item_count:2})
+    expect(JSON.stringify(overview)+JSON.stringify(withdrawals)).not.toContain('SYNTHETIC-NOT-A-WALLET')
+    expect(await listCustomerSupportSection(999,'timeline',{page:1,limit:25},{DATABASE_URL:'never-used'})).toBeNull()
   })
   it('executes the existing customer reservation SQL atomically and produces exact mappings', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")

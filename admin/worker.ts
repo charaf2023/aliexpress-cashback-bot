@@ -35,6 +35,7 @@ import {
   getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
   getUserDetail, getWithdrawalDetail, listFunding, listNotifications,
   listOrders, listUsers, listWithdrawals, listWithdrawalPaymentMethods, listFundingCandidates,
+  CUSTOMER_SUPPORT_SECTIONS, listCustomerSupportSection,
   type AdminReadEnv, type PageInput,
 } from './server/read-service'
 
@@ -963,16 +964,34 @@ export function createAdminApp(
     }
   })
   app.get('/api/admin/users', async (c) => {
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    if(!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
     const input = parsePageInput(new URL(c.req.url), { allowSearch: true })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
     try { return c.json(await listUsers(input, c.env)) }
     catch { console.error('Admin users read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/users/:id', async (c) => {
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    if(!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
     const id = positiveId(c.req.param('id'))
     if (!id) return c.json({ error: 'invalid_request' }, 400)
     try { const detail = await getUserDetail(id, c.env); return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404) }
     catch { console.error('Admin user detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/users/:id/:section', async (c) => {
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    if(!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
+    const id=positiveId(c.req.param('id'))
+    const section=c.req.param('section')
+    if(!id) return c.json({error:'invalid_request'},400)
+    if(!CUSTOMER_SUPPORT_SECTIONS.includes(section as typeof CUSTOMER_SUPPORT_SECTIONS[number])) return c.json({error:'not_found'},404)
+    const input=parsePageInput(new URL(c.req.url))
+    if(!input) return c.json({error:'invalid_request'},400)
+    try {
+      const detail=await listCustomerSupportSection(id,section as typeof CUSTOMER_SUPPORT_SECTIONS[number],input,c.env)
+      return detail ? c.json(detail) : c.json({error:'not_found'},404)
+    }catch{console.error('Admin customer support section read failed.');return c.json({error:'unavailable'},503)}
   })
   app.get('/api/admin/notification-metrics', async (c) => {
     try { return c.json(await getNotificationMetrics(c.env)) }

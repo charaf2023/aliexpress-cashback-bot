@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
+vi.mock('./server/read-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./server/read-service')>(),
+  listUsers: vi.fn(async () => ({items:[{id:7,customer:'••••1234'}],page:1,limit:25,total:1})),
+  getUserDetail: vi.fn(async (id:number) => id===7?({id:7,customer:'••••1234',balances:[{currency:'USD',state:'available',amount:'0.30'}],warnings:[]}):null),
+  listCustomerSupportSection: vi.fn(async () => ({items:[{id:2,event_type:'cashback_available'}],page:1,limit:25,total:1})),
+}))
+
 vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn(async () => ({ result_code: 'retry_scheduled', resulting_status: 'pending', resulting_attempt_count: 3 })) }))
 vi.mock('./server/financial-reconciliation-read-service',()=>({
   listFinancialReconciliationConflicts:vi.fn(async()=>({items:[],page:1,limit:25,total:0,metrics:{openCount:0,oldestOpenAt:null,detectedLast24Hours:0,staleThresholdHours:72}})),
@@ -103,6 +110,26 @@ describe('admin Worker hardening', () => {
     expect((await createAdminApp(verified).request('https://admin.test/api/admin/financial-reconciliation',{headers},env)).status).toBe(403)
     expect((await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation?reviewStatus=all',{headers},env)).status).toBe(200)
     expect((await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)).status).toBe(200)
+  })
+
+  it.each(['read_only','support','operations','finance'] as const)('allows %s to read the customer support console only',async(role)=>{
+    const staff=async()=>({email:'staff@example.test',subject:'staff-subject',groups:[role],issuedAt:null})
+    const headers={'Cf-Access-Jwt-Assertion':'test-token'}
+    const app=createAdminApp(staff)
+    const overview=await app.request('https://admin.test/api/admin/users/7', {headers}, env)
+    expect(overview.status).toBe(200)
+    const section=await app.request('https://admin.test/api/admin/users/7/notifications?page=1&limit=25',{headers},env)
+    expect(section.status).toBe(200)
+    await expect(section.json()).resolves.not.toHaveProperty('destination_data')
+    expect((await app.request('https://admin.test/api/admin/users/7/not-a-section',{headers},env)).status).toBe(404)
+  })
+
+  it('denies customer-console reads to identities with no recognized staff role',async()=>{
+    const headers={'Cf-Access-Jwt-Assertion':'test-token'}
+    const app=createAdminApp(verified)
+    expect((await app.request('https://admin.test/api/admin/users',{headers},env)).status).toBe(403)
+    expect((await app.request('https://admin.test/api/admin/users/7',{headers},env)).status).toBe(403)
+    expect((await app.request('https://admin.test/api/admin/users/7/orders',{headers},env)).status).toBe(403)
   })
 
   it('requires finance, Origin, CSRF, JSON, recent Access auth, reason, and confirmation for review actions',async()=>{

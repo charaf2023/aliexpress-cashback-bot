@@ -948,9 +948,9 @@ export async function listUsers(input: PageInput, env: AdminReadEnv): Promise<Pa
   const db = createDatabase(env)
   const search = input.search?.trim() ?? ''
   const pattern = `%${search}%`
-  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from users where ${search === ''} or telegram_user_id ilike ${pattern}`)
+  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from users u where ${search === ''} or u.id::text=${search} or u.telegram_user_id ilike ${pattern} or coalesce(u.telegram_username,'') ilike ${pattern} or exists(select 1 from cashback_claims c left join affiliate_orders ao on ao.order_id=c.order_id where c.user_id=u.id and (c.order_id=${search} or ao.sub_order_id=${search}))`)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select u.id, u.telegram_user_id, u.created_at,
+    select u.id, u.telegram_user_id, u.telegram_username, u.created_at,
       orders.order_count, withdrawals.withdrawal_count,
       balances.pending_usd, balances.waiting_usd, balances.available_usd
     from users u
@@ -963,11 +963,11 @@ export async function listUsers(input: PageInput, env: AdminReadEnv): Promise<Pa
         coalesce(sum(ci.cashback_amount) filter (where ci.state = 'available' and ci.source_currency = 'USD'), 0)::text as available_usd
       from cashback_claims c left join cashback_items ci on ci.claim_id = c.id where c.user_id = u.id
     ) balances
-    where ${search === ''} or u.telegram_user_id ilike ${pattern}
+    where ${search === ''} or u.id::text=${search} or u.telegram_user_id ilike ${pattern} or coalesce(u.telegram_username,'') ilike ${pattern} or exists(select 1 from cashback_claims c left join affiliate_orders ao on ao.order_id=c.order_id where c.user_id=u.id and (c.order_id=${search} or ao.sub_order_id=${search}))
     order by u.created_at desc, u.id desc limit ${input.limit} offset ${offset(input)}
   `)
   return { items: result.rows.map((row) => ({
-    id: count(row.id), customer: maskIdentifier(String(row.telegram_user_id)), joinedAt: iso(row.created_at),
+    id: count(row.id), customer: maskIdentifier(String(row.telegram_user_id)), username: row.telegram_username ? maskIdentifier(String(row.telegram_username)) : null, joinedAt: iso(row.created_at),
     orderCount: count(row.order_count), withdrawalCount: count(row.withdrawal_count),
     pendingUsd: decimal(row.pending_usd), waitingFundingUsd: decimal(row.waiting_usd), availableUsd: decimal(row.available_usd),
   })), page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0) }
@@ -976,27 +976,162 @@ export async function listUsers(input: PageInput, env: AdminReadEnv): Promise<Pa
 export async function getUserDetail(id: number, env: AdminReadEnv) {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select u.id, u.telegram_user_id, u.created_at,
-      (select count(*)::int from cashback_claims where user_id = u.id) as order_count,
-      (select count(*)::int from withdrawal_requests where user_id = u.id) as withdrawal_count,
-      coalesce(sum(ci.cashback_amount) filter (where ci.state = 'pending' and ci.source_currency = 'USD'), 0)::text as pending_usd,
-      coalesce(sum(ci.cashback_amount) filter (where ci.state = 'settled_waiting_withdrawal' and ci.source_currency = 'USD'), 0)::text as waiting_usd,
-      coalesce(sum(ci.cashback_amount) filter (where ci.state = 'available' and ci.source_currency = 'USD'), 0)::text as available_usd,
-      coalesce(sum(ci.cashback_amount) filter (where ci.state = 'reserved_for_withdrawal' and ci.source_currency = 'USD'), 0)::text as reserved_usd,
-      coalesce(sum(ci.cashback_amount) filter (where ci.state = 'paid' and ci.source_currency = 'USD'), 0)::text as paid_usd
-    from users u
-    left join cashback_claims c on c.user_id = u.id
-    left join cashback_items ci on ci.claim_id = c.id
-    where u.id = ${id} group by u.id limit 1
+    select u.id,u.telegram_user_id,u.telegram_username,u.created_at,
+      (select count(*)::int from cashback_claims c where c.user_id=u.id) as claim_count,
+      (select count(*)::int from affiliate_orders ao join cashback_claims c on c.order_id=ao.order_id where c.user_id=u.id) as provider_order_count,
+      (select count(*)::int from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=u.id) as cashback_count,
+      (select count(*)::int from withdrawal_requests w where w.user_id=u.id) as withdrawal_count,
+      (select count(*)::int from customer_notification_outbox n where n.user_id=u.id) as notification_count,
+      (select count(*)::int from customer_notification_outbox n where n.user_id=u.id and n.status='pending') as notification_pending_count,
+      (select count(*)::int from customer_notification_outbox n where n.user_id=u.id and n.status='sending') as notification_sending_count,
+      (select count(*)::int from customer_notification_outbox n where n.user_id=u.id and n.status='sent') as notification_sent_count,
+      (select count(*)::int from customer_notification_outbox n where n.user_id=u.id and n.status='failed') as notification_failed_count,
+      (select count(*)::int from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x where x.customer_id=u.id and x.review_status in ('open','acknowledged')) as active_conflict_count
+    from users u where u.id=${id} limit 1
   `)
   const row = result.rows[0]
   if (!row) return null
+  const balanceRows=await db.execute<Record<string,unknown>>(sql`
+    select ci.source_currency as currency,ci.state,count(*)::int as item_count,
+      coalesce(sum(ci.cashback_amount),0)::text as exact_amount
+    from cashback_items ci join cashback_claims c on c.id=ci.claim_id
+    where c.user_id=${id} group by ci.source_currency,ci.state order by ci.source_currency,ci.state
+  `)
+  const warnings=await db.execute<Record<string,unknown>>(sql`
+    select warning,count(*)::int as item_count from (
+      select 'Available cashback missing confirmed funding' as warning,ci.id from cashback_items ci join cashback_claims c on c.id=ci.claim_id
+        where c.user_id=${id} and ci.state='available' and not exists(select 1 from funding_batch_items fbi join funding_batches fb on fb.id=fbi.funding_batch_id where fbi.cashback_item_id=ci.id and fbi.reservation_state='funded' and fb.status='confirmed')
+      union all
+      select 'Reserved cashback missing active withdrawal' as warning,ci.id from cashback_items ci join cashback_claims c on c.id=ci.claim_id
+        where c.user_id=${id} and ci.state='reserved_for_withdrawal' and not exists(select 1 from withdrawal_request_items wri join withdrawal_requests wr on wr.id=wri.withdrawal_request_id where wri.cashback_item_id=ci.id and wr.status in ('requested','processing'))
+      union all
+      select 'Withdrawal mapping belongs to a different customer' as warning,ci.id from cashback_items ci join cashback_claims c on c.id=ci.claim_id join withdrawal_request_items wri on wri.cashback_item_id=ci.id join withdrawal_requests wr on wr.id=wri.withdrawal_request_id
+        where c.user_id=${id} and wr.user_id is distinct from c.user_id
+      union all
+      select 'Paid cashback missing completed withdrawal history' as warning,ci.id from cashback_items ci join cashback_claims c on c.id=ci.claim_id
+        where c.user_id=${id} and ci.state='paid' and not exists(select 1 from withdrawal_request_items wri join withdrawal_requests wr on wr.id=wri.withdrawal_request_id where wri.cashback_item_id=ci.id and wr.status='paid')
+      union all
+      select 'Funding snapshot does not match current settled cashback' as warning,ci.id from cashback_items ci join cashback_claims c on c.id=ci.claim_id join funding_batch_items fbi on fbi.cashback_item_id=ci.id join funding_batches fb on fb.id=fbi.funding_batch_id
+        where c.user_id=${id} and fb.status='confirmed' and (fbi.cashback_amount is distinct from ci.cashback_amount or fbi.currency is distinct from ci.source_currency or ci.state not in ('available','reserved_for_withdrawal','paid'))
+      union all
+      select 'Cashback ownership or parent-order relationship mismatch' as warning,ci.id from cashback_items ci join cashback_claims c on c.id=ci.claim_id left join affiliate_orders ao on ao.sub_order_id=ci.sub_order_id
+        where c.user_id=${id} and (ao.sub_order_id is null or ao.order_id is distinct from c.order_id)
+      union all
+      select 'Committed cashback has active provider divergence' as warning,ci.id from cashback_items ci join cashback_claims c on c.id=ci.claim_id
+        join order_reconciliation_api.order_financial_reconciliation_conflicts_safe x on x.cashback_item_id=ci.id and x.review_status in ('open','acknowledged')
+        where c.user_id=${id} and ci.state in ('available','reserved_for_withdrawal','paid')
+    ) w group by warning order by warning
+  `)
   return {
-    id: count(row.id), customer: maskIdentifier(String(row.telegram_user_id)), joinedAt: iso(row.created_at),
-    orderCount: count(row.order_count), withdrawalCount: count(row.withdrawal_count),
-    pendingUsd: decimal(row.pending_usd), waitingFundingUsd: decimal(row.waiting_usd), availableUsd: decimal(row.available_usd),
-    reservedUsd: decimal(row.reserved_usd), paidUsd: decimal(row.paid_usd),
+    id: count(row.id), customer: maskIdentifier(String(row.telegram_user_id)), username: row.telegram_username ? maskIdentifier(String(row.telegram_username)) : null, joinedAt: iso(row.created_at),
+    orderCount:count(row.claim_count),providerOrderCount:count(row.provider_order_count),cashbackCount:count(row.cashback_count),withdrawalCount:count(row.withdrawal_count),
+    notificationCount:count(row.notification_count),notificationPendingCount:count(row.notification_pending_count),notificationSendingCount:count(row.notification_sending_count),notificationSentCount:count(row.notification_sent_count),failedNotificationCount:count(row.notification_failed_count),activeConflictCount:count(row.active_conflict_count),
+    balances:balanceRows.rows.map((entry)=>({currency:entry.currency===null?'Unknown':String(entry.currency),state:String(entry.state),itemCount:count(entry.item_count),amount:decimal(entry.exact_amount)})),
+    warnings:warnings.rows.map((entry)=>({message:String(entry.warning),itemCount:count(entry.item_count)})),
   }
+}
+
+export const CUSTOMER_SUPPORT_SECTIONS=['orders','cashback','funding','withdrawals','notifications','reconciliation','timeline'] as const
+export type CustomerSupportSection=typeof CUSTOMER_SUPPORT_SECTIONS[number]
+
+export async function listCustomerSupportSection(userId:number,section:CustomerSupportSection,input:PageInput,env:AdminReadEnv):Promise<PageResult<Record<string,unknown>>|null>{
+  const db=createDatabase(env);const skip=offset(input)
+  let totalSql
+  let rowsSql
+  if(section==='orders'){
+    totalSql=sql`select count(*)::int as total from cashback_claims where user_id=${userId}`
+    rowsSql=sql`select c.id as claim_id,c.order_id,c.status as claim_status,c.claimed_at,c.verified_at,c.updated_at,
+      (select count(*)::int from affiliate_orders ao where ao.order_id=c.order_id) as provider_order_count,
+      (select string_agg(distinct ao.order_status,', ' order by ao.order_status) from affiliate_orders ao where ao.order_id=c.order_id) as provider_statuses,
+      (select string_agg(ao.sub_order_id,', ' order by ao.sub_order_id) from affiliate_orders ao where ao.order_id=c.order_id) as sub_order_ids,
+      (select max(ao.last_synced_at) from affiliate_orders ao where ao.order_id=c.order_id) as last_synced_at,
+      (select count(*)::int from cashback_items ci where ci.claim_id=c.id) as cashback_count,
+      (select coalesce(sum(ci.cashback_amount),0)::text from cashback_items ci where ci.claim_id=c.id and ci.source_currency='USD') as cashback_usd
+      from cashback_claims c where c.user_id=${userId} order by c.claimed_at desc,c.id desc limit ${input.limit} offset ${skip}`
+  }else if(section==='cashback'){
+    totalSql=sql`select count(*)::int as total from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId}`
+    rowsSql=sql`select ci.id,ci.state,ci.cashback_amount::text as amount,ci.source_currency as currency,ci.sub_order_id,c.order_id,c.id as claim_id,
+      ci.created_at,ci.updated_at,ci.settled_at,ci.funded_at,ci.paid_at,ci.cancelled_at,ci.reversed_at,
+      fb.funding_batch_id,fb.status as funding_status,wr.id as withdrawal_id,wr.status as withdrawal_status,
+      case when ci.state in ('available','reserved_for_withdrawal','paid') then 'financially committed' when ci.state='settled_waiting_withdrawal' then 'settlement snapshot' else 'provisional' end as lock_level,
+      exists(select 1 from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x where x.cashback_item_id=ci.id and x.review_status in ('open','acknowledged')) as has_conflict
+      from cashback_items ci join cashback_claims c on c.id=ci.claim_id left join lateral(
+       select fbi.funding_batch_id,fb.status from funding_batch_items fbi join funding_batches fb on fb.id=fbi.funding_batch_id where fbi.cashback_item_id=ci.id order by fbi.id desc limit 1) fb on true
+      left join lateral(select wr.id,wr.status from withdrawal_request_items wri join withdrawal_requests wr on wr.id=wri.withdrawal_request_id where wri.cashback_item_id=ci.id order by wr.id desc limit 1) wr on true
+      where c.user_id=${userId} order by ci.created_at desc,ci.id desc limit ${input.limit} offset ${skip}`
+  }else if(section==='funding'){
+    totalSql=sql`select count(distinct fb.id)::int as total from funding_batches fb join funding_batch_items fbi on fbi.funding_batch_id=fb.id join cashback_items ci on ci.id=fbi.cashback_item_id join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId}`
+    rowsSql=sql`select fb.id,fb.status,fb.currency,coalesce(sum(fbi.cashback_amount),0)::text as amount,count(fbi.id)::int as customer_item_count,fb.created_at,fb.confirmed_at,fb.cancelled_at,
+      count(fbi.id)::int as customer_item_count,string_agg(distinct ci.id::text,', ' order by ci.id::text) as cashback_item_refs
+      from funding_batches fb join funding_batch_items fbi on fbi.funding_batch_id=fb.id join cashback_items ci on ci.id=fbi.cashback_item_id join cashback_claims c on c.id=ci.claim_id
+      where c.user_id=${userId} group by fb.id order by fb.created_at desc,fb.id desc limit ${input.limit} offset ${skip}`
+  }else if(section==='withdrawals'){
+    totalSql=sql`select count(*)::int as total from withdrawal_requests where user_id=${userId}`
+    rowsSql=sql`select wr.id,wr.requested_amount_usd::text as amount,'USD' as currency,wr.status,wr.requested_at,wr.processing_at,wr.paid_at,wr.rejected_at,wr.cancelled_at,wr.failed_at,
+      (select count(*)::int from withdrawal_request_items wri where wri.withdrawal_request_id=wr.id) as cashback_item_count,
+      (select count(*)::int from withdrawal_payout_allocations a where a.withdrawal_request_id=wr.id) as allocation_count,
+      (select count(*)::int from withdrawal_payout_allocations a join admin_actions_api.withdrawal_allocation_payout_safe e on e.allocation_id=a.id where a.withdrawal_request_id=wr.id) as payout_evidence_count,
+      (select string_agg(a.method_display_name_snapshot||' '||a.amount_usd::text||' ('||a.state||case when exists(select 1 from admin_actions_api.withdrawal_allocation_supersession_safe s where s.original_allocation_id=a.id) then ', replaced' when exists(select 1 from admin_actions_api.withdrawal_allocation_supersession_safe s where s.replacement_allocation_id=a.id) then ', replacement' else '' end||')',', ' order by a.id) from withdrawal_payout_allocations a where a.withdrawal_request_id=wr.id) as allocation_summary
+      from withdrawal_requests wr where wr.user_id=${userId} order by wr.requested_at desc,wr.id desc limit ${input.limit} offset ${skip}`
+  }else if(section==='notifications'){
+    totalSql=sql`select count(*)::int as total from customer_notification_outbox where user_id=${userId}`
+    rowsSql=sql`select n.id,n.event_type,n.status,n.attempt_count,n.available_at,
+      case when n.status='sending' then n.locked_at when n.status='sent' then n.sent_at else null end as last_attempt_at,n.created_at,
+      case when n.last_error is null then null when n.last_error='delivery_failed' then 'Delivery failed' else 'Failure recorded' end as failure_category,
+      ack.acknowledged_at,(n.status='sending' and n.locked_at<now()-interval '10 minutes') as stale_lock
+      from customer_notification_outbox n left join admin_actions_api.notification_acknowledgements_safe ack on ack.notification_id=n.id
+      where n.user_id=${userId} order by n.created_at desc,n.id desc limit ${input.limit} offset ${skip}`
+  }else if(section==='reconciliation'){
+    totalSql=sql`select count(*)::int as total from order_reconciliation_api.order_financial_reconciliation_conflicts_safe where customer_id=${userId}`
+    rowsSql=sql`select id,conflict_type,parent_order_id,sub_order_id,cashback_state,review_status,first_detected_at,last_observed_at,first_detection_source,last_detection_source
+      from order_reconciliation_api.order_financial_reconciliation_conflicts_safe where customer_id=${userId} order by first_detected_at desc,id desc limit ${input.limit} offset ${skip}`
+  }else{
+    totalSql=sql`select count(*)::int as total from (
+      select c.claimed_at as event_at from cashback_claims c where c.user_id=${userId}
+      union all select ao.first_seen_at from affiliate_orders ao join cashback_claims c on c.order_id=ao.order_id where c.user_id=${userId}
+      union all select ci.settled_at from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.settled_at is not null
+      union all select ci.funded_at from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.funded_at is not null
+      union all select ci.paid_at from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.paid_at is not null
+      union all select ci.cancelled_at from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.cancelled_at is not null
+      union all select ci.reversed_at from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.reversed_at is not null
+      union all select fb.confirmed_at from funding_batches fb join funding_batch_items fbi on fbi.funding_batch_id=fb.id join cashback_items ci on ci.id=fbi.cashback_item_id join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and fb.confirmed_at is not null
+      union all select wr.requested_at from withdrawal_requests wr where wr.user_id=${userId}
+      union all select wr.paid_at from withdrawal_requests wr where wr.user_id=${userId} and wr.paid_at is not null
+      union all select wr.failed_at from withdrawal_requests wr where wr.user_id=${userId} and wr.failed_at is not null
+      union all select a.processing_at from withdrawal_payout_allocations a join withdrawal_requests wr on wr.id=a.withdrawal_request_id where wr.user_id=${userId} and a.processing_at is not null
+      union all select a.paid_at from withdrawal_payout_allocations a join withdrawal_requests wr on wr.id=a.withdrawal_request_id where wr.user_id=${userId} and a.paid_at is not null
+      union all select a.failed_at from withdrawal_payout_allocations a join withdrawal_requests wr on wr.id=a.withdrawal_request_id where wr.user_id=${userId} and a.failed_at is not null
+      union all select s.created_at from admin_actions_api.withdrawal_allocation_supersession_safe s join withdrawal_payout_allocations a on a.id=s.replacement_allocation_id join withdrawal_requests wr on wr.id=a.withdrawal_request_id where wr.user_id=${userId}
+      union all select n.created_at from customer_notification_outbox n where n.user_id=${userId} and n.status='failed'
+      union all select x.first_detected_at from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x where x.customer_id=${userId}
+    ) events`
+    rowsSql=sql`select event_at,event_type,reference,status,amount,currency,href from (
+      select c.claimed_at as event_at,'Claim submitted'::text as event_type,c.order_id as reference,c.status as status,null::text as amount,null::text as currency,'/orders/'||c.order_id as href from cashback_claims c where c.user_id=${userId}
+      union all select ao.first_seen_at,'Order detected',ao.sub_order_id,ao.order_status,null,null,'/orders/'||ao.order_id from affiliate_orders ao join cashback_claims c on c.order_id=ao.order_id where c.user_id=${userId}
+      union all select ci.settled_at,'Cashback settled',ci.sub_order_id,ci.state,ci.cashback_amount::text,ci.source_currency,'/orders/'||c.order_id from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.settled_at is not null
+      union all select ci.funded_at,'Funding confirmed',fb.id::text,fb.status,fbi.cashback_amount::text,fbi.currency,'/funding/'||fb.id from cashback_items ci join cashback_claims c on c.id=ci.claim_id join funding_batch_items fbi on fbi.cashback_item_id=ci.id join funding_batches fb on fb.id=fbi.funding_batch_id where c.user_id=${userId} and ci.funded_at is not null
+      union all select ci.paid_at,'Cashback paid',ci.sub_order_id,ci.state,ci.cashback_amount::text,ci.source_currency,'/orders/'||c.order_id from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.paid_at is not null
+      union all select ci.cancelled_at,'Cashback cancelled',ci.sub_order_id,ci.state,ci.cashback_amount::text,ci.source_currency,'/orders/'||c.order_id from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.cancelled_at is not null
+      union all select ci.reversed_at,'Cashback reversed',ci.sub_order_id,ci.state,ci.cashback_amount::text,ci.source_currency,'/orders/'||c.order_id from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=${userId} and ci.reversed_at is not null
+      union all select wr.requested_at,'Withdrawal requested',wr.id::text,wr.status,wr.requested_amount_usd::text,'USD','/withdrawals/'||wr.id from withdrawal_requests wr where wr.user_id=${userId}
+      union all select wr.paid_at,'Withdrawal finalized',wr.id::text,wr.status,wr.requested_amount_usd::text,'USD','/withdrawals/'||wr.id from withdrawal_requests wr where wr.user_id=${userId} and wr.paid_at is not null
+      union all select a.processing_at,'Payout allocation processing',a.id::text,a.state,a.amount_usd::text,'USD','/withdrawals/'||wr.id from withdrawal_payout_allocations a join withdrawal_requests wr on wr.id=a.withdrawal_request_id where wr.user_id=${userId} and a.processing_at is not null
+      union all select a.paid_at,'Payout allocation paid',a.id::text,a.state,a.amount_usd::text,'USD','/withdrawals/'||wr.id from withdrawal_payout_allocations a join withdrawal_requests wr on wr.id=a.withdrawal_request_id where wr.user_id=${userId} and a.paid_at is not null
+      union all select a.failed_at,'Payout allocation failed',a.id::text,a.state,a.amount_usd::text,'USD','/withdrawals/'||wr.id from withdrawal_payout_allocations a join withdrawal_requests wr on wr.id=a.withdrawal_request_id where wr.user_id=${userId} and a.failed_at is not null
+      union all select s.created_at,'Payout allocation replaced',s.replacement_allocation_id::text,'supersedes '||s.original_allocation_id::text,a.amount_usd::text,'USD','/withdrawals/'||wr.id from admin_actions_api.withdrawal_allocation_supersession_safe s join withdrawal_payout_allocations a on a.id=s.replacement_allocation_id join withdrawal_requests wr on wr.id=a.withdrawal_request_id where wr.user_id=${userId}
+      union all select n.created_at,'Notification failed',n.id::text,n.status,null,null,'/notifications/'||n.id from customer_notification_outbox n where n.user_id=${userId} and n.status='failed'
+      union all select x.first_detected_at,'Financial reconciliation conflict',x.id::text,x.review_status,x.committed_cashback_amount::text,x.committed_currency,'/financial-reconciliation/'||x.id from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x where x.customer_id=${userId}
+    ) timeline where event_at is not null order by event_at desc,reference desc limit ${input.limit} offset ${skip}`
+  }
+  const [exists,total,result]=await Promise.all([
+    db.execute<Record<string,unknown>>(sql`select exists(select 1 from users where id=${userId}) as present`),
+    db.execute<Record<string,unknown>>(totalSql),db.execute<Record<string,unknown>>(rowsSql),
+  ])
+  if(exists.rows[0]?.present!==true) return null
+  const items=result.rows.map((row)=>Object.fromEntries(Object.entries(row).map(([key,value])=>[key,
+    key==='amount'||key==='exact_amount'||key==='cashback_usd'?value===null?null:decimal(value):
+    value instanceof Date?iso(value):value])))
+  return {items,page:input.page,limit:input.limit,total:count(total.rows[0]?.total??0)}
 }
 
 export async function listNotifications(input: PageInput, env: AdminReadEnv): Promise<PageResult<Record<string, unknown>>> {

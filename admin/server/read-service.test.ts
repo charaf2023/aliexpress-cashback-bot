@@ -6,6 +6,9 @@ import {
   ADMIN_WITHDRAWAL_STATUSES,
   getReadOnlySettings,
   listNotifications,
+  getUserDetail,
+  listCustomerSupportSection,
+  CUSTOMER_SUPPORT_SECTIONS,
   mapDashboardMetrics,
   mapOrderRow,
   maskIdentifier,
@@ -92,5 +95,26 @@ describe('admin read service safety', () => {
     expect(source).not.toContain('lastError')
     expect(source).toContain('failureCategory')
     expect(source).toContain('staleLock')
+  })
+
+  it('derives customer balances only from exact per-currency cashback state sums',()=>{
+    const detail=getUserDetail.toString()
+    expect(detail).toContain('group by ci.source_currency,ci.state')
+    expect(detail).toContain('coalesce(sum(ci.cashback_amount),0)::text')
+    expect(detail).toContain("ci.state='available'")
+    expect(detail).toContain("ci.state='reserved_for_withdrawal'")
+    expect(detail).toContain("ci.state='paid'")
+    expect(detail).not.toMatch(/parseFloat|Number\s*\(/)
+    expect(CUSTOMER_SUPPORT_SECTIONS).toEqual(['orders','cashback','funding','withdrawals','notifications','reconciliation','timeline'])
+    expect(listCustomerSupportSection.toString()).toContain('notification_acknowledgements_safe')
+  })
+
+  it('keeps the unified support read model destination- and payload-free',()=>{
+    const source=readFileSync(fileURLToPath(new URL('./read-service.ts',import.meta.url)),'utf8')
+    const sectionSource=source.slice(source.indexOf('export async function listCustomerSupportSection'),source.indexOf('export async function listNotifications'))
+    expect(sectionSource).not.toMatch(/destination_data|wallet_address|phone_number|n\.payload|select\s+payload/i)
+    expect(sectionSource).toContain('order_financial_reconciliation_conflicts_safe')
+    expect(sectionSource).toContain('withdrawal_allocation_supersession_safe')
+    expect(sectionSource).toContain('limit ${input.limit} offset ${skip}')
   })
 })

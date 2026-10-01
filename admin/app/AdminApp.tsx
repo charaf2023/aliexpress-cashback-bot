@@ -441,7 +441,7 @@ function FundingDetailPage(){
   </>
 }
 
-interface UserRow{id:number;customer:string;joinedAt:string;orderCount:number;withdrawalCount:number;pendingUsd:string;waitingFundingUsd:string;availableUsd:string;reservedUsd?:string;paidUsd?:string}
+interface UserRow{id:number;customer:string;username?:string|null;joinedAt:string;orderCount:number;withdrawalCount:number;pendingUsd:string;waitingFundingUsd:string;availableUsd:string;reservedUsd?:string;paidUsd?:string}
 function UsersPage(){
   const [params,setParams]=useSearchParams()
   const urlSearch=params.get('search')??''
@@ -452,32 +452,65 @@ function UsersPage(){
   const state=useApi<PageResult<UserRow>>(buildAdminListPath('/api/admin/users',params,['search']))
   return <>
     <PageHeading title="Users" description="Masked customer accounts and USD cashback balances."/>
-    <div className="toolbar"><input value={search} onChange={(event)=>setSearch(event.target.value)} placeholder="Search customer identifier"/></div>
+    <div className="toolbar"><input value={search} onChange={(event)=>setSearch(event.target.value)} placeholder="Customer ID, Telegram ID/username, or order ID"/></div>
     <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
       <DataTable heads={['Customer','Joined','Parent claims','Pending (USD)','Waiting (USD)','Available (USD)','Withdrawals']}>
-        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/users/${row.id}`}>{row.customer}</Link></td><td>{formatAdminDate(row.joinedAt)}</td><td>{row.orderCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td><td>{usd(row.availableUsd)}</td><td>{row.withdrawalCount}</td></tr>)}
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/users/${row.id}`}>{row.customer}<span className="cell-note">{row.username??'No username stored'}</span></Link></td><td>{formatAdminDate(row.joinedAt)}</td><td>{row.orderCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td><td>{usd(row.availableUsd)}</td><td>{row.withdrawalCount}</td></tr>)}
       </DataTable>
       <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
     </>}</AsyncState>
   </>
 }
+interface CustomerOverview{
+  id:number;customer:string;username:string|null;joinedAt:string;orderCount:number;providerOrderCount:number;cashbackCount:number;withdrawalCount:number;
+  notificationCount:number;notificationPendingCount:number;notificationSendingCount:number;notificationSentCount:number;failedNotificationCount:number;activeConflictCount:number;
+  balances:Array<{currency:string;state:string;itemCount:number;amount:string}>;
+  warnings:Array<{message:string;itemCount:number}>
+}
 function UserDetailPage(){
   const {id=''}=useParams()
-  const state=useApi<UserRow>(`/api/admin/users/${id}`)
+  const [params,setParams]=useSearchParams()
+  const section=params.get('section')??'orders'
+  const page=params.get('page')??'1'
+  const state=useApi<CustomerOverview>(`/api/admin/users/${id}`)
+  const rows=useApi<PageResult<Record<string,unknown>>>(`/api/admin/users/${id}/${section}?page=${page}&limit=25`)
+  const sections=['orders','cashback','funding','withdrawals','notifications','reconciliation','timeline'] as const
+  const headings:Record<string,string[]>={
+    orders:['Order','Claim state','Provider states','Sub-order references','Provider records','Cashback items','USD cashback','Last synced'],
+    cashback:['Item','State','Amount','Order','Sub-order','Funding','Withdrawal','Financial lock','Conflict','Updated'],
+    funding:['Batch','State','Customer amount','Currency','Customer items','Created','Confirmed'],
+    withdrawals:['Withdrawal','State','Amount','Cashback items','Allocations','Evidence records','Allocation history','Requested','Processing','Finalized'],
+    notifications:['Notification','Type','Status','Attempts','Failure','Created','Last recorded attempt','Acknowledged'],
+    reconciliation:['Conflict','Category','Order','Sub-order','Cashback state','Review','Detected','Last observed'],
+    timeline:['When','Event','Reference','State','Amount','Currency'],
+  }
+  const columns:Record<string,string[]>={
+    orders:['order_id','claim_status','provider_statuses','sub_order_ids','provider_order_count','cashback_count','cashback_usd','last_synced_at'],
+    cashback:['id','state','amount','order_id','sub_order_id','funding_status','withdrawal_status','lock_level','has_conflict','updated_at'],
+    funding:['id','status','amount','currency','customer_item_count','created_at','confirmed_at'],
+    withdrawals:['id','status','amount','cashback_item_count','allocation_count','payout_evidence_count','allocation_summary','requested_at','processing_at','paid_at'],
+    notifications:['id','event_type','status','attempt_count','failure_category','created_at','last_attempt_at','acknowledged_at'],
+    reconciliation:['id','conflict_type','parent_order_id','sub_order_id','cashback_state','review_status','first_detected_at','last_observed_at'],
+    timeline:['event_at','event_type','reference','status','amount','currency'],
+  }
+  const linkFor=(row:Record<string,unknown>)=>typeof row.href==='string'?String(row.href):
+    section==='orders'||section==='cashback'?`/orders/${String(row.order_id??'')}`:
+    section==='funding'?`/funding/${String(row.id??'')}`:
+    section==='withdrawals'?`/withdrawals/${String(row.id??'')}`:
+    section==='notifications'?`/notifications/${String(row.id??'')}`:
+    section==='reconciliation'?`/financial-reconciliation/${String(row.id??'')}`:null
   return <>
     <Breadcrumb to="/users" label="Back to Users"/>
-    <PageHeading title="User detail" description="Read-only customer account and balance summary."/>
+    <PageHeading title="Customer support" description="Read-only lifecycle view. Customer funds and statuses cannot be edited here."/>
     <AsyncState state={state}>{(data)=><>
-      <DetailGrid items={[
-        ['Customer',data.customer],['Joined',formatAdminDate(data.joinedAt)],['Parent claims',String(data.orderCount)],
-        ['Withdrawals',String(data.withdrawalCount)],['Pending (USD)',usd(data.pendingUsd)],
-        ['Waiting funding (USD)',usd(data.waitingFundingUsd)],['Available (USD)',usd(data.availableUsd)],
-        ['Withdrawal in progress (USD)',usd(data.reservedUsd)],['Paid (USD)',usd(data.paidUsd)],
-      ]}/>
-      <div className="detail-actions">
-        <Link to={`/orders?user=${data.id}`}>View this user's Orders</Link>
-        <Link to={`/withdrawals?user=${data.id}`}>View this user's Withdrawals</Link>
-      </div>
+      <section className="detail-grid"><div><span>Customer reference</span><strong>#{data.id} · {data.customer}</strong></div><div><span>Username</span><strong>{data.username??'Unavailable'}</strong></div><div><span>Account created</span><strong>{formatAdminDate(data.joinedAt)}</strong></div><div><span>Orders / provider records</span><strong>{data.orderCount} / {data.providerOrderCount}</strong></div><div><span>Cashback items</span><strong>{data.cashbackCount}</strong></div><div><span>Withdrawals</span><strong>{data.withdrawalCount}</strong></div><div><span>Notifications · pending/sending/sent/failed</span><strong>{data.notificationPendingCount}/{data.notificationSendingCount}/{data.notificationSentCount}/{data.failedNotificationCount} · {data.notificationCount} total</strong></div><div><span>Active financial conflicts</span><strong>{data.activeConflictCount}</strong></div></section>
+      <section className="status-panel block customer-balance"><h2>Derived cashback balances</h2><p>Exact database totals by source currency; no currency conversion.</p>{data.balances.length===0?<InlineEmpty text="No cashback items."/>:<div className="detail-grid">{data.balances.map((balance)=><div key={`${balance.currency}:${balance.state}`}><span>{balance.currency} · {balance.state.replaceAll('_',' ')} · {balance.itemCount} items</span><strong>{balance.amount} {balance.currency}</strong></div>)}</div>}</section>
+      {data.warnings.length>0&&<section className="notice error customer-warnings"><strong>Consistency warnings · advisory</strong>{data.warnings.map((warning)=><span key={warning.message}>{warning.message} ({warning.itemCount})</span>)}</section>}
+      <nav className="tabs" aria-label="Customer history">{sections.map((key)=><button key={key} className={section===key?'active':''} onClick={()=>setParams({section:key,page:'1'})}>{key==='reconciliation'?'Reconciliation':key[0].toUpperCase()+key.slice(1)}</button>)}</nav>
+      <AsyncState state={rows}>{(result)=>result.items.length===0?<Empty title={`No ${section} history`} description="No recorded rows exist for this section."/>:<>
+        <DataTable heads={headings[section]??[]}>{result.items.map((row,index)=>{const href=linkFor(row);return <tr key={String(row.id??row.reference??index)}>{(columns[section]??[]).map((key)=>{let value=row[key];if(typeof value==='boolean')value=value?'Yes':'No';if(value===null||value===undefined||value==='')value='—';const text=String(value);const rendered=/_at$/.test(key)?formatAdminDate(text):text;const relationHref=key==='funding_status'&&row.funding_batch_id?`/funding/${String(row.funding_batch_id)}`:key==='withdrawal_status'&&row.withdrawal_id?`/withdrawals/${String(row.withdrawal_id)}`:null;return <td key={key}>{relationHref?<Link className="table-link" to={relationHref}>{text}</Link>:key==='id'||key==='order_id'||key==='reference'?href?<Link className="table-link" to={href}>{text}</Link>:text:rendered}</td>})}</tr>})}</DataTable>
+        <Pager {...result} setPage={(next)=>setParams({section,page:String(next)})}/>
+      </>}</AsyncState>
     </>}</AsyncState>
   </>
 }

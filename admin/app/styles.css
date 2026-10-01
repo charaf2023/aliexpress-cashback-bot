@@ -101,6 +101,14 @@ body { margin: 0; min-width: 320px; }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
 .detail-actions a { border: 1px solid #d8e0eb; border-radius: 9px; background: #fff; padding: 10px 13px; color: #315bc4; font-size: 12px; font-weight: 700; text-decoration: none; }
 .detail-actions a:hover, .detail-actions a:focus-visible { border-color: #7796ee; box-shadow: 0 0 0 3px #7796ee1f; }
+.customer-balance { margin: 18px 0; }
+.customer-balance > p { margin: -8px 0 16px; color: #77859a; font-size: 12px; }
+.customer-balance .detail-grid { margin-bottom: 0; box-shadow: none; }
+.customer-warnings { margin: 0 0 18px; }
+.customer-warnings span { display: block; }
+.tabs { display: flex; gap: 6px; overflow-x: auto; margin: 20px 0 14px; padding-bottom: 4px; }
+.tabs button { flex: 0 0 auto; border: 1px solid #d8e0eb; border-radius: 8px; background: #fff; padding: 9px 12px; color: #536177; cursor: pointer; font: inherit; font-size: 12px; }
+.tabs button.active { border-color: #5577dc; background: #edf2ff; color: #315bc4; font-weight: 700; }
 .spinner { width: 28px; height: 28px; margin: auto; border: 3px solid #dce4ef; border-top-color: #4b72db; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .mobile-menu, .scrim { display: none; }
