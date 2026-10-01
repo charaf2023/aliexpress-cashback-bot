@@ -134,12 +134,12 @@ describe('complete Cloudflare Access identity resolution', () => {
       groups: [{ id: 'opaque-group-id', name: 'finance' }, { id: 'another-id', name: 'support' }],
     }), { status: 200, headers: { 'content-type': 'application/json' } }))
     const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
-    await expect(resolveAccessIdentity(request, identity, config, fetcher)).resolves.toMatchObject({
+    await expect(resolveAccessIdentity(request, identity, config, { fetcher })).resolves.toMatchObject({
       subject: 'subject-123', groups: ['finance', 'support'],
     })
     expect(fetcher).toHaveBeenCalledWith(
       new URL('/cdn-cgi/access/get-identity', 'https://test-team.cloudflareaccess.com/'),
-      expect.objectContaining({ headers: expect.objectContaining({ Cookie: 'CF_Authorization=header.payload.signature' }), redirect: 'error' }),
+      expect.objectContaining({ headers: expect.objectContaining({ Cookie: 'CF_Authorization=header.payload.signature' }), redirect: 'manual' }),
     )
   })
 
@@ -148,16 +148,59 @@ describe('complete Cloudflare Access identity resolution', () => {
       user_uuid: 'different-subject', email: 'finance@example.test', groups: [{ name: 'finance' }],
     }), { status: 200 }))
     const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
-    await expect(resolveAccessIdentity(request, identity, config, fetcher)).resolves.toMatchObject({
-      subject: 'subject-123', groups: [],
-    })
+    await expect(resolveAccessIdentity(request, identity, config, { fetcher })).rejects.toThrow('Cloudflare Access identity is unavailable.')
   })
 
   it('uses already verified known role claims without an extra identity request', async () => {
     const fetcher = vi.fn()
     const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
-    await expect(resolveAccessIdentity(request, { ...identity, groups: ['finance'] }, config, fetcher)).resolves.toMatchObject({ groups: ['finance'] })
+    await expect(resolveAccessIdentity(request, { ...identity, groups: ['finance'] }, config, { fetcher })).resolves.toMatchObject({ groups: ['finance'] })
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('prefers ctx.access full identity when the Worker invocation provides it', async () => {
+    const fetcher = vi.fn()
+    const access = { getIdentity: vi.fn(async () => ({
+      user_uuid: 'subject-123', email: 'finance@example.test', groups: [{ id: 'group-id', name: 'finance' }],
+    })) }
+    await expect(resolveAccessIdentity(new Request('https://admin.test/api/admin/me'), identity, config, {
+      access, fetcher,
+    })).resolves.toMatchObject({ groups: ['finance'] })
+    expect(access.getIdentity).toHaveBeenCalledOnce()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('uses the verified assertion token when the forwarded Cookie header is unavailable', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({
+      user_uuid: 'subject-123', email: 'finance@example.test', groups: [{ name: 'finance' }],
+    }), { status: 200 }))
+    await expect(resolveAccessIdentity(new Request('https://admin.test/api/admin/me'), identity, config, {
+      assertionToken: 'header.payload.signature', fetcher,
+    })).resolves.toMatchObject({ groups: ['finance'] })
+    expect(fetcher).toHaveBeenCalledWith(expect.any(URL), expect.objectContaining({
+      headers: expect.objectContaining({ Cookie: 'CF_Authorization=header.payload.signature' }),
+    }))
+  })
+
+  it('fails closed when the full identity endpoint is unavailable', async () => {
+    const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
+    await expect(resolveAccessIdentity(request, identity, config, {
+      fetcher: async () => { throw new TypeError('network detail must not escape') },
+    })).rejects.toMatchObject({ category: 'identity_endpoint_fetch_error', endpointStatus: null })
+  })
+
+  it('keeps an authenticated identity unprivileged when full identity has no groups', async () => {
+    const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
+    await expect(resolveAccessIdentity(request, identity, config, {
+      fetcher: async () => new Response(JSON.stringify({ user_uuid: 'subject-123', email: 'finance@example.test' }), { status: 200 }),
+    })).resolves.toMatchObject({ groups: [] })
+  })
+
+  it('fails closed for a malformed full identity response', async () => {
+    const request = new Request('https://admin.test/api/admin/me', { headers: { Cookie: 'CF_Authorization=header.payload.signature' } })
+    await expect(resolveAccessIdentity(request, identity, config, {
+      fetcher: async () => new Response('{not-json', { status: 200 }),
+    })).rejects.toMatchObject({ category: 'identity_response_malformed', endpointStatus: 200 })
   })
 })
 

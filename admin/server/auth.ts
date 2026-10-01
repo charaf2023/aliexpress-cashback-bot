@@ -16,13 +16,49 @@ export interface AccessIdentity {
   issuedAt: number | null
 }
 
-type FullAccessIdentityFetcher = typeof fetch
-
 export interface RecentAccessAuthentication {
   authenticatedAt: number
 }
 
 type AccessIdentityFetcher = typeof fetch
+
+export type AccessIdentityFailureCategory =
+  | 'native_identity_error'
+  | 'identity_endpoint_fetch_error'
+  | 'identity_endpoint_redirect'
+  | 'identity_endpoint_http_error'
+  | 'identity_response_too_large'
+  | 'identity_response_malformed'
+  | 'identity_response_service_token'
+  | 'identity_response_mismatch'
+
+export class AccessIdentityUnavailableError extends Error {
+  constructor(
+    readonly category: AccessIdentityFailureCategory,
+    readonly endpointStatus: number | null = null,
+  ) {
+    super('Cloudflare Access identity is unavailable.')
+    this.name = 'AccessIdentityUnavailableError'
+  }
+}
+
+export interface AccessIdentityDiagnostic {
+  source: 'jwt' | 'ctx_access' | 'identity_endpoint'
+  ctxAccessPresent: boolean
+  authorizationCookiePresent: boolean
+  issuerHostname: string
+  endpointStatus: number | null
+  category: 'resolved' | 'groups_unavailable' | AccessIdentityFailureCategory
+  verifiedJwtHasEmail: boolean
+  fullIdentityHasGroups: boolean
+}
+
+interface AccessIdentityResolutionOptions {
+  fetcher?: AccessIdentityFetcher
+  access?: Pick<CloudflareAccessContext, 'getIdentity'>
+  assertionToken?: string
+  onDiagnostic?: (diagnostic: AccessIdentityDiagnostic) => void
+}
 
 const RECENT_AUTH_MAX_AGE_SECONDS = 5 * 60
 const ACCESS_IDENTITY_MAX_BYTES = 32 * 1024
@@ -71,7 +107,39 @@ function authorizationCookie(request: Request): string | null {
     : null
 }
 
-const ADMIN_ACCESS_ROLES = new Set(['read_only', 'support', 'operations', 'finance'])
+function isJwt(value: string | undefined): value is string {
+  return Boolean(value && value.length <= 8192 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value))
+}
+
+function groupsFromFullIdentity(record: Record<string, unknown>): string[] | null {
+  if (!Array.isArray(record.groups)) return null
+  return record.groups.flatMap((group): string[] => {
+    if (typeof group === 'string') return [group]
+    if (!group || typeof group !== 'object' || Array.isArray(group)) return []
+    const name = (group as Record<string, unknown>).name
+    return typeof name === 'string' ? [name] : []
+  })
+}
+
+function bindFullIdentity(
+  record: Record<string, unknown>,
+  verifiedIdentity: AccessIdentity,
+): AccessIdentity {
+  if (record.service_token_status === true) {
+    throw new AccessIdentityUnavailableError('identity_response_service_token')
+  }
+  const fullSubject = typeof record.user_uuid === 'string'
+    ? record.user_uuid
+    : typeof record.sub === 'string' ? record.sub : null
+  if (!fullSubject || fullSubject !== verifiedIdentity.subject) {
+    throw new AccessIdentityUnavailableError('identity_response_mismatch')
+  }
+  if (verifiedIdentity.email && typeof record.email === 'string'
+    && record.email.toLowerCase() !== verifiedIdentity.email.toLowerCase()) {
+    throw new AccessIdentityUnavailableError('identity_response_mismatch')
+  }
+  return { ...verifiedIdentity, groups: groupsFromFullIdentity(record) ?? [] }
+}
 
 /**
  * Access application JWTs can omit IdP groups (or trim custom claims). If the
@@ -84,39 +152,107 @@ export async function resolveAccessIdentity(
   request: Request,
   verifiedIdentity: AccessIdentity,
   config: AccessConfig,
-  fetcher: FullAccessIdentityFetcher = fetch,
+  options: AccessIdentityResolutionOptions = {},
 ): Promise<AccessIdentity> {
-  if (verifiedIdentity.groups.some((group) => ADMIN_ACCESS_ROLES.has(group.trim().toLowerCase()))) return verifiedIdentity
   const cookie = authorizationCookie(request)
-  if (!cookie || !verifiedIdentity.subject) return verifiedIdentity
+  let issuerHostname = 'not_required'
+  const report = (
+    source: AccessIdentityDiagnostic['source'],
+    category: AccessIdentityDiagnostic['category'],
+    endpointStatus: number | null,
+    fullIdentityHasGroups: boolean,
+  ) => options.onDiagnostic?.({
+    source,
+    ctxAccessPresent: Boolean(options.access),
+    authorizationCookiePresent: Boolean(cookie),
+    issuerHostname,
+    endpointStatus,
+    category,
+    verifiedJwtHasEmail: Boolean(verifiedIdentity.email),
+    fullIdentityHasGroups,
+  })
+
+  if (options.access) {
+    let value: CloudflareAccessIdentity | undefined
+    try { value = await options.access.getIdentity() }
+    catch {
+      report('ctx_access', 'native_identity_error', null, false)
+      throw new AccessIdentityUnavailableError('native_identity_error')
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      report('ctx_access', 'identity_response_malformed', null, false)
+      throw new AccessIdentityUnavailableError('identity_response_malformed')
+    }
+    const identity = bindFullIdentity(value as Record<string, unknown>, verifiedIdentity)
+    const hasGroups = Array.isArray(value.groups)
+    report('ctx_access', hasGroups ? 'resolved' : 'groups_unavailable', null, hasGroups)
+    return identity
+  }
+
+  if (verifiedIdentity.groups.length > 0) {
+    report('jwt', 'resolved', null, true)
+    return verifiedIdentity
+  }
+  const identityToken = cookie ?? (isJwt(options.assertionToken) ? options.assertionToken : null)
+  if (!identityToken || !verifiedIdentity.subject) {
+    report('identity_endpoint', 'groups_unavailable', null, false)
+    return verifiedIdentity
+  }
   const issuer = requireAccessIssuer(config.CF_ACCESS_TEAM_DOMAIN)
-  const response = await fetcher(new URL('/cdn-cgi/access/get-identity', `${issuer}/`), {
+  issuerHostname = new URL(issuer).hostname
+  let response: Response
+  try {
+    response = await (options.fetcher ?? fetch)(new URL('/cdn-cgi/access/get-identity', `${issuer}/`), {
     method: 'GET',
-    headers: { Accept: 'application/json', Cookie: `CF_Authorization=${cookie}` },
+    headers: { Accept: 'application/json', Cookie: `CF_Authorization=${identityToken}` },
     cache: 'no-store',
-    redirect: 'error',
-  })
+    redirect: 'manual',
+    })
+  } catch {
+    report('identity_endpoint', 'identity_endpoint_fetch_error', null, false)
+    throw new AccessIdentityUnavailableError('identity_endpoint_fetch_error')
+  }
+  if (response.status >= 300 && response.status < 400) {
+    report('identity_endpoint', 'identity_endpoint_redirect', response.status, false)
+    throw new AccessIdentityUnavailableError('identity_endpoint_redirect', response.status)
+  }
+  if (!response.ok) {
+    report('identity_endpoint', 'identity_endpoint_http_error', response.status, false)
+    throw new AccessIdentityUnavailableError('identity_endpoint_http_error', response.status)
+  }
   const contentLength = Number(response.headers.get('content-length') ?? '0')
-  if (!response.ok || (Number.isFinite(contentLength) && contentLength > ACCESS_IDENTITY_MAX_BYTES)) return verifiedIdentity
+  if (Number.isFinite(contentLength) && contentLength > ACCESS_IDENTITY_MAX_BYTES) {
+    report('identity_endpoint', 'identity_response_too_large', response.status, false)
+    throw new AccessIdentityUnavailableError('identity_response_too_large', response.status)
+  }
   const raw = await response.text()
-  if (raw.length > ACCESS_IDENTITY_MAX_BYTES) return verifiedIdentity
+  if (raw.length > ACCESS_IDENTITY_MAX_BYTES) {
+    report('identity_endpoint', 'identity_response_too_large', response.status, false)
+    throw new AccessIdentityUnavailableError('identity_response_too_large', response.status)
+  }
   let value: unknown
-  try { value = JSON.parse(raw) } catch { return verifiedIdentity }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return verifiedIdentity
+  try { value = JSON.parse(raw) }
+  catch {
+    report('identity_endpoint', 'identity_response_malformed', response.status, false)
+    throw new AccessIdentityUnavailableError('identity_response_malformed', response.status)
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    report('identity_endpoint', 'identity_response_malformed', response.status, false)
+    throw new AccessIdentityUnavailableError('identity_response_malformed', response.status)
+  }
   const record = value as Record<string, unknown>
-  if (record.service_token_status === true) return verifiedIdentity
-  const fullSubject = typeof record.user_uuid === 'string' ? record.user_uuid : typeof record.sub === 'string' ? record.sub : null
-  if (!fullSubject || fullSubject !== verifiedIdentity.subject) return verifiedIdentity
-  if (verifiedIdentity.email && typeof record.email === 'string'
-    && record.email.toLowerCase() !== verifiedIdentity.email.toLowerCase()) return verifiedIdentity
-  if (!Array.isArray(record.groups)) return verifiedIdentity
-  const groups = record.groups.flatMap((group): string[] => {
-    if (typeof group === 'string') return [group]
-    if (!group || typeof group !== 'object' || Array.isArray(group)) return []
-    const name = (group as Record<string, unknown>).name
-    return typeof name === 'string' ? [name] : []
-  })
-  return { ...verifiedIdentity, groups }
+  let identity: AccessIdentity
+  try { identity = bindFullIdentity(record, verifiedIdentity) }
+  catch (error) {
+    const category = error instanceof AccessIdentityUnavailableError
+      ? error.category
+      : 'identity_response_malformed'
+    report('identity_endpoint', category, response.status, false)
+    throw error
+  }
+  const hasGroups = Array.isArray(record.groups)
+  report('identity_endpoint', hasGroups ? 'resolved' : 'groups_unavailable', response.status, hasGroups)
+  return identity
 }
 
 /**

@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
 import type { AliExpressEnv } from '../src/aliexpress/client'
-import { resolveAccessIdentity, verifyAccessJwt, verifyRecentAccessAuthentication, type AccessConfig, type AccessIdentity } from './server/auth'
-import { ADMIN_CAPABILITIES, actorFromAccessIdentity, adminRoleLabel, hasCapability, isKnownAdminReader, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor } from './server/action-security'
+import { AccessIdentityUnavailableError, resolveAccessIdentity, verifyAccessJwt, verifyRecentAccessAuthentication, type AccessConfig, type AccessIdentity, type AccessIdentityDiagnostic } from './server/auth'
+import { ADMIN_CAPABILITIES, actorFromAccessIdentity, adminRoleLabel, hasCapability, isKnownAdminReader, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor, type AdminSubjectRoleConfig } from './server/action-security'
 import { acknowledgeFailedNotification, retryFailedNotification } from './server/notification-actions'
 import { getNotificationDetail, listNotificationActionAudit } from './server/notification-read-service'
 import { getNotificationMetrics, listOperationalNotifications } from './server/notification-operations-service'
@@ -41,7 +41,7 @@ import {
   type AdminReadEnv, type PageInput,
 } from './server/read-service'
 
-interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv {
+interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv, AdminSubjectRoleConfig {
   ASSETS: Fetcher
   ADMIN_ACTIONS_DATABASE_URL?: string
   ALIEXPRESS_TRACKING_ID?: string
@@ -134,9 +134,37 @@ export function createAdminApp(
       return c.json({ error: 'unauthenticated' }, 401)
     }
     let identity: AccessIdentity
-    try { identity = await identityResolver(c.req.raw, verifiedIdentity, c.env) }
-    catch { return c.json({ error: 'identity_unavailable' }, 503) }
-    const actor = actorFromAccessIdentity(identity)
+    const diagnosticState: { last: AccessIdentityDiagnostic | null } = { last: null }
+    let accessContext: Pick<CloudflareAccessContext, 'getIdentity'> | undefined
+    try {
+      accessContext = (c.executionCtx as { access?: Pick<CloudflareAccessContext, 'getIdentity'> }).access
+    } catch {
+      // Hono's in-process request helper has no runtime execution context.
+    }
+    try {
+      identity = await identityResolver(c.req.raw, verifiedIdentity, c.env, {
+        assertionToken: token,
+        access: accessContext,
+        onDiagnostic: (diagnostic) => { diagnosticState.last = diagnostic },
+      })
+    } catch (error) {
+      const diagnostic = diagnosticState.last ?? {
+        source: accessContext ? 'ctx_access' : 'identity_endpoint',
+        ctxAccessPresent: Boolean(accessContext),
+        authorizationCookiePresent: /(?:^|;\s*)CF_Authorization=/.test(c.req.header('cookie') ?? ''),
+        issuerHostname: 'configuration_unavailable',
+        endpointStatus: error instanceof AccessIdentityUnavailableError ? error.endpointStatus : null,
+        category: error instanceof AccessIdentityUnavailableError ? error.category : 'unexpected_identity_error',
+        verifiedJwtHasEmail: Boolean(verifiedIdentity.email),
+        fullIdentityHasGroups: false,
+      }
+      console.warn(JSON.stringify({ event: 'admin.access_identity_unavailable', ...diagnostic }))
+      return c.json({ error: 'identity_unavailable' }, 503)
+    }
+    if (c.req.path === '/api/admin/me' && diagnosticState.last) {
+      console.info(JSON.stringify({ event: 'admin.access_identity_resolved', ...diagnosticState.last }))
+    }
+    const actor = actorFromAccessIdentity(identity, c.env)
     if (!isKnownAdminReader(actor)) return c.json({ error: 'forbidden' }, 403)
     c.set('accessIdentity', identity)
     c.set('actionActor', actor)
@@ -154,7 +182,7 @@ export function createAdminApp(
     })
   })
   app.get('/api/admin/operations', async (c) => {
-    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if (!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
     try { return c.json(await getOperationsOverview(c.env)) }
     catch { return c.json({error:'unavailable',database:{status:'critical'}},503) }
@@ -764,7 +792,7 @@ export function createAdminApp(
   }
   app.get('/api/admin/withdrawal-methods', async (c) => {
     try {
-      const actor = actorFromAccessIdentity(c.get('accessIdentity'))
+      const actor = actorFromAccessIdentity(c.get('accessIdentity'), c.env)
       return c.json({ ...(await listWithdrawalPaymentMethods(c.env)), canManage: hasCapability(actor, 'withdrawal_method_manage') })
     } catch { return c.json({ error: 'unavailable' }, 503) }
   })
@@ -840,7 +868,7 @@ export function createAdminApp(
     try {
       const detail = await getOrderDetail(orderId, c.env)
       if (!detail) return c.json({ error: 'not_found' }, 404)
-      const actor = actorFromAccessIdentity(c.get('accessIdentity'))
+      const actor = actorFromAccessIdentity(c.get('accessIdentity'), c.env)
       const canReviewFinancialReconciliation=hasCapability(actor,'financial_reconciliation_review')
       const financialReconciliationConflicts=canReviewFinancialReconciliation
         ? await listActiveFinancialReconciliationConflictsForOrder(orderId,c.env) : []
@@ -863,7 +891,7 @@ export function createAdminApp(
     try {
       const detail = await getWithdrawalDetail(id, c.env)
       if (!detail) return c.json({ error: 'not_found' }, 404)
-      const actor = actorFromAccessIdentity(c.get('accessIdentity'))
+      const actor = actorFromAccessIdentity(c.get('accessIdentity'), c.env)
       return c.json({
         ...detail,
         canStartProcessing: hasCapability(actor, 'withdrawal_process'),
@@ -900,17 +928,17 @@ export function createAdminApp(
       confirmedFrom:confirmedFrom??undefined,confirmedTo:confirmedTo??undefined,
       stale:staleRaw===null||staleRaw===''?undefined:staleRaw==='true',
       readiness:readinessRaw==null||readinessRaw===''?undefined:readinessRaw as 'ready'|'blocked'|'stale'}
-    try { const actor=actorFromAccessIdentity(c.get('accessIdentity')); return c.json({...await listFunding(fundingInput, c.env),canCreate:hasCapability(actor,'funding_create')}) }
+    try { const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env); return c.json({...await listFunding(fundingInput, c.env),canCreate:hasCapability(actor,'funding_create')}) }
     catch { console.error('Admin funding read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/funding/:id', async (c) => {
     const id = positiveId(c.req.param('id'))
     if (!id) return c.json({ error: 'invalid_request' }, 400)
-    try { const detail = await getFundingDetail(id, c.env); if(!detail)return c.json({ error: 'not_found' },404); const actor=actorFromAccessIdentity(c.get('accessIdentity')); return c.json({...detail,canConfirm:hasCapability(actor,'funding_confirm'),canCancel:hasCapability(actor,'funding_cancel')}) }
+    try { const detail = await getFundingDetail(id, c.env); if(!detail)return c.json({ error: 'not_found' },404); const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env); return c.json({...detail,canConfirm:hasCapability(actor,'funding_confirm'),canCancel:hasCapability(actor,'funding_cancel')}) }
     catch { console.error('Admin funding detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/funding-eligible', async (c) => {
-    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if(!hasCapability(actor,'funding_create')) return c.json({error:'forbidden'},403)
     const currency=c.req.query('currency')?.trim().toUpperCase()
     if(!currency || !/^[A-Z]{3,12}$/.test(currency)) return c.json({error:'invalid_request'},400)
@@ -987,7 +1015,7 @@ export function createAdminApp(
     }
   })
   app.get('/api/admin/users', async (c) => {
-    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if(!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
     const input = parsePageInput(new URL(c.req.url), { allowSearch: true })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
@@ -995,7 +1023,7 @@ export function createAdminApp(
     catch { console.error('Admin users read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/users/:id', async (c) => {
-    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if(!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
     const id = positiveId(c.req.param('id'))
     if (!id) return c.json({ error: 'invalid_request' }, 400)
@@ -1003,7 +1031,7 @@ export function createAdminApp(
     catch { console.error('Admin user detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/users/:id/:section', async (c) => {
-    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if(!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
     const id=positiveId(c.req.param('id'))
     const section=c.req.param('section')
@@ -1021,7 +1049,7 @@ export function createAdminApp(
     catch { console.error('Admin notification metrics read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/financial-reconciliation', async (c) => {
-    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if (!isKnownAdminReader(actor)) return c.json({ error:'forbidden' },403)
     const input=parseFinancialReconciliationPageInput(new URL(c.req.url))
     if (!input) return c.json({ error:'invalid_request' },400)
@@ -1029,7 +1057,7 @@ export function createAdminApp(
     catch { console.error('Financial reconciliation queue read failed.'); return c.json({ error:'unavailable' },503) }
   })
   app.get('/api/admin/financial-reconciliation/:id', async (c) => {
-    const actor=actorFromAccessIdentity(c.get('accessIdentity'))
+    const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if (!isKnownAdminReader(actor)) return c.json({ error:'forbidden' },403)
     const id=positiveId(c.req.param('id'))
     if (!id) return c.json({ error:'invalid_request' },400)

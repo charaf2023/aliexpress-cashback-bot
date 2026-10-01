@@ -90,6 +90,26 @@ describe('admin Worker hardening', () => {
     await expect(response.json()).resolves.toMatchObject({ roleLabel: 'Finance', capabilities: expect.arrayContaining(['business_settings_manage']) })
   })
 
+  it('maps only the verified Access subject and ignores a spoofed frontend subject', async () => {
+    const verifier = async () => ({ email: 'staff@example.test', subject: 'verified-subject', groups: ['generic-membership'], issuedAt: null })
+    const mapped = await createAdminApp(verifier).request(
+      'https://admin.test/api/admin/me?subject=spoofed-subject',
+      { headers: { 'Cf-Access-Jwt-Assertion': 'test-token', 'X-Admin-Subject': 'spoofed-subject' } },
+      { ...env, ADMIN_FINANCE_SUBJECTS: 'verified-subject' },
+    )
+    expect(mapped.status).toBe(200)
+    await expect(mapped.json()).resolves.toMatchObject({ roles: ['finance'], roleLabel: 'Finance' })
+
+    const denied = await createAdminApp(async () => ({
+      email: 'staff@example.test', subject: 'unknown-subject', groups: ['generic-membership'], issuedAt: null,
+    })).request(
+      'https://admin.test/api/admin/me?subject=verified-subject',
+      { headers: { 'Cf-Access-Jwt-Assertion': 'test-token', 'X-Admin-Subject': 'verified-subject' } },
+      { ...env, ADMIN_FINANCE_SUBJECTS: 'verified-subject' },
+    )
+    expect(denied.status).toBe(403)
+  })
+
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])('rejects %s mutation routes', async (method) => {
     const response = await createAdminApp(verified).request(
       'https://admin.test/api/admin/settings',

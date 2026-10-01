@@ -47,14 +47,54 @@ export interface AdminActor {
   authenticatedAt: number | null
 }
 
-export function actorFromAccessIdentity(identity: AccessIdentity): AdminActor {
-  const roles = (identity.groups ?? [])
+export interface AdminSubjectRoleConfig {
+  ADMIN_FINANCE_SUBJECTS?: string
+  ADMIN_OPERATIONS_SUBJECTS?: string
+  ADMIN_SUPPORT_SUBJECTS?: string
+  ADMIN_READONLY_SUBJECTS?: string
+}
+
+const subjectConfigByRole: Record<AdminRole, keyof AdminSubjectRoleConfig> = {
+  finance: 'ADMIN_FINANCE_SUBJECTS',
+  operations: 'ADMIN_OPERATIONS_SUBJECTS',
+  support: 'ADMIN_SUPPORT_SUBJECTS',
+  read_only: 'ADMIN_READONLY_SUBJECTS',
+}
+
+function configuredSubjects(value: string | undefined): ReadonlySet<string> | null {
+  if (value === undefined || value.trim() === '') return new Set()
+  const subjects = value.split(',').map((subject) => subject.trim())
+  if (subjects.some((subject) => !subject || subject.length > 256 || /[\u0000-\u001f\u007f\s]/.test(subject))) {
+    return null
+  }
+  return new Set(subjects)
+}
+
+export function actorFromAccessIdentity(
+  identity: AccessIdentity,
+  config: AdminSubjectRoleConfig = {},
+): AdminActor {
+  const groupRoles = (identity.groups ?? [])
     .map((group) => group.trim().toLowerCase())
     .filter((group): group is AdminRole => (ADMIN_ROLES as readonly string[]).includes(group))
+  const subjectRoles: AdminRole[] = []
+  let configurationValid = true
+  for (const role of ADMIN_ROLES) {
+    const subjects = configuredSubjects(config[subjectConfigByRole[role]])
+    if (subjects === null) {
+      configurationValid = false
+      break
+    }
+    if (identity.subject && subjects.has(identity.subject)) subjectRoles.push(role)
+  }
+  const resolvedRoles = [...new Set([...groupRoles, ...subjectRoles])]
+  // A subject/group disagreement or multiple configured roles is ambiguous.
+  // Deny every application role instead of combining privileges or guessing.
+  const roles: AdminRole[] = configurationValid && resolvedRoles.length === 1 ? resolvedRoles : []
   return {
     subject: identity.subject ?? 'unknown',
     email: identity.email,
-    roles: [...new Set(roles)],
+    roles,
     // Access application JWT issuance is not proof of a fresh interactive login.
     // Sensitive routes must use verifyRecentAccessAuthentication separately.
     authenticatedAt: null,

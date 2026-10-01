@@ -32,6 +32,45 @@ describe('admin action security foundation', () => {
     expect(unknown.roles).toEqual([])
     expect(hasCapability(unknown, 'business_settings_manage')).toBe(false)
   })
+  it.each([
+    ['ADMIN_FINANCE_SUBJECTS', 'finance'],
+    ['ADMIN_OPERATIONS_SUBJECTS', 'operations'],
+    ['ADMIN_SUPPORT_SUBJECTS', 'support'],
+    ['ADMIN_READONLY_SUBJECTS', 'read_only'],
+  ] as const)('maps a verified subject through %s to %s', (key, role) => {
+    const actor = actorFromAccessIdentity(
+      { subject: 'verified-subject', email: null, groups: ['generic-account-membership'], issuedAt: null },
+      { [key]: 'another-subject,verified-subject' },
+    )
+    expect(actor.roles).toEqual([role])
+  })
+  it('keeps unknown subjects restricted', () => {
+    const actor = actorFromAccessIdentity(
+      { subject: 'unknown-subject', email: null, groups: ['generic-account-membership'], issuedAt: null },
+      { ADMIN_FINANCE_SUBJECTS: 'verified-finance-subject' },
+    )
+    expect(actor.roles).toEqual([])
+    expect(hasCapability(actor, 'business_settings_manage')).toBe(false)
+  })
+  it('preserves group-based Finance resolution', () => {
+    const actor = actorFromAccessIdentity(
+      { subject: 'unmapped-subject', email: null, groups: [' Finance '], issuedAt: null },
+      { ADMIN_FINANCE_SUBJECTS: 'another-subject' },
+    )
+    expect(actor.roles).toEqual(['finance'])
+  })
+  it('fails closed for conflicting group or subject mappings', () => {
+    const groupConflict = actorFromAccessIdentity(
+      { subject: 'verified-subject', email: null, groups: ['support'], issuedAt: null },
+      { ADMIN_FINANCE_SUBJECTS: 'verified-subject' },
+    )
+    const subjectConflict = actorFromAccessIdentity(
+      { subject: 'verified-subject', email: null, groups: [], issuedAt: null },
+      { ADMIN_FINANCE_SUBJECTS: 'verified-subject', ADMIN_OPERATIONS_SUBJECTS: 'verified-subject' },
+    )
+    expect(groupConflict.roles).toEqual([])
+    expect(subjectConflict.roles).toEqual([])
+  })
   it('rejects HTTP requests without origin, JSON, and double-submit CSRF', () => {
     const base = { method: 'POST', headers: { 'content-type': 'application/json' } }
     expect(validateActionHttpRequest(new Request('https://admin.test/api/admin/actions/x', base), 'https://admin.test').ok).toBe(false)
