@@ -35,3 +35,45 @@ const grants = await sql`
     has_table_privilege('bot_replacement_actions','public.withdrawal_payment_methods','INSERT,UPDATE,DELETE') as bot_method_dml
 `
 for (const [name,value] of Object.entries(grants[0])) console.log(`privilege.${name}=${value}`)
+
+const [settingsSchema] = await sql`select to_regclass('admin_actions_api.business_setting_versions') is not null as installed`
+if (settingsSchema.installed) {
+  const versions = await sql`
+    select setting_code,coalesce(numeric_value::text,integer_value::text) as value,
+      version_id,effective_from::text
+    from admin_actions_api.business_setting_current_safe order by setting_code
+  `
+  for (const row of versions) console.log(`setting.${row.setting_code}=${row.value};version=${row.version_id};effective=${row.effective_from}`)
+  const checks = await sql`
+    select
+      (select count(*)::int from drizzle.__drizzle_migrations) as migration_entries,
+      has_function_privilege('admin_actions','admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)','EXECUTE') as admin_min_exec,
+      has_function_privilege('admin_actions','admin_actions_api.set_customer_share_bps(integer,integer,text,text,text,text,text,text)','EXECUTE') as admin_share_exec,
+      has_function_privilege('bot_replacement_actions','admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)','EXECUTE') as bot_min_exec,
+      has_function_privilege('bot_replacement_actions','admin_actions_api.set_customer_share_bps(integer,integer,text,text,text,text,text,text)','EXECUTE') as bot_share_exec,
+      has_table_privilege('admin_actions','admin_actions_api.business_setting_versions','INSERT,UPDATE,DELETE') as admin_setting_dml,
+      has_table_privilege('bot_replacement_actions','admin_actions_api.business_setting_versions','INSERT,UPDATE,DELETE') as bot_setting_dml,
+      has_table_privilege('admin_readonly','admin_actions_api.business_setting_current_safe','SELECT') as readonly_current_select,
+      has_table_privilege('admin_readonly','admin_actions_api.business_setting_versions','INSERT,UPDATE,DELETE') as readonly_setting_dml,
+      has_column_privilege('admin_action_executor','admin_actions_api.business_setting_versions','effective_to','UPDATE') as executor_period_update,
+      has_column_privilege('admin_action_executor','admin_actions_api.business_setting_versions','numeric_value','UPDATE') as executor_value_update,
+      has_table_privilege('admin_action_executor','admin_actions_api.business_setting_versions','DELETE') as executor_setting_delete
+  `
+  for (const [name,value] of Object.entries(checks[0])) console.log(`setting_privilege.${name}=${value}`)
+  const defs = await sql`
+    select p.proname as function_name,pg_get_userbyid(p.proowner) as owner,p.prosecdef,
+      coalesce(array_to_string(p.proconfig,','),'') as settings,
+      has_function_privilege('public',p.oid,'EXECUTE') as public_execute
+    from pg_proc p where p.oid in (
+      'admin_actions_api.set_minimum_withdrawal_usd(numeric,integer,text,text,text,text,text,text)'::regprocedure,
+      'admin_actions_api.set_customer_share_bps(integer,integer,text,text,text,text,text,text)'::regprocedure,
+      'order_reconciliation_api.reconcile_parent_order(text,timestamp with time zone,text,text,integer,text,jsonb)'::regprocedure
+    ) order by p.proname
+  `
+  for (const row of defs) console.log(`function.${row.function_name}=owner:${row.owner};security_definer:${row.prosecdef};config:${row.settings};public_execute:${row.public_execute}`)
+  const constraints = await sql`
+    select conname from pg_constraint where conrelid='admin_actions_api.business_setting_versions'::regclass
+      and conname in ('business_setting_versions_typed_value_check','business_setting_versions_period_check') order by conname
+  `
+  console.log(`setting_constraints=${constraints.map(row => row.conname).join(',')}`)
+}
