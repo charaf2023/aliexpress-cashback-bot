@@ -21,7 +21,7 @@ export function parseMinimumWithdrawalAction(body: unknown): BusinessSettingActi
 export function parseCustomerShareAction(body: unknown): BusinessSettingActionInput | null {
   const value = parseCommon(body)
   if (!value || typeof value.value !== 'number' || !Number.isSafeInteger(value.value)
-    || value.value < 0 || value.value > 10000) return null
+    || value.value < 1 || value.value > 10000) return null
   return { value: value.value, expectedVersionId: value.expectedVersionId as number,
     idempotencyKey: value.idempotencyKey as string, reason: value.reason as string, confirmFutureOnly: true }
 }

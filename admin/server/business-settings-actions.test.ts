@@ -16,9 +16,10 @@ describe('typed business-setting action inputs', () => {
     }
   })
 
-  it('accepts integer customer share from zero through 10000 basis points', () => {
-    expect(parseCustomerShareAction({ ...common, value: 0 })?.value).toBe(0)
+  it('accepts positive integer customer share through 10000 basis points', () => {
+    expect(parseCustomerShareAction({ ...common, value: 1 })?.value).toBe(1)
     expect(parseCustomerShareAction({ ...common, value: 10000 })?.value).toBe(10000)
+    expect(parseCustomerShareAction({ ...common, value: 0 })).toBeNull()
     expect(parseCustomerShareAction({ ...common, value: 10001 })).toBeNull()
     expect(parseCustomerShareAction({ ...common, value: 12.5 })).toBeNull()
   })

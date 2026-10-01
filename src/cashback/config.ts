@@ -30,9 +30,9 @@ function parseCommissionSharePercent(value: string): {
   )
   const basisPoints = wholePercent * 100n + fractionalBasisPoints
 
-  if (basisPoints < 0n || basisPoints > 10_000n) {
+  if (basisPoints <= 0n || basisPoints > 10_000n) {
     throw new Error(
-      'Customer share setting must be from 0 through 100 percent.',
+      'Customer share setting must be greater than 0 and at most 100 percent.',
     )
   }
 
