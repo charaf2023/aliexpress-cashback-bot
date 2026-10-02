@@ -45,6 +45,7 @@ const suite = bin ? describe : describe.skip
 let directory = ''
 let port = 0
 let started = false
+let operationsUpgradeAppliedFromPreviousVersion = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -179,7 +180,14 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     started = true
     query('create role neondb_owner nologin; create role admin_readonly nologin;')
     const journal = JSON.parse(readFileSync(resolve('drizzle/meta/_journal.json'), 'utf8')) as { entries: Array<{ tag: string }> }
-    for (const entry of journal.entries) query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+    for (const entry of journal.entries) {
+      if(entry.tag==='0046_safe_operations_replacement_count'){
+        const absent=query("select (to_regprocedure('operations_api.active_replacement_request_count()') is null)::text;").output
+        query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+        const present=query("select (to_regprocedure('operations_api.active_replacement_request_count()') is not null)::text;").output
+        operationsUpgradeAppliedFromPreviousVersion=absent==='true'&&present==='true'
+      }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+    }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
   }, 90000)
   afterAll(() => {
@@ -1509,6 +1517,40 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role admin_readonly; insert into operations_api.scheduled_job_runs(run_id,job_type,status,started_at,duration_ms) values(gen_random_uuid(),'invalid','succeeded',now(),0);",true).status).not.toBe(0)
     expect(query("select has_function_privilege('neondb_owner','operations_api.record_scheduled_job_run(uuid,text,text,timestamptz,integer,integer,integer,integer,integer,integer,integer,text)','EXECUTE')||'|'||has_function_privilege('admin_actions','operations_api.record_scheduled_job_run(uuid,text,text,timestamptz,integer,integer,integer,integer,integer,integer,integer,text)','EXECUTE')||'|'||has_function_privilege('bot_replacement_actions','operations_api.record_scheduled_job_run(uuid,text,text,timestamptz,integer,integer,integer,integer,integer,integer,integer,text)','EXECUTE')||'|'||coalesce((select bool_or(x.privilege_type='EXECUTE') from pg_proc p cross join lateral aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x where p.oid='operations_api.record_scheduled_job_run(uuid,text,text,timestamptz,integer,integer,integer,integer,integer,integer,integer,text)'::regprocedure and x.grantee=0),false);").output).toBe('true|false|false|false')
     expect(query("select has_table_privilege('neondb_owner','admin_actions_api.order_resync_action_safe','SELECT')||'|'||has_table_privilege('admin_readonly','admin_actions_api.order_resync_action_safe','SELECT')||'|'||has_table_privilege('bot_replacement_actions','admin_actions_api.order_resync_action_safe','SELECT');").output).toBe('true|true|false')
+  })
+  it('upgrades the previous schema with a narrow active replacement aggregate',()=>{
+    expect(operationsUpgradeAppliedFromPreviousVersion).toBe(true)
+    expect(query("select has_table_privilege('admin_readonly','admin_actions_api.withdrawal_allocation_replacement_requests','SELECT')::text;").output).toBe('false')
+    expect(query("select has_function_privilege('admin_readonly','operations_api.active_replacement_request_count()','EXECUTE')::text;").output).toBe('true')
+    for(const role of ['public','admin_actions','bot_replacement_actions']){
+      expect(query(`select has_function_privilege('${role}','operations_api.active_replacement_request_count()','EXECUTE')::text;`).output).toBe('false')
+    }
+    expect(query("set role admin_readonly; select operations_api.active_replacement_request_count(); reset role;").output).toBe('0')
+
+    makeSplitProcessingFixture()
+    query(`begin; set constraints all deferred;
+      update public.withdrawal_payout_allocations set amount_usd=1.02500006 where id=1;
+      insert into public.withdrawal_payout_allocations(
+      id,withdrawal_request_id,payment_method_id,method_code_snapshot,method_display_name_snapshot,
+      payout_currency_snapshot,destination_type_snapshot,destination_data,amount_usd,state,processing_at
+    ) select generated.id,source.withdrawal_request_id,source.payment_method_id,source.method_code_snapshot,
+      source.method_display_name_snapshot,source.payout_currency_snapshot,source.destination_type_snapshot,
+      source.destination_data,source.amount_usd,source.state,source.processing_at
+      from public.withdrawal_payout_allocations source cross join generate_series(2,5) generated(id)
+      where source.id=1; commit;`)
+    const replacement=(allocation:number,status:string,expiry:string,reference:string)=>`insert into admin_actions_api.withdrawal_allocation_replacement_requests(
+      withdrawal_id,original_allocation_id,customer_id,exact_amount_usd,status,requested_by_actor_type,
+      requested_by_actor_reference,finance_reason,expires_at,request_reference
+    ) values(1,${allocation},1,5.1250003,'${status}','cloudflare_access','fixture-finance',
+      'Isolated aggregate fixture',${expiry},'${reference}');`
+    query(replacement(1,'pending_customer',"now()+interval '1 hour'",'operations-active-1'))
+    expect(query("set role admin_readonly; select operations_api.active_replacement_request_count(); reset role;").output).toBe('1')
+    query(replacement(2,'pending_customer',"now()+interval '2 hours'",'operations-active-2'))
+    query(replacement(3,'pending_customer',"now()-interval '1 second'",'operations-expired-pending'))
+    query(replacement(4,'completed',"now()+interval '1 hour'",'operations-completed'))
+    query(replacement(5,'cancelled',"now()+interval '1 hour'",'operations-cancelled'))
+    expect(query("set role admin_readonly; select operations_api.active_replacement_request_count(); reset role;").output).toBe('2')
+    expect(query("set role admin_readonly; select count(*) from admin_actions_api.withdrawal_allocation_replacement_requests;",true).status).not.toBe(0)
   })
   it('reads the bounded Operations dashboard model from isolated PostgreSQL',async()=>{
     const overview=await getOperationsOverview({DATABASE_URL:'local-fixture'})

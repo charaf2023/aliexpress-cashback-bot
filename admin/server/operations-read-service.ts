@@ -71,7 +71,7 @@ export async function getOperationsOverview(env: AdminReadEnv) {
         (select min(processing_at) from withdrawal_requests where status='processing') as oldest_processing,
         (select count(*)::int from withdrawal_payout_allocations a where a.state='failed'
           and not exists(select 1 from admin_actions_api.withdrawal_allocation_supersession_safe s where s.original_allocation_id=a.id)) as failed_effective,
-        (select count(*)::int from admin_actions_api.withdrawal_allocation_replacement_requests where status='pending_customer' and expires_at>now()) as active_replacements
+        operations_api.active_replacement_request_count() as active_replacements
     `),
     db.execute<Record<string, unknown>>(sql`
       select count(*) filter(where review_status='open')::int as open,

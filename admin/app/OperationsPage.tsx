@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { adminGet } from './api'
 import { formatAdminDate } from './presentation'
+import { ErrorState, LoadingState, PageHeader, SectionCard, StatusBadge } from './design-system'
 
 type Level='healthy'|'warning'|'critical'|'unknown'
 interface OperationsData {
@@ -17,8 +18,8 @@ const label=(value:string)=>value.replaceAll('_',' ')
 export function OperationsPage(){
   const [state,setState]=useState<{data?:OperationsData;error?:string;loading:boolean}>({loading:true})
   useEffect(()=>{let active=true;adminGet<OperationsData>('/api/admin/operations').then(data=>active&&setState({data,loading:false})).catch(()=>active&&setState({error:'Operations data is temporarily unavailable.',loading:false}));return()=>{active=false}},[])
-  if(state.loading)return <><h1>Operations</h1><p>Loading operational health…</p></>
-  if(state.error||!state.data)return <><h1>Operations</h1><section className="empty-panel"><h2>Unavailable</h2><p>{state.error??'Operational health could not be loaded.'}</p></section></>
+  if(state.loading)return <><PageHeader title="Operations" description="Advisory production health and protected worker activity."/><LoadingState label="Reading operational health."/></>
+  if(state.error||!state.data)return <><PageHeader title="Operations" description="Advisory production health and protected worker activity."/><ErrorState title="Operations unavailable" message={state.error??'Operational health could not be loaded.'}/></>
   const data=state.data
   const cards=[
     {key:'orders',title:'Orders',href:'/orders',lines:[`${data.facts.providerStaleOrders} stale provider syncs`,`${data.facts.ordersNeedingReview} financial reviews required`,`${data.facts.manuallyResyncedOrders24h} manually re-checked in 24 hours`] },
@@ -32,11 +33,11 @@ export function OperationsPage(){
     {key:'botWorker',title:'Bot / scheduled Worker',href:'/operations',lines:['Not probed from Admin.','Check /health, cron failures, and runtime errors in Workers Logs.'] },
   ]
   return <>
-    <header className="page-heading"><div><h1>Operations</h1><p>Advisory production health. Investigate warnings using the existing operational pages; no state is changed here.</p></div></header>
-    <div className="operations-grid">{cards.map(card=><section className="status-panel block operations-card" key={card.key}>
-      <div className="operations-card-heading"><h2>{card.title}</h2><span className={`health-level ${data.health[card.key]??'unknown'}`}>{data.health[card.key]??'unknown'}</span></div>
+    <PageHeader title="Operations" description="Advisory production health. Investigate warnings using the existing operational pages; no state is changed here."/>
+    <div className="operations-grid">{cards.map(card=><SectionCard className="operations-card" key={card.key}>
+      <div className="operations-card-heading"><h2>{card.title}</h2><StatusBadge label={data.health[card.key]??'unknown'} tone={data.health[card.key]==='healthy'?'green':data.health[card.key]==='warning'?'amber':data.health[card.key]==='critical'?'red':'gray'}/></div>
       {card.lines.map(line=><p key={line}>{line}</p>)}{card.key!=='database'&&card.key!=='adminWorker'&&card.key!=='botWorker'&&<Link to={card.href}>Open {card.title}</Link>}
-    </section>)}</div>
+    </SectionCard>)}</div>
     <p className="scope-note">Advisory thresholds: discovery max age {data.thresholds.discoveryMaxMinutes} minutes; lifecycle {data.thresholds.lifecycleMaxHours} hours; invalid reconciliation {data.thresholds.invalidMaxHours} hours; stale funding draft {data.thresholds.fundingStaleDraftDays} days; processing withdrawal warning {data.thresholds.withdrawalWarningHours} hours and critical {data.thresholds.withdrawalCriticalHours} hours; open conflict review threshold {data.thresholds.conflictWarningHours} hours. {data.notes.noAutomation}</p>
     <p className="scope-note">Snapshot {date(data.generatedAt)}. Neon usage and Cloudflare request/CPU/cron metrics are reviewed in provider dashboards; no billing credentials or account API tokens are used.</p>
   </>

@@ -9,6 +9,20 @@ import { OrderResyncAction } from './OrderResyncAction'
 import { FinancialReconciliationActions } from './FinancialReconciliationActions'
 import { OperationsPage } from './OperationsPage'
 import { AnalyticsPage } from './AnalyticsPage'
+import { AdminIcon, type AdminIconName } from './icons'
+import {
+  Banner,
+  DataTable,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  MetricCard,
+  MetricGrid,
+  PageHeader,
+  StatusBadge,
+  type SemanticTone,
+} from './design-system'
+import { browserSidebarStorage, readSidebarPreference, writeSidebarPreference } from './sidebar-state'
 import {
   WithdrawalAllocationsPanel,
   type WithdrawalAllocationSummaryView,
@@ -37,14 +51,28 @@ import {
 
 export { formatAdminUsd } from './presentation'
 
-const navigation = [
-  { path: '/', label: 'Dashboard', icon: 'D' }, { path: '/orders', label: 'Orders', icon: 'O' },
-  { path: '/operations', label: 'Operations', icon: '!' },
-  { path: '/withdrawals', label: 'Withdrawals', icon: 'W' }, { path: '/funding', label: 'Funding', icon: 'F' },
-  { path: '/financial-reconciliation', label: 'Financial Reconciliation', icon: 'R' },
-  { path: '/users', label: 'Users', icon: 'U' }, { path: '/notifications', label: 'Notifications', icon: 'N' },
-  { path: '/analytics', label: 'Analytics', icon: 'A' }, { path: '/settings', label: 'Settings', icon: 'S' },
+interface NavigationItem { path:string; label:string; icon:AdminIconName }
+interface NavigationGroup { label:string; items:NavigationItem[] }
+
+export const ADMIN_NAVIGATION_GROUPS:NavigationGroup[] = [
+  { label:'Overview', items:[
+    { path:'/', label:'Dashboard', icon:'dashboard' },
+    { path:'/analytics', label:'Analytics', icon:'analytics' },
+  ] },
+  { label:'Operations', items:[
+    { path: '/operations', label:'Operations', icon:'operations' },
+    { path:'/orders', label:'Orders', icon:'orders' },
+    { path:'/funding', label:'Funding', icon:'funding' },
+    { path:'/withdrawals', label:'Withdrawals', icon:'withdrawals' },
+    { path:'/financial-reconciliation', label:'Financial Reconciliation', icon:'reconciliation' },
+  ] },
+  { label:'People', items:[
+    { path:'/users', label:'Users', icon:'users' },
+    { path:'/notifications', label:'Notifications', icon:'notifications' },
+  ] },
+  { label:'Configuration', items:[{ path:'/settings', label:'Settings', icon:'settings' }] },
 ]
+export const ADMIN_NAVIGATION_PATHS=ADMIN_NAVIGATION_GROUPS.flatMap(group=>group.items.map(item=>item.path))
 
 function useApi<T>(path: string, refreshKey = 0) {
   const [state, setState] = useState<{ data?: T; error?: Error; loading: boolean }>({ loading: true })
@@ -68,16 +96,14 @@ function useDebouncedValue<T>(value: T, delay: number): T {
   return debounced
 }
 
-function PageHeading({ title, description }: { title: string; description: string }) {
-  return <header className="page-heading"><div><span className="eyebrow">Secure admin</span><h1>{title}</h1><p>{description}</p></div><div className="heading-pills"><span className="secure-pill">Access protected</span><span className="secure-pill">Times: {ADMIN_TIME_ZONE_LABEL}</span></div></header>
-}
+const PageHeading=PageHeader
 
 function AsyncState<T>({ state, children }: { state: ReturnType<typeof useApi<T>>; children: (data: T) => ReactNode }) {
-  if (state.loading) return <section className="empty-panel"><div className="spinner" /><h2>Loading</h2><p>Reading current production data.</p></section>
+  if (state.loading) return <LoadingState />
   if (state.error) {
     const status = state.error instanceof AdminApiError ? state.error.status : 0
     const title = status === 401 ? 'Authentication required' : status === 403 ? 'Authorization required' : status === 404 ? 'Record not found' : 'Data unavailable'
-    return <section className="empty-panel error"><h2>{title}</h2><p>{state.error.message}</p></section>
+    return <ErrorState title={title} message={state.error.message} />
   }
   return <>{children(state.data as T)}</>
 }
@@ -86,19 +112,22 @@ interface DashboardMetrics { customers:number; parentOrders:number; pendingUsd:s
 function Dashboard() {
   const state = useApi<DashboardMetrics>('/api/admin/dashboard')
   return <><PageHeading title="Dashboard" description="Current customer cashback operations." /><AsyncState state={state}>{(data) => <>
-    <div className="metric-grid seven">
-      {[['Total Customers',String(data.customers)],[DASHBOARD_PARENT_CLAIMS_LABEL,String(data.parentOrders)],['Pending Cashback (USD)',usd(data.pendingUsd)],['Waiting Funding (USD)',usd(data.waitingFundingUsd)],['Available Cashback (USD)',usd(data.availableUsd)],['Reserved for Withdrawal (USD)',usd(data.reservedUsd)],['Active Withdrawals',String(data.activeWithdrawals)],['Notification Queue',String(data.notificationQueue)]].map(([label,value]) => <article className="metric-card" key={label}><span>{label}</span><strong>{value}</strong><small>Live read-only metric</small></article>)}
-    </div><section className="notice success"><strong>Read-only data connection active</strong><span>Guarded notification actions and withdrawal processing are enabled. Processing does not send money.</span></section>
+    <MetricGrid className="seven">
+      <MetricCard label="Total Customers" value={String(data.customers)} detail="Live read-only metric" tone="blue" icon="users" />
+      <MetricCard label={DASHBOARD_PARENT_CLAIMS_LABEL} value={String(data.parentOrders)} detail="Live read-only metric" tone="blue" icon="orders" />
+      <MetricCard label="Pending Cashback (USD)" value={usd(data.pendingUsd)} detail="Provisional customer amount" tone="amber" />
+      <MetricCard label="Waiting Funding (USD)" value={usd(data.waitingFundingUsd)} detail="Settled, awaiting funding" tone="purple" icon="funding" />
+      <MetricCard label="Available Cashback (USD)" value={usd(data.availableUsd)} detail="Customer-withdrawable amount" tone="pink" />
+      <MetricCard label="Reserved for Withdrawal (USD)" value={usd(data.reservedUsd)} detail="Committed for payout" tone="pink" icon="withdrawals" />
+      <MetricCard label="Active Withdrawals" value={String(data.activeWithdrawals)} detail="Requires operational attention" tone={data.activeWithdrawals?'amber':'green'} icon="withdrawals" />
+      <MetricCard label="Notification Queue" value={String(data.notificationQueue)} detail="Pending delivery work" tone={data.notificationQueue?'amber':'green'} icon="notifications" />
+    </MetricGrid><Banner tone="green" title="Read-only data connection active">Guarded notification actions and withdrawal processing are enabled. Processing does not send money.</Banner>
   </>}</AsyncState></>
 }
 
 function Pager({ page, total, limit, setPage }: { page:number; total:number; limit:number; setPage:(page:number)=>void }) {
   const pages = Math.max(1, Math.ceil(total / limit))
   return <div className="pager"><span>Page {page} of {pages} {MIDDLE_DOT} {total} records</span><div><button disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button><button disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button></div></div>
-}
-
-function DataTable({ heads, children }: { heads:string[]; children:ReactNode }) {
-  return <div className="table-shell"><table><thead><tr>{heads.map((head) => <th key={head}>{head}</th>)}</tr></thead><tbody>{children}</tbody></table></div>
 }
 
 const ORDER_STATUS_OPTIONS = ['awaiting_order', 'pending', 'cancelled', 'expired_unverified'] as const
@@ -639,20 +668,69 @@ function NotificationDetailPage(){
 function SettingsPage(){return <><PageHeading title="Settings" description="Typed business rules are versioned and future-effective; security and infrastructure controls remain deployment-managed."/><BusinessSettingsPanel/><WithdrawalMethodsPage/></>}
 
 function DetailGrid({items}:{items:Array<[string,string]>}){return <section className="detail-grid">{items.map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</section>}
+function statusTone(domain:AdminStatusDomain,value:string):SemanticTone{
+  const normalized=value.toLowerCase()
+  if(['paid','completed','healthy','valid','available','sent','confirmed','succeeded','enabled'].some(state=>normalized.includes(state)))return 'green'
+  if(['failed','invalid','conflict','rejected','reversed','blocked','error'].some(state=>normalized.includes(state)))return 'red'
+  if(['pending','processing','waiting','draft','requested','sending','review','stale'].some(state=>normalized.includes(state)))return 'amber'
+  if(['disabled','superseded','cancelled','expired','voided','inactive'].some(state=>normalized.includes(state)))return 'gray'
+  if(domain==='cashback')return 'pink'
+  if(domain==='funding')return 'purple'
+  return 'blue'
+}
 function Badge({domain,value}:{domain:AdminStatusDomain;value:string}){
   const presentation=adminStatus(domain,value)
   const className=presentation.known?value.replace(/[^a-z0-9]+/gi,'-').toLowerCase():'unknown'
-  return <span className={`badge ${className}`}>{presentation.label}</span>
+  return <StatusBadge label={presentation.label} tone={presentation.known?statusTone(domain,value):'gray'} className={className}/>
 }
 function Empty({title='No results',description='No production records matched this view.'}:{title?:string;description?:string}={}){
-  return <section className="empty-panel"><h2>{title}</h2><p>{description}</p></section>
+  return <EmptyState title={title} description={description}/>
 }
 function InlineEmpty({text}:{text:string}){return <p className="inline-empty">{text}</p>}
 function Breadcrumb({to,label}:{to:string;label:string}){return <nav className="breadcrumb" aria-label="Breadcrumb"><Link to={to}>{label}</Link></nav>}
-function NotFoundPage(){const location=useLocation();return location.pathname==='/operations'?<OperationsPage/>:<><PageHeading title="Page not found" description="This admin route does not exist."/><Empty title="Page not found" description="Use the sidebar to return to an admin page."/></>}
+function NotFoundPage(){return <><PageHeading title="Page not found" description="This admin route does not exist."/><Empty title="Page not found" description="Use the sidebar to return to an admin page."/></>}
 
 export function AdminApp(){
-  const [open,setOpen]=useState(false);const location=useLocation();const identity=useApi<{identity:{email:string|null};roleLabel:string}>('/api/admin/me')
+  const [open,setOpen]=useState(false)
+  const [collapsed,setCollapsed]=useState(()=>readSidebarPreference(browserSidebarStorage()))
+  const location=useLocation()
+  const identity=useApi<{identity:{email:string|null};roleLabel:string}>('/api/admin/me')
+  const menuButtonRef=useRef<HTMLButtonElement>(null)
+  const sidebarRef=useRef<HTMLElement>(null)
+  const navigation=ADMIN_NAVIGATION_GROUPS.flatMap(group=>group.items)
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
-  return <div className="app-shell"><button className="mobile-menu" onClick={()=>setOpen((value)=>!value)} aria-label="Toggle navigation">Menu</button><aside className={`sidebar ${open?'open':''}`}><div className="brand"><div className="brand-mark">AC</div><div><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} {identity.data?.roleLabel??(identity.loading?'Verifying access':'Restricted')}</span></div></div><nav aria-label="Admin navigation">{navigation.map((item)=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)}><span className="nav-icon">{item.icon}</span>{item.label}</NavLink>)}</nav><div className="sidebar-footer"><span className="dot"/>Access-protected workspace<div>Guarded admin actions</div></div></aside>{open&&<button className="scrim" onClick={()=>setOpen(false)} aria-label="Close navigation"/>}<main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main></div>
+  useEffect(()=>writeSidebarPreference(collapsed,browserSidebarStorage()),[collapsed])
+  useEffect(()=>setOpen(false),[location.pathname])
+  useEffect(()=>{
+    if(!open)return
+    const previousOverflow=document.body.style.overflow
+    document.body.style.overflow='hidden'
+    const sidebar=sidebarRef.current
+    const focusable=()=>Array.from(sidebar?.querySelectorAll<HTMLElement>('a[href],button:not([disabled])')??[])
+    focusable()[0]?.focus()
+    const handleKeyDown=(event:KeyboardEvent)=>{
+      if(event.key==='Escape'){
+        event.preventDefault();setOpen(false);menuButtonRef.current?.focus();return
+      }
+      if(event.key!=='Tab')return
+      const elements=focusable();if(elements.length===0)return
+      const first=elements[0];const last=elements[elements.length-1]
+      if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}
+      else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
+    }
+    document.addEventListener('keydown',handleKeyDown)
+    return()=>{document.body.style.overflow=previousOverflow;document.removeEventListener('keydown',handleKeyDown)}
+  },[open])
+  const roleLabel=identity.data?.roleLabel??(identity.loading?'Verifying access':'Restricted')
+  return <div className={`app-shell ${collapsed?'sidebar-collapsed':''}`}>
+    <button ref={menuButtonRef} className="mobile-menu" onClick={()=>setOpen(value=>!value)} aria-label={open?'Close navigation':'Open navigation'} aria-expanded={open} aria-controls="admin-sidebar"><AdminIcon name={open?'close':'menu'}/><span>{open?'Close':'Menu'}</span></button>
+    <aside ref={sidebarRef} id="admin-sidebar" className={`sidebar ${open?'open':''}`} aria-label="Admin workspace">
+      <div className="brand"><div className="brand-mark" aria-hidden="true">AC</div><div className="brand-copy"><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} {roleLabel}</span></div><button className="sidebar-close" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"><AdminIcon name="close"/></button></div>
+      <button className="sidebar-toggle" type="button" onClick={()=>setCollapsed(value=>!value)} aria-label={collapsed?'Expand sidebar':'Collapse sidebar'} aria-pressed={collapsed} data-tooltip={collapsed?'Expand sidebar':'Collapse sidebar'}><AdminIcon name={collapsed?'expand':'collapse'}/><span>{collapsed?'Expand sidebar':'Collapse sidebar'}</span></button>
+      <nav aria-label="Admin navigation">{ADMIN_NAVIGATION_GROUPS.map(group=><div className="nav-group" key={group.label}><span className="nav-group-label">{group.label}</span>{group.items.map(item=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)} aria-label={item.label} data-tooltip={item.label}><span className="nav-icon"><AdminIcon name={item.icon}/></span><span className="nav-label">{item.label}</span></NavLink>)}</div>)}</nav>
+      <div className="sidebar-footer" tabIndex={0} aria-label={`Access protected. Current role: ${roleLabel}`} data-tooltip={`Access protected · ${roleLabel}`}><span className="role-icon"><AdminIcon name="shield"/></span><div className="sidebar-footer-copy"><span><i className="dot"/>Access protected</span><strong>{roleLabel}</strong></div></div>
+    </aside>
+    {open&&<button className="scrim" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"/>}
+    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/operations" element={<OperationsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main>
+  </div>
 }

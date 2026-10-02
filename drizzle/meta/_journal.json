@@ -323,6 +323,13 @@
       "when": 1792152000000,
       "tag": "0045_reflective_havok",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1792238400000,
+      "tag": "0046_safe_operations_replacement_count",
+      "breakpoints": true
     }
   ]
 }

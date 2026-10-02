@@ -7,6 +7,7 @@ import { acknowledgeFailedNotification, retryFailedNotification } from './server
 import { getNotificationDetail, listNotificationActionAudit } from './server/notification-read-service'
 import { getNotificationMetrics, listOperationalNotifications } from './server/notification-operations-service'
 import { getOperationsOverview } from './server/operations-read-service'
+import { operationsErrorDiagnostic } from './server/operations-error'
 import { parseNotificationPageInput } from './server/notification-query'
 import { logAdminOperationalEvent } from './server/observability'
 import { parseStartProcessingBody, startWithdrawalProcessing } from './server/withdrawal-processing'
@@ -216,7 +217,10 @@ export function createAdminApp(
     const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if (!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
     try { return c.json(await getOperationsOverview(c.env)) }
-    catch { return c.json({error:'unavailable',database:{status:'critical'}},503) }
+    catch (error) {
+      console.error(JSON.stringify({...operationsErrorDiagnostic(error),requestId:crypto.randomUUID()}))
+      return c.json({error:'unavailable',database:{status:'critical'}},503)
+    }
   })
   app.get('/api/admin/csrf', (c) => {
     const existing = (c.req.header('cookie') ?? '').match(/(?:^|;\s*)admin_csrf=([^;]+)/)?.[1]
