@@ -1,6 +1,6 @@
 # Disaster recovery and incident runbook
 
-Last verified: 2026-10-02. This runbook is intentionally conservative: preserve financial correctness and evidence even when that means a longer outage.
+Last verified: 2026-10-02T22:24:52Z. This runbook is intentionally conservative: preserve financial correctness and evidence even when that means a longer outage.
 
 ## Critical-system inventory
 
@@ -25,7 +25,7 @@ Secret values are never a Git recovery source. Maintain them in an operator secr
 
 | Area | Launch target | Current assured position |
 | --- | --- | --- |
-| Database | RPO ≤15 minutes through verified PITR, ≤24 hours through independent backup; RTO ≤2 hours | Restore procedure tested, but actual Neon history window and recurring offsite job remain launch gates |
+| Database | Recover to an available point within Neon's configured history window, ≤24 hours through independent backup; RTO ≤2 hours | Production `history_retention_seconds=21600` (6 hours) is verified; recurring encrypted offsite backup remains a launch gate |
 | Application deployment | RPO 0 for committed code; RTO ≤15 minutes per Worker | Git and independent Cloudflare versions verified |
 | Admin Access/config | RPO ≤24 hours for configuration inventory; RTO ≤60 minutes | Behavior and required names documented; policy is provider-only and not IaC |
 | External credentials | No data RPO; RTO ≤2 hours to rotate/reconfigure | Names documented; values depend on secret-manager/provider access |

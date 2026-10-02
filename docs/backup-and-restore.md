@@ -1,19 +1,19 @@
 # Backup and restore runbook
 
-Last verified: 2026-10-02. Financial correctness takes priority over availability. Never restore over production as a test.
+Last verified: 2026-10-02T22:24:52Z. Financial correctness takes priority over availability. Never restore over production as a test.
 
 ## Recovery guarantees and current gap
 
-The production database is Neon PostgreSQL 18.6. The exact project plan and `history_retention_seconds` value could not be read through PostgreSQL, and no authenticated Neon API/Console session was available during this audit. Do not infer the window from the plan marketing page. Before launch, an operator must record the value shown in **Neon Console → Project settings → Storage / Instant restore** or returned by `GET /projects/{project_id}`.
+The production database is Neon PostgreSQL 18.6. Authenticated production-project metadata was verified at `2026-10-02T22:24:52Z` for project `aliexpress-cashback-bot` (`autumn-mud-49378088`). Its configured `history_retention_seconds` is `21600`, giving an actual history/point-in-time recovery window of **6 hours**. This is a verified project setting, not an inference from plan marketing documentation.
 
 Current Neon documentation describes project-history restore as project-scoped. It does not protect against deletion or loss of the entire Neon project. A separately stored logical backup is therefore mandatory.
 
-Until both the provider window and recurring offsite job are verified, the assured database RPO is **unbounded after the last manual dump**. The launch targets are:
+The provider recovery window is now verified, but the recurring encrypted offsite job remains a launch gate. The launch targets and current evidence are:
 
 | Layer | Target RPO | Target RTO | Current evidence |
 | --- | ---: | ---: | --- |
-| Neon point-in-time recovery | 15 minutes or better | 30 minutes | Target only; actual project window still requires Console/API verification |
-| Independent logical backup | 24 hours | 2 hours | Procedure and restore tested; recurring offsite destination not configured |
+| Neon point-in-time recovery | Restore to an available point within the configured history window | 30 minutes | Production project metadata verified: `history_retention_seconds=21600` (6 hours) |
+| Independent logical backup | 24 hours | 2 hours | Daily GitHub Actions workflow configured; first retained encrypted artifact verification pending |
 | Pre-migration recovery point | Immediately before migration | 60 minutes | Manual procedure below |
 
 ## What the logical backup includes
@@ -31,14 +31,16 @@ Migrations are the authoritative definition of role grants, owners, and `SECURIT
 
 ## Independent backup policy
 
-- Cadence: daily, plus immediately before every production migration.
+- Cadence: daily at `02:47 UTC`, plus manual `pre_migration` dispatch immediately before every production migration.
 - Retention: 35 daily backups, 12 monthly backups, and pre-migration backups for 90 days.
-- Destination: a private, versioned object-storage bucket outside the Neon project. The destination has not yet been provisioned; do not claim automation exists until it is.
-- Encryption: encrypt locally with a dedicated backup public key before upload. Store the decryption key in a separate operator password manager or hardware-backed secret store.
+- Destination: private GitHub Actions artifacts in the private source repository, outside the Neon project. Daily artifacts use 35-day retention, first-of-month/monthly artifacts use 400-day retention, and pre-migration artifacts use 90-day retention.
+- Encryption: the workflow encrypts locally with the dedicated age public recipient before upload. The private identity remains outside Git and GitHub in the operator's secure recovery location.
 - Access: one backup-writer identity with create-only permissions where supported, and a separate recovery identity with read permission. No public access.
 - Naming: `aliexpress-cashback-YYYYMMDDTHHMMSSZ.dump.age`; never include credentials, user identifiers, or database URLs.
-- Failure detection: the job must fail if `pg_dump`, encryption, upload, checksum verification, or expected-object verification fails. Alert the operator and retain no plaintext dump.
+- Failure detection: the job fails if PostgreSQL 18 dump creation, catalog/object verification, migration-journal verification, encryption, checksum verification, or artifact upload fails. GitHub records the failed run and the workflow creates a sanitized issue containing only timestamp, stage, run ID, and attempt.
 - Expected size: the database reported 11,780,096 bytes at this audit. Use the current `database_size_bytes` from `npm run recovery:check -- --production` as the planning input; record actual encrypted artifact size after each run and alert on zero bytes or an unexplained large change.
+
+The scheduled/manual implementation is `.github/workflows/database-backup.yml`. It requires only the `PRODUCTION_DATABASE_URL` repository secret; the age recipient is public configuration. The workflow never receives the private recovery identity. Scheduled runs are daily. Manual dispatch supports `daily`, `monthly`, and `pre_migration` retention classes.
 
 ## Create and verify a backup
 

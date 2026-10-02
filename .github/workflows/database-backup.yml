@@ -1,0 +1,247 @@
+name: Encrypted production database backup
+
+on:
+  schedule:
+    - cron: "47 2 * * *"
+  workflow_dispatch:
+    inputs:
+      backup_type:
+        description: Backup retention class
+        required: true
+        default: daily
+        type: choice
+        options:
+          - daily
+          - pre_migration
+          - monthly
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: production-database-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: PostgreSQL 18 encrypted backup
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AGE_RECIPIENT: age1zr9xnm0589kumwvaekv5mxld2pa3ym9q0aydjjaelnaucpw4jpdqcz3uqe
+      EXPECTED_MIN_MIGRATIONS: "47"
+      PGDATABASE: ${{ secrets.PRODUCTION_DATABASE_URL }}
+      STAGE_FILE: ${{ runner.temp }}/database-backup-stage
+
+    steps:
+      - name: Prepare isolated workspace
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          printf '%s\n' prepare > "$STAGE_FILE"
+          test -n "$PGDATABASE"
+
+          stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
+          backup_dir="$RUNNER_TEMP/database-backup-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -m 700 "$backup_dir"
+
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            backup_kind=daily
+          else
+            backup_kind="${{ inputs.backup_type }}"
+          fi
+
+          is_monthly=false
+          if [[ "$backup_kind" == "monthly" ]] || [[ "$backup_kind" == "daily" && "$(date -u +'%d')" == "01" ]]; then
+            is_monthly=true
+          fi
+
+          {
+            echo "BACKUP_STAMP=$stamp"
+            echo "BACKUP_DIR=$backup_dir"
+            echo "BACKUP_KIND=$backup_kind"
+            echo "IS_MONTHLY=$is_monthly"
+            echo "DUMP_NAME=aliexpress-cashback-$stamp.dump"
+          } >> "$GITHUB_ENV"
+
+      - name: Install encryption client
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          printf '%s\n' install_encryption_client > "$STAGE_FILE"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends age
+          age --version
+
+      - name: Create PostgreSQL 18 custom-format dump
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          printf '%s\n' create_dump > "$STAGE_FILE"
+          docker pull postgres:18
+          docker run --rm postgres:18 pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 18\.'
+          docker run --rm \
+            -e PGDATABASE \
+            -v "$BACKUP_DIR:/backup" \
+            postgres:18 \
+            pg_dump --format=custom --compress=9 --file "/backup/$DUMP_NAME"
+          test -s "$BACKUP_DIR/$DUMP_NAME"
+
+      - name: Verify required objects and migration journal
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          printf '%s\n' verify_dump > "$STAGE_FILE"
+          catalog="$BACKUP_DIR/catalog.txt"
+          docker run --rm \
+            -v "$BACKUP_DIR:/backup" \
+            postgres:18 \
+            pg_restore --list "/backup/$DUMP_NAME" > "$catalog"
+
+          required_objects=(
+            __drizzle_migrations
+            users
+            cashback_claims
+            affiliate_orders
+            cashback_items
+            funding_batches
+            withdrawal_requests
+            withdrawal_payout_allocations
+            withdrawal_allocation_payouts
+            order_financial_reconciliation_conflicts
+            customer_notification_outbox
+            withdrawal_payment_methods
+            business_setting_versions
+            expense_categories
+            business_expenses
+          )
+          for object_name in "${required_objects[@]}"; do
+            grep -Fq "$object_name" "$catalog" || {
+              echo "Required backup object is missing: $object_name" >&2
+              exit 1
+            }
+          done
+
+          cat > "$BACKUP_DIR/counts.sql" <<'SQL'
+          SELECT json_build_object(
+            'migration_count', (SELECT count(*) FROM drizzle.__drizzle_migrations),
+            'counts', json_build_object(
+              'users', (SELECT count(*) FROM public.users),
+              'claims', (SELECT count(*) FROM public.cashback_claims),
+              'affiliate_orders', (SELECT count(*) FROM public.affiliate_orders),
+              'cashback_items', (SELECT count(*) FROM public.cashback_items),
+              'funding_batches', (SELECT count(*) FROM public.funding_batches),
+              'withdrawals', (SELECT count(*) FROM public.withdrawal_requests),
+              'allocations', (SELECT count(*) FROM public.withdrawal_payout_allocations),
+              'payout_evidence', (SELECT count(*) FROM admin_actions_api.withdrawal_allocation_payouts),
+              'reconciliation_conflicts', (SELECT count(*) FROM order_reconciliation_api.order_financial_reconciliation_conflicts),
+              'notifications', (SELECT count(*) FROM public.customer_notification_outbox),
+              'payment_methods', (SELECT count(*) FROM public.withdrawal_payment_methods),
+              'setting_versions', (SELECT count(*) FROM admin_actions_api.business_setting_versions),
+              'expense_categories', (SELECT count(*) FROM admin_actions_api.expense_categories),
+              'expenses', (SELECT count(*) FROM admin_actions_api.business_expenses)
+            )
+          )::text;
+          SQL
+
+          docker run --rm \
+            -e PGDATABASE \
+            -v "$BACKUP_DIR:/backup" \
+            postgres:18 \
+            psql --no-psqlrc --tuples-only --no-align --set ON_ERROR_STOP=1 \
+              --file /backup/counts.sql > "$BACKUP_DIR/manifest.json"
+
+          jq -e --argjson minimum "$EXPECTED_MIN_MIGRATIONS" \
+            '.migration_count >= $minimum and (.counts | type == "object")' \
+            "$BACKUP_DIR/manifest.json" > /dev/null
+
+      - name: Encrypt and checksum before upload
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          printf '%s\n' encrypt > "$STAGE_FILE"
+          age -r "$AGE_RECIPIENT" \
+            -o "$BACKUP_DIR/$DUMP_NAME.age" \
+            "$BACKUP_DIR/$DUMP_NAME"
+          age -r "$AGE_RECIPIENT" \
+            -o "$BACKUP_DIR/manifest-$BACKUP_STAMP.json.age" \
+            "$BACKUP_DIR/manifest.json"
+
+          test -s "$BACKUP_DIR/$DUMP_NAME.age"
+          test -s "$BACKUP_DIR/manifest-$BACKUP_STAMP.json.age"
+          head -c 21 "$BACKUP_DIR/$DUMP_NAME.age" | grep -Fq 'age-encryption.org/v1'
+
+          (
+            cd "$BACKUP_DIR"
+            sha256sum "$DUMP_NAME.age" "manifest-$BACKUP_STAMP.json.age" > SHA256SUMS
+            sha256sum --check SHA256SUMS
+          )
+
+          rm -f \
+            "$BACKUP_DIR/$DUMP_NAME" \
+            "$BACKUP_DIR/manifest.json" \
+            "$BACKUP_DIR/catalog.txt" \
+            "$BACKUP_DIR/counts.sql"
+
+      - name: Upload daily backup
+        if: env.BACKUP_KIND == 'daily'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: database-backup-daily-${{ env.BACKUP_STAMP }}
+          path: |
+            ${{ env.BACKUP_DIR }}/*.age
+            ${{ env.BACKUP_DIR }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 35
+
+      - name: Upload monthly backup
+        if: env.IS_MONTHLY == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: database-backup-monthly-${{ env.BACKUP_STAMP }}
+          path: |
+            ${{ env.BACKUP_DIR }}/*.age
+            ${{ env.BACKUP_DIR }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 400
+
+      - name: Upload pre-migration backup
+        if: env.BACKUP_KIND == 'pre_migration'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: database-backup-pre-migration-${{ env.BACKUP_STAMP }}
+          path: |
+            ${{ env.BACKUP_DIR }}/*.age
+            ${{ env.BACKUP_DIR }}/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Remove local backup material
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${BACKUP_DIR:-}" && "$BACKUP_DIR" == "$RUNNER_TEMP"/database-backup-* ]]; then
+            rm -rf -- "$BACKUP_DIR"
+          fi
+
+      - name: Report backup failure
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          stage=unknown
+          if [[ -f "$STAGE_FILE" ]]; then
+            stage="$(tr -cd '[:alnum:]_-' < "$STAGE_FILE" | head -c 64)"
+          fi
+          timestamp="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          gh issue create \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Production backup failed: run $GITHUB_RUN_ID" \
+            --body "Backup job failed. Timestamp: $timestamp. Stage: $stage. Run: $GITHUB_RUN_ID (attempt $GITHUB_RUN_ATTEMPT)."

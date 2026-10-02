@@ -1,6 +1,6 @@
 # Security launch checklist
 
-Last audited: 2026-10-02. Checkboxes requiring provider-console evidence must be completed by the operator before launch.
+Last audited: 2026-10-02T22:24:52Z. Checkboxes requiring provider-console evidence must be completed by the operator before launch.
 
 ## Current verified posture
 
@@ -17,7 +17,7 @@ Last audited: 2026-10-02. Checkboxes requiring provider-console evidence must be
 - [x] A real logical backup/restore drill completed in an isolated networkless PostgreSQL 18 container.
 - [x] Production dependency audit has zero known vulnerabilities after upgrading Hono to 4.13.7.
 - [x] Wrangler was upgraded to 4.147.0 to remove the audited high-severity Miniflare/Undici/Sharp path.
-- [ ] Record the actual Neon project plan and `history_retention_seconds` from authenticated Console/API evidence.
+- [x] Authenticated production-project metadata verified `history_retention_seconds=21600` (6 hours) for `aliexpress-cashback-bot` (`autumn-mud-49378088`) at `2026-10-02T22:24:52Z`.
 - [ ] Provision and test the private encrypted offsite-backup destination and recurring job.
 - [ ] Export or separately record the Cloudflare Access application hostname, audience, policy/rule IDs, and approved identity source without subject values in Git.
 - [ ] Verify the three live Cloudflare cron triggers in the provider dashboard.
@@ -139,7 +139,7 @@ Never place the value after the command name or pipe it from shell history.
 
 Phase 3I cannot be declared fully production-complete until all four items have evidence:
 
-1. Actual Neon plan/history window recorded.
+1. Actual Neon history window recorded (**complete:** 21600 seconds / 6 hours, verified 2026-10-02T22:24:52Z).
 2. Encrypted private offsite destination and daily automation configured.
 3. One retained offsite artifact downloaded and restored successfully.
 4. Cloudflare Access and live cron control-plane inventories recorded outside Git.
