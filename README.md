@@ -51,6 +51,24 @@ Run this after changing `wrangler.jsonc`, bindings, or compatibility settings:
 npm.cmd run cf-typegen
 ```
 
+## Recovery and security operations
+
+The launch recovery runbooks are maintained in:
+
+- `docs/backup-and-restore.md`
+- `docs/disaster-recovery.md`
+- `docs/security-launch-checklist.md`
+
+Run the safe read-only production integrity and privilege check explicitly:
+
+```powershell
+npm.cmd run recovery:check -- --production
+```
+
+Without `--production`, the command requires `RECOVERY_DATABASE_URL` and is
+intended for an isolated Neon recovery branch. It never prints connection
+strings or application row contents.
+
 ## Deploy
 
 Authenticate Wrangler with Cloudflare first, then run:

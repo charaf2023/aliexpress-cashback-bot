@@ -1,0 +1,174 @@
+# Backup and restore runbook
+
+Last verified: 2026-10-02. Financial correctness takes priority over availability. Never restore over production as a test.
+
+## Recovery guarantees and current gap
+
+The production database is Neon PostgreSQL 18.6. The exact project plan and `history_retention_seconds` value could not be read through PostgreSQL, and no authenticated Neon API/Console session was available during this audit. Do not infer the window from the plan marketing page. Before launch, an operator must record the value shown in **Neon Console → Project settings → Storage / Instant restore** or returned by `GET /projects/{project_id}`.
+
+Current Neon documentation describes project-history restore as project-scoped. It does not protect against deletion or loss of the entire Neon project. A separately stored logical backup is therefore mandatory.
+
+Until both the provider window and recurring offsite job are verified, the assured database RPO is **unbounded after the last manual dump**. The launch targets are:
+
+| Layer | Target RPO | Target RTO | Current evidence |
+| --- | ---: | ---: | --- |
+| Neon point-in-time recovery | 15 minutes or better | 30 minutes | Target only; actual project window still requires Console/API verification |
+| Independent logical backup | 24 hours | 2 hours | Procedure and restore tested; recurring offsite destination not configured |
+| Pre-migration recovery point | Immediately before migration | 60 minutes | Manual procedure below |
+
+## What the logical backup includes
+
+`pg_dump` without table filters captures all non-system schemas, data, sequences, views, functions, triggers, constraints, grants, and the Drizzle migration journal in the database. This includes users, claims, affiliate orders, cashback, funding, withdrawals, allocations, payout evidence, reconciliation, notifications, settings, payment methods, expense records, action audit/history, idempotency state, replacement state, and Operations history.
+
+PostgreSQL roles are cluster-global and are not created by `pg_dump`. Recovery must recreate the role skeleton before restore. Passwords and connection strings are intentionally excluded. The required application roles are:
+
+- `admin_action_executor`: `NOLOGIN`, no superuser/createdb/createrole.
+- `order_reconciliation_data_owner`: `NOLOGIN`.
+- `admin_readonly`, `admin_actions`, `bot_replacement_actions`: application login roles; set fresh passwords only in the provider secret workflow.
+- Neon compatibility roles may appear as owners/grantees in a dump restored outside Neon. Create local `NOLOGIN` placeholders only in an isolated drill. Never grant them application access.
+
+Migrations are the authoritative definition of role grants, owners, and `SECURITY DEFINER` functions. A restore is not ready until the privilege audit passes.
+
+## Independent backup policy
+
+- Cadence: daily, plus immediately before every production migration.
+- Retention: 35 daily backups, 12 monthly backups, and pre-migration backups for 90 days.
+- Destination: a private, versioned object-storage bucket outside the Neon project. The destination has not yet been provisioned; do not claim automation exists until it is.
+- Encryption: encrypt locally with a dedicated backup public key before upload. Store the decryption key in a separate operator password manager or hardware-backed secret store.
+- Access: one backup-writer identity with create-only permissions where supported, and a separate recovery identity with read permission. No public access.
+- Naming: `aliexpress-cashback-YYYYMMDDTHHMMSSZ.dump.age`; never include credentials, user identifiers, or database URLs.
+- Failure detection: the job must fail if `pg_dump`, encryption, upload, checksum verification, or expected-object verification fails. Alert the operator and retain no plaintext dump.
+- Expected size: the database reported 11,780,096 bytes at this audit. Use the current `database_size_bytes` from `npm run recovery:check -- --production` as the planning input; record actual encrypted artifact size after each run and alert on zero bytes or an unexplained large change.
+
+## Create and verify a backup
+
+Use PostgreSQL client major 18 while production is PostgreSQL 18. Set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, and `PGSSLMODE=require` through the operator's secret manager or a short-lived process environment. Do not put a connection URL or password in command arguments, shell history, filenames, or scripts.
+
+```powershell
+$backupRoot = Join-Path $env:TEMP "cashback-backup-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $backupRoot | Out-Null
+$stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+$dumpPath = Join-Path $backupRoot "aliexpress-cashback-$stamp.dump"
+
+pg_dump --format=custom --compress=9 --file $dumpPath
+if ($LASTEXITCODE -ne 0) { throw 'pg_dump failed' }
+
+$catalogPath = Join-Path $backupRoot 'catalog.txt'
+pg_restore --list $dumpPath | Set-Content -LiteralPath $catalogPath
+if ($LASTEXITCODE -ne 0) { throw 'pg_restore catalog verification failed' }
+
+$required = @(
+  '__drizzle_migrations', 'affiliate_orders', 'cashback_items',
+  'funding_batches', 'withdrawal_requests',
+  'withdrawal_allocation_payouts', 'business_setting_versions',
+  'business_expenses'
+)
+foreach ($name in $required) {
+  if (-not (Select-String -LiteralPath $catalogPath -SimpleMatch $name -Quiet)) {
+    throw "Required backup object missing: $name"
+  }
+}
+
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dumpPath).Hash
+if ((Get-Item -LiteralPath $dumpPath).Length -le 0) { throw 'Backup is empty' }
+```
+
+Encrypt with the approved tool and public recipient, upload only the encrypted artifact and a detached checksum/manifest, then remove plaintext:
+
+```powershell
+age -r $env:BACKUP_AGE_RECIPIENT -o "$dumpPath.age" $dumpPath
+if ($LASTEXITCODE -ne 0) { throw 'Backup encryption failed' }
+
+# Upload "$dumpPath.age" and the checksum through the approved private-storage client.
+# Verify the uploaded object's size/checksum before deleting local plaintext.
+
+Remove-Item -LiteralPath $dumpPath,$catalogPath -Force
+```
+
+The repository ignores common dump, encrypted-dump, backup, PEM, and private-key artifacts. This is defense in depth, not permission to create dumps inside the repository.
+
+## Restore drill in an isolated environment
+
+Preferred provider drill:
+
+1. Create a temporary Neon branch or separate temporary project from the desired point in time.
+2. Create a dedicated recovery connection string and expose it only as `RECOVERY_DATABASE_URL` for the command process.
+3. Do not configure any Worker, webhook, cron, Telegram token, AliExpress credential, Access hostname, or public endpoint against it.
+4. Run `npm run recovery:check`.
+5. Compare its safe counts with the manifest recorded at backup time.
+6. Delete the temporary branch/project after recording results.
+
+Local container drill:
+
+1. Start a matching PostgreSQL major version with `--network none`.
+2. Create only the role skeleton required by the dump, with executor/data-owner/provider compatibility roles as `NOLOGIN`.
+3. Restore the custom-format dump with `pg_restore --exit-on-error`.
+4. Run the invariant SQL/recovery checker from a trusted host process.
+5. Compare migration count and all critical aggregate counts.
+6. Destroy the container and plaintext dump.
+
+Never attach production Workers to a restored database. A database-only container cannot contact Telegram or AliExpress, and `--network none` provides an additional boundary.
+
+## Drill evidence: 2026-10-02
+
+- Source: TLS-authenticated production PostgreSQL 18 logical dump.
+- Timestamp: `2026-10-02T21:11:52.132Z`.
+- Target: local PostgreSQL 18 container, `--network none`.
+- Workers attached: no.
+- Outbound credentials configured: no.
+- Restore duration: 17.2 seconds at the current tiny data volume.
+- Migration count: 47.
+- Restored counts: users 2, claims 1, affiliate orders 1, cashback items 1, payment methods 2; funding, withdrawals, allocations, payout evidence, reconciliation conflicts, notifications, and expenses all 0.
+- Integrity checks: no orphan cashback, allocations, or payout evidence; no invalid expense state; executor remained `NOLOGIN`.
+- Artifact verification: non-empty, catalog contained required objects, SHA-256 computed.
+- Cleanup: restore container and temporary dump destroyed and independently checked absent.
+
+The checksum proves the drill artifact was stable during the drill; it is not retained here because the artifact was intentionally destroyed.
+
+## Recovery integrity checker
+
+Production, explicitly:
+
+```powershell
+npm.cmd run recovery:check -- --production
+```
+
+Isolated Neon recovery branch:
+
+```powershell
+$env:RECOVERY_DATABASE_URL = '<set securely for this process>'
+npm.cmd run recovery:check
+Remove-Item Env:RECOVERY_DATABASE_URL
+```
+
+The checker is read-only and reports only metadata, aggregate counts, invariant counts, role attributes, direct privilege booleans, and safe routine names. It rejects mutation SQL and never prints connection strings or row contents.
+
+## Restore-to-service order
+
+1. Declare the incident and freeze scheduled/outbound activity.
+2. Preserve timestamps, deployment IDs, migration journal state, and safe logs.
+3. Restore into an isolated target; never overwrite production first.
+4. Verify PostgreSQL major version and migration count.
+5. Run the recovery integrity checker and compare the backup manifest.
+6. Recreate and verify database roles, owners, grants, and `SECURITY DEFINER` posture.
+7. Configure fresh Worker secrets without copying values into files or commands.
+8. Verify Cloudflare Access before making Admin reachable.
+9. Keep cron triggers disabled.
+10. Verify read-only Admin pages and bot `/health`.
+11. Enable provider credentials and webhook routing only after database checks pass.
+12. Re-enable cron triggers one schedule at a time and monitor the first run of each job.
+13. Monitor reconciliation, notifications, funding backlog, withdrawals, Operations, and Analytics.
+
+## Deletion and compromise
+
+- If the Neon project exists and the requested timestamp is inside its verified history window, prefer an isolated point-in-time branch and validate before cutover.
+- If the project is deleted or its history window is insufficient, create a new project and restore the latest independently stored logical backup.
+- If backup credentials or the encryption private key may be compromised, revoke storage credentials, rotate the encryption key for future backups, preserve audit logs, and assess whether retained artifacts require re-encryption or deletion.
+- Never delete the last known-good backup until a replacement has passed a restore drill.
+
+Provider references:
+
+- Neon project metadata/history retention: <https://api-docs.neon.tech/reference/getproject>
+- Neon point-in-time restore overview: <https://neon.com/docs/introduction/branch-restore>
+- PostgreSQL `pg_dump`: <https://www.postgresql.org/docs/current/app-pgdump.html>
+- PostgreSQL `pg_restore`: <https://www.postgresql.org/docs/current/app-pgrestore.html>

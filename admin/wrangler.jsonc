@@ -6,7 +6,7 @@
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true, "head_sampling_rate": 1 },
   "secrets": {
-    "required": ["DATABASE_URL", "ADMIN_ACTIONS_DATABASE_URL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "ALIEXPRESS_APP_KEY", "ALIEXPRESS_APP_SECRET"]
+    "required": ["DATABASE_URL", "ADMIN_ACTIONS_DATABASE_URL", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD", "ADMIN_FINANCE_SUBJECTS", "ALIEXPRESS_APP_KEY", "ALIEXPRESS_APP_SECRET"]
   },
   "vars": {
     "ALIEXPRESS_TRACKING_ID": "bot",

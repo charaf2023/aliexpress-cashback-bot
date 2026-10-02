@@ -9,3 +9,16 @@ dist/
 .env.*
 
 *.log
+
+# Database backup artifacts never belong in source control, encrypted or not.
+backups/
+*.dump
+*.backup
+*.dump.age
+*.backup.age
+*.dump.gpg
+*.backup.gpg
+
+# Private key material must remain in the operator's secret store.
+*.pem
+*.key

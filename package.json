@@ -14,6 +14,7 @@
     "admin:build": "vite build --config admin/vite.config.ts",
     "admin:typecheck": "tsc -p admin/tsconfig.json --noEmit",
     "admin:test": "vitest run admin",
+    "recovery:check": "node admin/scripts/recovery-check.mjs",
     "admin:deploy": "npm.cmd run admin:build && npx.cmd wrangler deploy --config admin/wrangler.jsonc"
   },
   "keywords": [],
@@ -22,7 +23,7 @@
   "dependencies": {
     "@neondatabase/serverless": "^1.1.0",
     "drizzle-orm": "^0.45.2",
-    "hono": "^4.13.1",
+    "hono": "4.13.7",
     "jose": "^6.2.9",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
@@ -38,6 +39,6 @@
     "typescript": "^7.0.2",
     "vite": "^8.2.1",
     "vitest": "^4.1.11",
-    "wrangler": "^4.120.1"
+    "wrangler": "4.147.0"
   }
 }
