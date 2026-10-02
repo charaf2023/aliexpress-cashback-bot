@@ -7,6 +7,7 @@ describe('admin exact USD display', () => {
   it('formats and rounds exact decimal strings without Number arithmetic', () => {
     expect(formatAdminUsd('0')).toBe('$0.00')
     expect(formatAdminUsd('421.349')).toBe('$421.35')
+    expect(formatAdminUsd('-12.345')).toBe('-$12.35')
     expect(formatAdminUsd('999999999999999999.995')).toBe('$1000000000000000000.00')
   })
 

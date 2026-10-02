@@ -23,6 +23,11 @@ describe('Phase 3C.7 static financial/security boundary', () => {
       '/api/admin/actions/funding/drafts',
       '/api/admin/actions/funding/:id/confirm',
       '/api/admin/actions/funding/:id/cancel',
+      '/api/admin/actions/expenses',
+      '/api/admin/actions/expenses/:expenseId/correct',
+      '/api/admin/actions/expenses/:expenseId/void',
+      '/api/admin/actions/expense-categories',
+      '/api/admin/actions/expense-categories/:categoryId',
       '/api/admin/actions/settings/minimum-withdrawal',
       '/api/admin/actions/settings/customer-share',
     ])

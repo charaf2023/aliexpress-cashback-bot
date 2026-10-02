@@ -25,7 +25,7 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
       const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean).map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
       return Object.fromEntries(fields.map((field, index) => {
         const value = values[index] ?? ''
-        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count','claim_count','provider_order_count','cashback_count','withdrawal_count','notification_count','notification_failed_count','active_conflict_count','customer_item_count','cashback_item_count','allocation_count','total','draft_count','stale_draft_count','blocked_draft_count','confirmed_last_30_days'].includes(field) ? Number(value) : ['present','mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review','awaiting_claims','pending_claims','pending_cashback_items','has_conflict','stale_lock','stale','blocked','has_open_conflict'].includes(field) ? value === 't' : value]
+        return [field, value === '' ? null : ['id','withdrawal_request_id','item_count','owner_mismatch_count','other_active_mapping_count','reserved_count','available_count','claim_count','provider_order_count','cashback_count','withdrawal_count','notification_count','notification_failed_count','active_conflict_count','customer_item_count','cashback_item_count','allocation_count','total','draft_count','stale_draft_count','blocked_draft_count','confirmed_last_30_days'].includes(field) ? Number(value) : ['present','enabled','mapped_total_matches','amounts_valid','payout_exists','legacy_supported_method','legacy_destination_complete','amount_valid','method_snapshot_valid','destination_snapshot_valid','financially_locked','needs_review','awaiting_claims','pending_claims','pending_cashback_items','has_conflict','stale_lock','stale','blocked','has_open_conflict'].includes(field) ? value === 't' : value]
       }))
     }) }
   },
@@ -35,6 +35,7 @@ import { inspectScheduledOrderWork } from '../../src/jobs/order-sync'
 import { deliverCustomerNotifications } from '../../src/notifications/service'
 import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupportSection, listOrders, listWithdrawals, listFunding } from './read-service'
 import { getOperationsOverview } from './operations-read-service'
+import { getBusinessAnalytics, listExpenseCategories, listExpenses } from './analytics-read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
 // loopback-only PostgreSQL cluster and applies the real forward migrations.
@@ -107,7 +108,8 @@ truncate public.users cascade;
 delete from public.affiliate_orders;
 truncate order_reconciliation_api.order_financial_reconciliation_reviews,
   order_reconciliation_api.order_financial_reconciliation_conflicts,
-  admin_actions_api.order_resync_attempts, admin_actions_api.admin_action_audit,
+  admin_actions_api.order_resync_attempts, admin_actions_api.business_expenses,
+  admin_actions_api.admin_action_audit,
   admin_actions_api.admin_action_idempotency;
 insert into public.users(id,telegram_user_id) values(1,'SYNTHETIC-USER-1'),(2,'SYNTHETIC-USER-2');
 insert into public.cashback_claims(id,order_id,user_id) values(1,'SYNTHETIC-ORDER-1',1);
@@ -1543,5 +1545,75 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       expect(result.limit).toBe(25)
       expect(result.total).toBeGreaterThanOrEqual(0)
     }
+  })
+  it('reads exact low-data business analytics and the seeded expense catalog',async()=>{
+    const period={preset:'30d' as const,start:'2026-09-01T00:00:00.000Z',end:'2026-10-01T00:00:00.000Z',previousStart:'2026-08-02T00:00:00.000Z',previousEnd:'2026-09-01T00:00:00.000Z',granularity:'day' as const,timezone:'UTC' as const}
+    const analytics=await getBusinessAnalytics(period,{DATABASE_URL:'local-fixture'})
+    expect(analytics.accountingBasis.realizedAffiliateCashAvailable).toBe(false)
+    expect(analytics.accountingBasis.realizedCashMessage).toContain('unavailable')
+    expect(analytics.kpis.operatingExpenses.value).toBe('0')
+    expect(analytics.revenueSeries).toHaveLength(30)
+    expect(analytics.withdrawals.methods).toEqual([])
+    const categories=await listExpenseCategories({DATABASE_URL:'local-fixture'})
+    expect(categories.items.map(item=>item.code)).toEqual(expect.arrayContaining(['infrastructure','marketing','payout_fees']))
+    const ledger=await listExpenses({page:1,limit:25},{DATABASE_URL:'local-fixture'})
+    expect(ledger.total).toBe(0)
+  })
+  it('creates, replays, corrects, voids, and aggregates expenses without destructive history',async()=>{
+    const infrastructure=query("select id from admin_actions_api.expense_categories where code='infrastructure';").output
+    const create=(key:string,name:string,amount:string,currency='USD',reporting=amount,rate='null',conversionDate='null',conversionNote='null')=>`set role admin_actions; select result_code||'|'||coalesce(expense_id::text,'') from admin_actions_api.create_business_expense(
+      '${name}',${infrastructure},'${amount}'::numeric,'${currency}','${reporting}'::numeric,${rate},${conversionDate},${conversionNote},
+      '2026-09-15T00:00:00Z'::timestamptz,null,null,'variable','monthly','Synthetic Vendor',null,null,null,null,
+      'Isolated fixture only','expense-finance-subject','finance@example.invalid','finance','expense-request-${key}','${key}',
+      'Record isolated integration fixture',true); reset role;`
+    const first=query(create('expense-create-key-0001','Cloudflare','12.34')).output
+    expect(first).toMatch(/^created\|\d+$/)
+    const firstId=first.split('|')[1]
+    expect(query(create('expense-create-key-0001','Cloudflare','12.34')).output).toBe(`duplicate|${firstId}`)
+    const corrected=query(`set role admin_actions; select result_code||'|'||expense_id::text from admin_actions_api.correct_business_expense(
+      ${firstId},'Cloudflare corrected',${infrastructure},'13.00','USD','13.00',null,null,null,'2026-09-15T00:00:00Z',null,null,
+      'variable','monthly','Synthetic Vendor',null,null,null,null,'Corrected isolated fixture','expense-finance-subject','finance@example.invalid','finance',
+      'expense-correct-request','expense-correct-key-001','Correct exact invoice amount',true); reset role;`).output
+    expect(corrected).toMatch(/^corrected\|\d+$/)
+    expect(query(`select status from admin_actions_api.business_expenses where id=${firstId};`).output).toBe('superseded')
+
+    const foreign=query(create('expense-create-key-0002','DZD service','2700','DZD','10','0.003703703704','\'2026-09-15\'::date','\'Manual invoice conversion\'')).output
+    expect(foreign).toMatch(/^created\|\d+$/)
+    const foreignId=foreign.split('|')[1]
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.void_business_expense(${foreignId},'expense-finance-subject','finance@example.invalid','finance','expense-void-request','expense-void-key-0001','Duplicate isolated invoice',true); reset role;`).output).toBe('voided')
+
+    const concurrent=create('expense-create-key-0003','Neon','5.00')
+    const results=await Promise.all([concurrentQuery(concurrent),concurrentQuery(concurrent)])
+    expect(results.sort()).toEqual(expect.arrayContaining([expect.stringMatching(/^created\|\d+$/),expect.stringMatching(/^duplicate\|\d+$/)]))
+    expect(query("select count(*) from admin_actions_api.business_expenses where idempotency_key='expense-create-key-0003';").output).toBe('1')
+
+    const period={preset:'30d' as const,start:'2026-09-01T00:00:00.000Z',end:'2026-10-01T00:00:00.000Z',previousStart:'2026-08-02T00:00:00.000Z',previousEnd:'2026-09-01T00:00:00.000Z',granularity:'day' as const,timezone:'UTC' as const}
+    const analytics=await getBusinessAnalytics(period,{DATABASE_URL:'local-fixture'})
+    expect(analytics.kpis.operatingExpenses.value).toBe('18.000000')
+    const ledger=await listExpenses({page:1,limit:25},{DATABASE_URL:'local-fixture'})
+    expect(ledger.items.filter(item=>item.status==='active')).toHaveLength(2)
+    expect(query("select count(*) from admin_actions_api.business_expenses where status in ('voided','superseded');").output).toBe('2')
+    expect(query("select has_table_privilege('admin_actions','admin_actions_api.business_expenses','INSERT,UPDATE,DELETE')||'|'||has_table_privilege('admin_readonly','admin_actions_api.business_expenses','INSERT,UPDATE,DELETE')||'|'||has_function_privilege('public','admin_actions_api.void_business_expense(integer,text,text,text,text,text,text,boolean)','EXECUTE');").output).toBe('false|false|false')
+
+    const raced=query(create('expense-create-key-0004','Race fixture','1.00')).output
+    const racedId=raced.split('|')[1]
+    const raceVoid=`set role admin_actions; select result_code from admin_actions_api.void_business_expense(${racedId},'expense-finance-subject','finance@example.invalid','finance','expense-race-void','expense-race-void-0001','Concurrent correction race',true); reset role;`
+    const raceCorrect=`set role admin_actions; select result_code from admin_actions_api.correct_business_expense(
+      ${racedId},'Race fixture corrected',${infrastructure},'1.25','USD','1.25',null,null,null,'2026-09-15T00:00:00Z',null,null,
+      'variable','none','Synthetic Vendor',null,null,null,null,'Corrected race fixture','expense-finance-subject','finance@example.invalid','finance',
+      'expense-race-correct','expense-race-correct-01','Concurrent void race',true); reset role;`
+    const raceResults=await Promise.all([concurrentQuery(raceVoid),concurrentQuery(raceCorrect)])
+    expect(raceResults.filter(result=>result==='voided'||result==='corrected')).toHaveLength(1)
+    expect(raceResults.filter(result=>result==='conflict')).toHaveLength(1)
+    expect(query(`select count(*) from admin_actions_api.business_expenses where id=${racedId} and status='active';`).output).toBe('0')
+
+    const categoryUpdatedAt=query(`select updated_at from admin_actions_api.expense_categories where id=${infrastructure};`).output
+    const disable=`set role admin_actions; select result_code from admin_actions_api.update_expense_category(${infrastructure},'Infrastructure',false,'${categoryUpdatedAt}'::timestamptz,'expense-finance-subject','finance@example.invalid','finance','category-disable-race','category-disable-race-01','Disable isolated category',true); reset role;`
+    const createDuringDisable=create('expense-create-key-0005','Disable race','2.00')
+    const categoryRace=await Promise.all([concurrentQuery(disable),concurrentQuery(createDuringDisable)])
+    expect(categoryRace[0]).toBe('updated')
+    expect(categoryRace[1]).toMatch(/^(?:created\|\d+|category_unavailable\|)$/)
+    expect(query(`select enabled from admin_actions_api.expense_categories where id=${infrastructure};`).output).toBe('f')
+    expect(query(create('expense-create-key-0006','Blocked after disable','2.00')).output).toBe('category_unavailable|')
   })
 })

@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm'
 import {
+  type AnyPgColumn,
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -534,6 +536,81 @@ export const withdrawalAllocationFailureEvents = adminActionsApi.table(
   ],
 )
 
+export const expenseCategories = adminActionsApi.table(
+  'expense_categories',
+  {
+    id: serial('id').primaryKey(),
+    code: text('code').notNull().unique(),
+    displayName: text('display_name').notNull(),
+    enabled: boolean('enabled').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByEmail: text('created_by_email'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedBySubject: text('updated_by_subject').notNull(),
+    updatedByEmail: text('updated_by_email'),
+  },
+  (table) => [
+    check('expense_categories_code_valid', sql`${table.code} ~ '^[a-z][a-z0-9_]{1,49}$'`),
+    check('expense_categories_display_name_valid', sql`length(btrim(${table.displayName})) between 2 and 80`),
+    index('expense_categories_enabled_name_idx').on(table.enabled, table.displayName, table.id),
+  ],
+)
+
+export const businessExpenses = adminActionsApi.table(
+  'business_expenses',
+  {
+    id: serial('id').primaryKey(),
+    expenseName: text('expense_name').notNull(),
+    categoryId: integer('category_id').notNull().references(() => expenseCategories.id),
+    amount: numeric('amount', { mode: 'string', precision: 24, scale: 6 }).notNull(),
+    currency: text('currency').notNull(),
+    reportingAmountUsd: numeric('reporting_amount_usd', { mode: 'string', precision: 24, scale: 6 }).notNull(),
+    exchangeRateToUsd: numeric('exchange_rate_to_usd', { mode: 'string', precision: 30, scale: 12 }),
+    conversionDate: date('conversion_date'),
+    conversionSourceNote: text('conversion_source_note'),
+    incurredAt: timestamp('incurred_at', { withTimezone: true }).notNull(),
+    servicePeriodStart: date('service_period_start'),
+    servicePeriodEnd: date('service_period_end'),
+    expenseType: text('expense_type').notNull(),
+    recurrenceType: text('recurrence_type').default('none').notNull(),
+    vendor: text('vendor'),
+    campaignName: text('campaign_name'),
+    marketingChannel: text('marketing_channel'),
+    relatedWithdrawalId: integer('related_withdrawal_id').references(() => withdrawalRequests.id),
+    relatedAllocationId: integer('related_allocation_id').references(() => withdrawalPayoutAllocations.id),
+    notes: text('notes'),
+    status: text('status').default('active').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    createdBySubject: text('created_by_subject').notNull(),
+    createdByEmail: text('created_by_email'),
+    creationReason: text('creation_reason').notNull(),
+    requestId: text('request_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    voidedAt: timestamp('voided_at', { withTimezone: true }),
+    voidedBySubject: text('voided_by_subject'),
+    voidedByEmail: text('voided_by_email'),
+    voidReason: text('void_reason'),
+    supersedesExpenseId: integer('supersedes_expense_id').references((): AnyPgColumn => businessExpenses.id),
+  },
+  (table) => [
+    check('business_expenses_amount_valid', sql`${table.amount} > 0`),
+    check('business_expenses_reporting_amount_valid', sql`${table.reportingAmountUsd} > 0`),
+    check('business_expenses_currency_valid', sql`${table.currency} ~ '^[A-Z]{3,12}$'`),
+    check('business_expenses_type_valid', sql`${table.expenseType} in ('fixed','variable','one_time')`),
+    check('business_expenses_recurrence_valid', sql`${table.recurrenceType} in ('none','monthly','yearly','variable')`),
+    check('business_expenses_status_valid', sql`${table.status} in ('active','voided','superseded')`),
+    check('business_expenses_service_period_valid', sql`${table.servicePeriodEnd} is null or ${table.servicePeriodStart} is not null and ${table.servicePeriodEnd} >= ${table.servicePeriodStart}`),
+    check('business_expenses_exchange_rate_valid', sql`(${table.currency} = 'USD' and ${table.exchangeRateToUsd} is null) or (${table.currency} <> 'USD' and ${table.exchangeRateToUsd} > 0 and ${table.conversionDate} is not null and length(btrim(${table.conversionSourceNote})) between 3 and 500)`),
+    uniqueIndex('business_expenses_actor_idempotency_unique').on(table.createdBySubject, table.idempotencyKey),
+    uniqueIndex('business_expenses_supersedes_unique').on(table.supersedesExpenseId).where(sql`${table.supersedesExpenseId} is not null`),
+    index('business_expenses_incurred_active_idx').on(table.incurredAt, table.id).where(sql`${table.status} = 'active'`),
+    index('business_expenses_category_incurred_idx').on(table.categoryId, table.incurredAt, table.id),
+    index('business_expenses_withdrawal_idx').on(table.relatedWithdrawalId).where(sql`${table.relatedWithdrawalId} is not null`),
+    index('business_expenses_allocation_idx').on(table.relatedAllocationId).where(sql`${table.relatedAllocationId} is not null`),
+  ],
+)
+
 export const withdrawalPayouts = pgTable(
   'withdrawal_payouts',
   {
@@ -649,4 +726,8 @@ export type NewWithdrawalPayout = typeof withdrawalPayouts.$inferInsert
 export type CustomerNotificationOutbox = typeof customerNotificationOutbox.$inferSelect
 export type NewCustomerNotificationOutbox = typeof customerNotificationOutbox.$inferInsert
 export type NotificationAcknowledgement = typeof notificationAcknowledgements.$inferSelect
+export type ExpenseCategory = typeof expenseCategories.$inferSelect
+export type NewExpenseCategory = typeof expenseCategories.$inferInsert
+export type BusinessExpense = typeof businessExpenses.$inferSelect
+export type NewBusinessExpense = typeof businessExpenses.$inferInsert
 export type NewNotificationAcknowledgement = typeof notificationAcknowledgements.$inferInsert

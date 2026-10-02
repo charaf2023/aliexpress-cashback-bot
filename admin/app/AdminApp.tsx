@@ -8,6 +8,7 @@ import { BusinessSettingsPanel } from './BusinessSettingsPanel'
 import { OrderResyncAction } from './OrderResyncAction'
 import { FinancialReconciliationActions } from './FinancialReconciliationActions'
 import { OperationsPage } from './OperationsPage'
+import { AnalyticsPage } from './AnalyticsPage'
 import {
   WithdrawalAllocationsPanel,
   type WithdrawalAllocationSummaryView,
@@ -15,7 +16,6 @@ import {
 } from './WithdrawalAllocationsPanel'
 import {
   ADMIN_TIME_ZONE_LABEL,
-  ANALYTICS_CASHBACK_SCOPE_LABEL,
   DASHBOARD_PARENT_CLAIMS_LABEL,
   EMPTY_VALUE,
   MIDDLE_DOT,
@@ -633,32 +633,6 @@ function NotificationDetailPage(){
         {data.items.map((entry)=><tr key={entry.requestId}><td>{formatAdminDate(entry.occurredAt)}</td><td>{entry.actionType}</td><td>{entry.actor}</td><td>{entry.actorRole}</td><td>{entry.outcome}</td><td>{entry.reason}</td><td>{entry.beforeState??EMPTY_VALUE}</td><td>{entry.afterState??EMPTY_VALUE}</td><td>{entry.requestId}</td></tr>)}
       </DataTable>}</AsyncState>
     </section>
-  </>
-}
-
-interface AnalyticsData{customers:number;parentOrders:number;cashbackByState:Array<{state:string;countAllCurrencies:number;usdItemCount:number;amountUsd:string}>;withdrawalsByState:Array<{status:string;count:number;amountUsd:string}>}
-function AnalyticsPage(){
-  const state=useApi<AnalyticsData>('/api/admin/analytics')
-  return <>
-    <PageHeading title="Analytics" description="Basic operational totals without profitability or currency-conversion assumptions."/>
-    <AsyncState state={state}>{(data)=><>
-      <div className="metric-grid analytics-summary">
-        <article className="metric-card"><span>Total Customers</span><strong>{data.customers}</strong><small>All customer accounts</small></article>
-        <article className="metric-card"><span>{DASHBOARD_PARENT_CLAIMS_LABEL}</span><strong>{data.parentOrders}</strong><small>All claim lifecycle states</small></article>
-      </div>
-      <div className="analytics-grid">
-        <section className="status-panel block">
-          <h2>Cashback items by state</h2>
-          <p className="scope-note">{ANALYTICS_CASHBACK_SCOPE_LABEL}</p>
-          {data.cashbackByState.length===0?<InlineEmpty text="No cashback items are available for analytics."/>:data.cashbackByState.map((row)=><div className="summary-row" key={row.state}><span><Badge domain="cashback" value={row.state}/> {MIDDLE_DOT} {row.countAllCurrencies} items ({row.usdItemCount} USD)</span><strong>{usd(row.amountUsd)}</strong></div>)}
-        </section>
-        <section className="status-panel block">
-          <h2>Withdrawals by state</h2>
-          <p className="scope-note">Counts and monetary totals use USD withdrawal requests.</p>
-          {data.withdrawalsByState.length===0?<InlineEmpty text="No withdrawals are available for analytics."/>:data.withdrawalsByState.map((row)=><div className="summary-row" key={row.status}><span><Badge domain="withdrawal" value={row.status}/> {MIDDLE_DOT} {row.count}</span><strong>{usd(row.amountUsd)}</strong></div>)}
-        </section>
-      </div>
-    </>}</AsyncState>
   </>
 }
 

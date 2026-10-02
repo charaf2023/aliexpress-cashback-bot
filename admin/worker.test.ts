@@ -13,6 +13,11 @@ vi.mock('./server/read-service', async (importOriginal) => ({
 }))
 
 vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn(async () => ({ result_code: 'retry_scheduled', resulting_status: 'pending', resulting_attempt_count: 3 })) }))
+vi.mock('./server/analytics-read-service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./server/analytics-read-service')>(),
+  listExpenses:vi.fn(async(input:{page:number;limit:number})=>({items:[],page:input.page,limit:input.limit,total:0})),
+  listExpenseCategories:vi.fn(async()=>({items:[]})),
+}))
 vi.mock('./server/financial-reconciliation-read-service',()=>({
   listFinancialReconciliationConflicts:vi.fn(async()=>({items:[],page:1,limit:25,total:0,metrics:{openCount:0,oldestOpenAt:null,detectedLast24Hours:0,staleThresholdHours:72}})),
   getFinancialReconciliationConflict:vi.fn(async(id:number)=>id===8?({id:8,reviewStatus:'open'}):null),
@@ -38,6 +43,7 @@ const env = {
 
 const verified = async () => ({ email: 'staff@example.test', subject: 'staff', groups: ['read_only'], issuedAt: null })
 const support = async () => ({ email: 'support@example.test', subject: 'support', groups: ['support'], issuedAt: null })
+const finance = async () => ({ email: 'finance@example.test', subject: 'finance', groups: ['finance'], issuedAt: null })
 
 describe('admin Worker hardening', () => {
   it('validates supported filters and pagination without passing arbitrary states', () => {
@@ -124,6 +130,24 @@ describe('admin Worker hardening', () => {
     expect(denied.status).toBe(403)
     const missing = await createAdminApp(support).request('https://admin.test/api/admin/actions/notifications/1/retry', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': 'test-token', 'content-type': 'application/json' }, body: JSON.stringify({ idempotencyKey: 'request-1234567890', reason: 'safe reason' }) }, env)
     expect(missing.status).toBe(403)
+  })
+
+  it('keeps profit analytics and expense mutations Finance-only',async()=>{
+    const headers={'Cf-Access-Jwt-Assertion':'test-token'}
+    expect((await createAdminApp(verified).request('https://admin.test/api/admin/analytics?preset=30d',{headers},env)).status).toBe(403)
+    expect((await createAdminApp(support).request('https://admin.test/api/admin/expenses?page=1&limit=25',{headers},env)).status).toBe(403)
+    const missingProtection=await createAdminApp(finance).request('https://admin.test/api/admin/actions/expenses',{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'},env)
+    expect(missingProtection.status).toBe(403)
+    await expect(missingProtection.json()).resolves.toEqual({error:'origin_required'})
+  })
+
+  it('serves the exact default expense-ledger UI request with a legitimate zero-row page',async()=>{
+    const response=await createAdminApp(finance).request(
+      'https://admin.test/api/admin/expenses?page=1&limit=100&status=active',
+      {headers:{'Cf-Access-Jwt-Assertion':'test-token'}},env,
+    )
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({items:[],page:1,limit:100,total:0})
   })
 
   it('returns safe notification detail and audit data through Access-protected GET routes', async () => {

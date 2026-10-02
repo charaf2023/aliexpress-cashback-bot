@@ -18,7 +18,7 @@ describe('Phase 3C.14 allocation reconciliation safety boundary', () => {
     const literalRoutes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(literalRoutes.filter(route => route.includes('/allocations/:allocationId/mark-paid-')))
       .toHaveLength(2)
-    expect(literalRoutes).toHaveLength(17)
+    expect(literalRoutes).toHaveLength(22)
     expect(literalRoutes.filter(route => route.endsWith('/allocations/:allocationId/mark-failed'))).toHaveLength(1)
     expect(literalRoutes.filter(route => route.endsWith('/allocations/:allocationId/retry'))).toHaveLength(1)
     expect(literalRoutes.filter(route => route.endsWith('/withdrawals/:withdrawalId/finalize-paid'))).toHaveLength(1)

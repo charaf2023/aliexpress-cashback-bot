@@ -20,8 +20,8 @@ describe('Phase 3C.11 static security boundary', () => {
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-mobile',
     )
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
-    // Eight literal routes plus four generated configuration routes.
-    expect(literalRoutes).toHaveLength(17)
+    // The established routes plus five Finance-only expense ledger routes.
+    expect(literalRoutes).toHaveLength(22)
     expect(worker).toContain("for (const operation of ['create', 'update'] as const)")
     expect(worker).toContain("for (const enabled of [true, false] as const)")
   })

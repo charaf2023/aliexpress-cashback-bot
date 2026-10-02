@@ -32,9 +32,16 @@ import {
   reviewFinancialReconciliationConflict,
 } from './server/financial-reconciliation-actions'
 import { cancelFundingDraft, confirmFundingReceived, createFundingDraft, parseCancelFundingBody, parseConfirmFundingBody, parseCreateFundingDraftBody } from './server/funding-actions'
+import { parseAnalyticsPeriod } from './server/analytics-query'
+import { getBusinessAnalytics, listExpenseCategories, listExpenses, type ExpenseListInput } from './server/analytics-read-service'
+import {
+  correctExpense, createExpense, createExpenseCategory, parseCreateExpenseCategory,
+  parseExpenseMutation, parseUpdateExpenseCategory, parseVoidExpense,
+  updateExpenseCategory, voidExpense,
+} from './server/expense-actions'
 import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
-  getAnalytics, getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
+  getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
   getUserDetail, getWithdrawalDetail, listFunding, listNotifications,
   listOrders, listUsers, listWithdrawals, listWithdrawalPaymentMethods, listFundingCandidates,
   CUSTOMER_SUPPORT_SECTIONS, listCustomerSupportSection,
@@ -57,13 +64,15 @@ interface PageOptions {
   allowOrderFilters?: boolean
 }
 
+export const ADMIN_PAGE_MAX_LIMIT = 100
+
 export function parsePageInput(url: URL, options: PageOptions = {}): PageInput | null {
   const pageText = url.searchParams.get('page') ?? '1'
   const limitText = url.searchParams.get('limit') ?? '25'
   if (!/^\d+$/.test(pageText) || !/^\d+$/.test(limitText)) return null
   const page = Number(pageText)
   const limit = Number(limitText)
-  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) return null
+  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 || limit > ADMIN_PAGE_MAX_LIMIT) return null
   if (!Number.isSafeInteger((page - 1) * limit)) return null
   const search = url.searchParams.get('search')?.trim()
   if (search && (!options.allowSearch || search.length > 64)) return null
@@ -107,6 +116,28 @@ function positiveId(value: string): number | null {
   if (!/^[1-9]\d*$/.test(value)) return null
   const id = Number(value)
   return Number.isSafeInteger(id) ? id : null
+}
+
+export const EXPENSE_LIST_MAX_LIMIT = ADMIN_PAGE_MAX_LIMIT
+export const EXPENSE_LIST_STATUSES = ['active','voided','superseded'] as const
+export const EXPENSE_LIST_TYPES = ['fixed','variable','one_time'] as const
+
+export function parseExpenseListInput(url: URL): ExpenseListInput | null {
+  const page = parsePageInput(url, { allowSearch: true, statuses: EXPENSE_LIST_STATUSES })
+  if (!page) return null
+  const startText = url.searchParams.get('start')
+  const endText = url.searchParams.get('end')
+  const asIso = (value: string | null) => value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00.000Z` : value ? null : undefined
+  const start = asIso(startText), end = asIso(endText)
+  if (start === null || end === null || (start && end && start >= end)) return null
+  const category = url.searchParams.get('category')?.trim()
+  const expenseType = url.searchParams.get('type')?.trim()
+  const status = page.status
+  const campaign = url.searchParams.get('campaign')?.trim()
+  if (category && !/^[a-z][a-z0-9_]{1,49}$/.test(category)) return null
+  if (expenseType && !EXPENSE_LIST_TYPES.includes(expenseType as typeof EXPENSE_LIST_TYPES[number])) return null
+  if (campaign && (campaign.length > 120 || /[\u0000-\u001f\u007f]/.test(campaign))) return null
+  return { page:page.page,limit:page.limit,...(page.search?{search:page.search}:{}),...(start?{start}:{}),...(end?{end}:{}),...(category?{category}:{}),...(expenseType?{expenseType}:{}),...(status?{status}:{}),...(campaign?{campaign}:{}) }
 }
 
 export function createAdminApp(
@@ -1107,8 +1138,93 @@ export function createAdminApp(
     }
   })
   app.get('/api/admin/analytics', async (c) => {
-    try { return c.json(await getAnalytics(c.env)) }
+    if (!hasCapability(c.get('actionActor'),'business_analytics_view')) return c.json({error:'forbidden'},403)
+    const period=parseAnalyticsPeriod(new URL(c.req.url))
+    if(!period)return c.json({error:'invalid_request'},400)
+    try { return c.json({...await getBusinessAnalytics(period,c.env),canManageExpenses:hasCapability(c.get('actionActor'),'expense_manage')}) }
     catch { console.error('Admin analytics read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/expenses', async (c) => {
+    if (!hasCapability(c.get('actionActor'),'business_analytics_view')) return c.json({error:'forbidden'},403)
+    const input=parseExpenseListInput(new URL(c.req.url))
+    if(!input)return c.json({error:'invalid_request'},400)
+    try{return c.json(await listExpenses(input,c.env))}catch{return c.json({error:'unavailable'},503)}
+  })
+  app.get('/api/admin/expense-categories', async (c) => {
+    if (!hasCapability(c.get('actionActor'),'business_analytics_view')) return c.json({error:'forbidden'},403)
+    try{return c.json({...await listExpenseCategories(c.env),canManage:hasCapability(c.get('actionActor'),'expense_manage')})}
+    catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/actions/expenses', async (c) => {
+    const actor=c.get('actionActor')
+    if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
+    if(!http.ok)return c.json({error:http.error},403)
+    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
+    let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseExpenseMutation(body);if(!parsed)return c.json({error:'invalid_request'},400)
+    try{
+      const result=await createExpense({...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId:crypto.randomUUID()},c.env)
+      if(result.resultCode==='category_unavailable'||result.resultCode==='linked_entity_not_found')return c.json({error:result.resultCode},409)
+      return result.resultCode==='created'?c.json({status:result.resultCode,expenseId:result.expenseId},201):c.json({status:result.resultCode,expenseId:result.expenseId})
+    }catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/actions/expenses/:expenseId/correct', async (c) => {
+    const actor=c.get('actionActor'),expenseId=positiveId(c.req.param('expenseId'))
+    if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
+    if(!expenseId)return c.json({error:'invalid_request'},400)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
+    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
+    let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseExpenseMutation(body);if(!parsed)return c.json({error:'invalid_request'},400)
+    try{
+      const result=await correctExpense(expenseId,{...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId:crypto.randomUUID()},c.env)
+      if(result.resultCode==='not_found')return c.json({error:'not_found'},404)
+      if(['conflict','category_unavailable','linked_entity_not_found'].includes(result.resultCode))return c.json({error:result.resultCode},409)
+      return c.json({status:result.resultCode,expenseId:result.expenseId})
+    }catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/actions/expenses/:expenseId/void', async (c) => {
+    const actor=c.get('actionActor'),expenseId=positiveId(c.req.param('expenseId'))
+    if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
+    if(!expenseId)return c.json({error:'invalid_request'},400)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
+    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
+    let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseVoidExpense(body);if(!parsed)return c.json({error:'invalid_request'},400)
+    try{
+      const result=await voidExpense(expenseId,{...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId:crypto.randomUUID()},c.env)
+      if(result.resultCode==='not_found')return c.json({error:'not_found'},404)
+      if(result.resultCode==='conflict')return c.json({error:'conflict'},409)
+      return c.json({status:result.resultCode,expenseId:result.expenseId,voidedAt:result.voidedAt})
+    }catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/actions/expense-categories', async (c) => {
+    const actor=c.get('actionActor');if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
+    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
+    let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseCreateExpenseCategory(body);if(!parsed)return c.json({error:'invalid_request'},400)
+    try{
+      const result=await createExpenseCategory({...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId:crypto.randomUUID()},c.env)
+      if(result.resultCode==='conflict')return c.json({error:'conflict'},409)
+      return result.resultCode==='created'?c.json({status:result.resultCode,categoryId:result.categoryId},201):c.json({status:result.resultCode,categoryId:result.categoryId})
+    }catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/actions/expense-categories/:categoryId', async (c) => {
+    const actor=c.get('actionActor'),categoryId=positiveId(c.req.param('categoryId'))
+    if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
+    if(!categoryId)return c.json({error:'invalid_request'},400)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
+    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
+    let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
+    const parsed=parseUpdateExpenseCategory(body);if(!parsed)return c.json({error:'invalid_request'},400)
+    try{
+      const result=await updateExpenseCategory(categoryId,{...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId:crypto.randomUUID()},c.env)
+      if(result.resultCode==='not_found')return c.json({error:'not_found'},404)
+      if(result.resultCode==='stale')return c.json({error:'conflict'},409)
+      return c.json({status:result.resultCode,categoryId:result.categoryId,updatedAt:result.updatedAt})
+    }catch{return c.json({error:'unavailable'},503)}
   })
   app.get('/api/admin/settings', async (c) => {
     try { return c.json({ ...(await getReadOnlySettings(c.env)), canManage: hasCapability(c.get('actionActor'),'business_settings_manage') }) }

@@ -6,16 +6,18 @@ export const DASHBOARD_PARENT_CLAIMS_LABEL = 'Parent Cashback Claims'
 export const ANALYTICS_CASHBACK_SCOPE_LABEL =
   `Counts include all currencies ${MIDDLE_DOT} monetary totals are USD only`
 
-const EXACT_DECIMAL = /^(\d+)(?:\.(\d+))?$/
+const EXACT_DECIMAL = /^(-?)(\d+)(?:\.(\d+))?$/
 
 export function formatAdminUsd(value: string | null | undefined): string {
   if (!value) return '$0.00'
   const match = EXACT_DECIMAL.exec(value)
   if (!match) return EMPTY_VALUE
-  const fraction = match[2] ?? ''
-  let cents = BigInt(match[1]) * 100n + BigInt(fraction.slice(0, 2).padEnd(2, '0'))
+  const negative = match[1] === '-'
+  const fraction = match[3] ?? ''
+  let cents = BigInt(match[2]) * 100n + BigInt(fraction.slice(0, 2).padEnd(2, '0'))
   if ((fraction[2] ?? '0') >= '5') cents += 1n
-  return `$${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`
+  const formatted = `$${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`
+  return negative && cents !== 0n ? `-${formatted}` : formatted
 }
 
 export function formatAdminAmount(
