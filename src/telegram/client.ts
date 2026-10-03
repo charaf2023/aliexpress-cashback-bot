@@ -1,6 +1,8 @@
 import type {
-  TelegramInlineKeyboardMarkup,
+  TelegramChatMember,
+  TelegramForumTopic,
   TelegramMessage,
+  TelegramReplyMarkup,
   TelegramUser,
 } from './types'
 
@@ -47,6 +49,14 @@ interface TelegramApiResponse<T> {
 
 export interface TelegramClient {
   getMe(): Promise<TelegramUser>
+  getChatMember(
+    chatId: string | number | bigint,
+    userId: string | number | bigint,
+  ): Promise<TelegramChatMember>
+  createForumTopic(
+    chatId: string | number | bigint,
+    name: string,
+  ): Promise<TelegramForumTopic>
   sendMessage(
     chatId: string | number | bigint,
     text: string,
@@ -56,7 +66,8 @@ export interface TelegramClient {
 }
 
 export interface TelegramSendMessageOptions {
-  replyMarkup?: TelegramInlineKeyboardMarkup
+  replyMarkup?: TelegramReplyMarkup
+  messageThreadId?: number
 }
 
 function requireTelegramBotToken(value: string | undefined): string {
@@ -83,7 +94,7 @@ function isTelegramApiResponse<T>(
 
 async function callTelegram<T>(
   token: string,
-  method: 'getMe' | 'sendMessage' | 'answerCallbackQuery',
+  method: 'getMe' | 'getChatMember' | 'createForumTopic' | 'sendMessage' | 'answerCallbackQuery',
   payload?: Record<string, unknown>,
 ): Promise<T> {
   let response: Response
@@ -155,6 +166,34 @@ export function createTelegramClient(env: TelegramEnv): TelegramClient {
 
   return {
     getMe: () => callTelegram<TelegramUser>(token, 'getMe'),
+    getChatMember: (chatId, userId) => {
+      const normalizedChatId = String(chatId).trim()
+      const normalizedUserId = String(userId).trim()
+      if (normalizedChatId.length === 0 || normalizedUserId.length === 0) {
+        throw new TelegramClientError(
+          'configuration',
+          'A Telegram chat ID and user ID are required.',
+        )
+      }
+      return callTelegram<TelegramChatMember>(token, 'getChatMember', {
+        chat_id: normalizedChatId,
+        user_id: normalizedUserId,
+      })
+    },
+    createForumTopic: (chatId, name) => {
+      const normalizedChatId = String(chatId).trim()
+      const normalizedName = name.trim()
+      if (normalizedChatId.length === 0 || normalizedName.length < 1 || normalizedName.length > 128) {
+        throw new TelegramClientError(
+          'configuration',
+          'A Telegram support chat ID and valid topic name are required.',
+        )
+      }
+      return callTelegram<TelegramForumTopic>(token, 'createForumTopic', {
+        chat_id: normalizedChatId,
+        name: normalizedName,
+      })
+    },
     sendMessage: (chatId, text, options) => {
       const normalizedChatId = String(chatId).trim()
       if (normalizedChatId.length === 0) {
@@ -176,6 +215,9 @@ export function createTelegramClient(env: TelegramEnv): TelegramClient {
         text,
         ...(options?.replyMarkup
           ? { reply_markup: options.replyMarkup }
+          : {}),
+        ...(options?.messageThreadId
+          ? { message_thread_id: options.messageThreadId }
           : {}),
       })
     },

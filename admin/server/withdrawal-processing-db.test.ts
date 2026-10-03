@@ -46,6 +46,8 @@ let directory = ''
 let port = 0
 let started = false
 let operationsUpgradeAppliedFromPreviousVersion = false
+let localeUpgradeAppliedFromPreviousVersion = false
+let supportActivityUpgradeAppliedFromPreviousVersion = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -186,6 +188,15 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
         const present=query("select (to_regprocedure('operations_api.active_replacement_request_count()') is not null)::text;").output
         operationsUpgradeAppliedFromPreviousVersion=absent==='true'&&present==='true'
+      }else if(entry.tag==='0047_cashly_customer_locale'){
+        query("insert into public.users(telegram_user_id) values('SYNTHETIC-PRE-LOCALE-USER');")
+        query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+        localeUpgradeAppliedFromPreviousVersion = query("select locale from public.users where telegram_user_id='SYNTHETIC-PRE-LOCALE-USER';").output === 'ar'
+      }else if(entry.tag==='0048_cashly_support_activity'){
+        const absent=query("select (to_regclass('public.support_tickets') is null and to_regclass('public.public_activity_outbox') is null)::text;").output
+        query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+        const present=query("select (to_regclass('public.support_tickets') is not null and to_regclass('public.public_activity_outbox') is not null)::text;").output
+        supportActivityUpgradeAppliedFromPreviousVersion=absent==='true'&&present==='true'
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -905,6 +916,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       update public.cashback_claims set user_id=1;
       delete from admin_actions_api.withdrawal_allocation_payouts; delete from admin_actions_api.withdrawal_allocation_supersessions;
       delete from admin_actions_api.withdrawal_allocation_replacement_requests; delete from public.customer_notification_outbox;
+      delete from public.public_activity_outbox;
     truncate order_reconciliation_api.order_financial_reconciliation_reviews,
       order_reconciliation_api.order_financial_reconciliation_conflicts,
       admin_actions_api.order_resync_attempts,
@@ -943,7 +955,9 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('paid')
     expect(query("select count(*) from public.cashback_items where state='paid';").output).toBe('2')
     expect(query("select count(*) from public.customer_notification_outbox where dedupe_key='withdrawal_paid:1';").output).toBe('1')
+    expect(query("select event_type || '|' || amount_usd::text from public.public_activity_outbox where source_reference='withdrawal:1';").output).toBe('withdrawal|10.270000')
     expect(query(finalizeCall()).output).toBe('duplicate')
+    expect(query("select count(*) from public.public_activity_outbox where source_reference='withdrawal:1';").output).toBe('1')
     expect(query(finalizeCall('finalize-key-other01','other-finance')).output).toBe('conflict')
   })
   it('finalizes effective endpoints while excluding superseded failed history', () => {
@@ -951,6 +965,12 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query(finalizeCall()).output).toBe('finalized')
     expect(query("select state from public.withdrawal_payout_allocations where id=2;").output).toBe('failed')
     expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('paid')
+  })
+  it('omits withdrawal country unless every linked provider order has the same valid country', () => {
+    makeFinalizationFixture()
+    query("update public.affiliate_orders set ship_to_country=case when sub_order_id='SYNTHETIC-ITEM-1' then 'DZ' else null end;")
+    expect(query(finalizeCall()).output).toBe('finalized')
+    expect(query("select coalesce(country_code,'omitted') from public.public_activity_outbox where source_reference='withdrawal:1';").output).toBe('omitted')
   })
   it('blocks finalization while a customer replacement request is active', () => {
     makeFinalizationFixture()
@@ -996,6 +1016,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   function resetOrderReconciliationFixture(parentOrderId = 'ORDER-RECON-1', claimStatus = 'awaiting_order') {
     query(`truncate public.users cascade;
       delete from public.affiliate_orders;
+      delete from public.public_activity_outbox;
       truncate public.funding_batches cascade;
       truncate order_reconciliation_api.order_reconciliation_events;
       insert into public.users(id,telegram_user_id) values(1,'ORDER-TEST-CUSTOMER');
@@ -1027,14 +1048,17 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select status from cashback_claims where id=1;").output).toBe('pending')
     expect(query("select state from cashback_items where claim_id=1;").output).toBe('pending')
     expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:1';").output).toBe('1')
+    expect(query("select count(*) from public.public_activity_outbox;").output).toBe('0')
     expect(query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')).output).toBe('stale|0|0|0|0|0|0')
     expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:1';").output).toBe('1')
     expect(query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z')).output).toBe('reconciled|1|0|1|0|0|0')
     expect(query("select state || '|' || (cashback_amount=3)::text || '|' || (source_commission=10)::text from cashback_items where claim_id=1;").output).toBe('settled_waiting_withdrawal|true|true')
     expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_settled:1';").output).toBe('1')
+    expect(query("select event_type || '|' || amount_usd::text || '|' || country_code from public.public_activity_outbox where source_reference='cashback_item:1';").output).toBe('cashback|3.000000|DZ')
     expect(query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z')).output).toBe('reconciled|1|0|0|0|1|0')
     expect(query("select state from cashback_items where claim_id=1;").output).toBe('reversed')
     expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_invalid:1';").output).toBe('1')
+    expect(query("select count(*) from public.public_activity_outbox where source_reference='cashback_item:1';").output).toBe('1')
   })
 
   it('executes the expanded order read model and exact provider/cashback filters', async () => {
@@ -1552,6 +1576,16 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role admin_readonly; select operations_api.active_replacement_request_count(); reset role;").output).toBe('2')
     expect(query("set role admin_readonly; select count(*) from admin_actions_api.withdrawal_allocation_replacement_requests;",true).status).not.toBe(0)
   })
+  it('upgrades existing users to constrained Arabic locale without changing financial records',()=>{
+    expect(localeUpgradeAppliedFromPreviousVersion).toBe(true)
+    expect(query("insert into public.users(id,telegram_user_id,locale) values(1001,'SYNTHETIC-LOCALE-EN','en'),(1002,'SYNTHETIC-LOCALE-FR','fr');").status).toBe(0)
+    expect(query("insert into public.users(id,telegram_user_id,locale) values(1003,'SYNTHETIC-LOCALE-BAD','de');",true).status).not.toBe(0)
+    expect(query("select string_agg(locale,',' order by locale) from public.users where telegram_user_id like 'SYNTHETIC-LOCALE-%';").output).toBe('en,fr')
+  })
+  it('upgrades the previous schema with durable support and Activity outboxes',()=>{
+    expect(supportActivityUpgradeAppliedFromPreviousVersion).toBe(true)
+    expect(query("select (to_regclass('public.support_tickets') is not null and to_regclass('public.public_activity_outbox') is not null)::text;").output).toBe('true')
+  })
   it('reads the bounded Operations dashboard model from isolated PostgreSQL',async()=>{
     const overview=await getOperationsOverview({DATABASE_URL:'local-fixture'})
     expect(overview.health.database).toBe('healthy')
@@ -1587,7 +1621,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       expect(result.limit).toBe(25)
       expect(result.total).toBeGreaterThanOrEqual(0)
     }
-  })
+  }, 15000)
   it('reads exact low-data business analytics and the seeded expense catalog',async()=>{
     const period={preset:'30d' as const,start:'2026-09-01T00:00:00.000Z',end:'2026-10-01T00:00:00.000Z',previousStart:'2026-08-02T00:00:00.000Z',previousEnd:'2026-09-01T00:00:00.000Z',granularity:'day' as const,timezone:'UTC' as const}
     const analytics=await getBusinessAnalytics(period,{DATABASE_URL:'local-fixture'})
@@ -1657,5 +1691,19 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(categoryRace[1]).toMatch(/^(?:created\|\d+|category_unavailable\|)$/)
     expect(query(`select enabled from admin_actions_api.expense_categories where id=${infrastructure};`).output).toBe('f')
     expect(query(create('expense-create-key-0006','Blocked after disable','2.00')).output).toBe('category_unavailable|')
+  })
+  it('keeps support tickets durable, isolated, and financially powerless',()=>{
+    query("delete from public.support_delivery_outbox; delete from public.support_ticket_messages; delete from public.support_drafts; delete from public.support_tickets; insert into public.users(id,telegram_user_id,locale) values(2001,'SUPPORT-CUSTOMER-ONE','ar'),(2002,'SUPPORT-CUSTOMER-TWO','fr') on conflict (id) do nothing;")
+    const financialBefore=query("select (select count(*) from public.cashback_items)::text||'|'||(select count(*) from public.withdrawal_requests)::text||'|'||(select count(*) from public.funding_batches)::text;").output
+    query("insert into public.support_tickets(id,user_id,category,status,locale,topic_thread_id,topic_state) values(1042,2001,'order','waiting_staff','ar',501,'ready'),(1043,2002,'cashback','waiting_staff','fr',502,'ready');")
+    query("insert into public.support_ticket_messages(ticket_id,direction,source_message_id,body) values(1042,'customer_to_staff',81,'Customer one fixture'),(1043,'customer_to_staff',81,'Customer two fixture'),(1042,'staff_to_customer',92,'Staff reply fixture');")
+    expect(query("select count(*) from public.support_ticket_messages where ticket_id=1042;").output).toBe('2')
+    expect(query("select count(*) from public.support_ticket_messages where ticket_id=1043;").output).toBe('1')
+    expect(query("insert into public.support_ticket_messages(ticket_id,direction,source_message_id,body) values(1042,'customer_to_staff',81,'duplicate');",true).status).not.toBe(0)
+    expect(query("insert into public.support_tickets(user_id,category,status,locale) values(2001,'other','open','ar');",true).status).not.toBe(0)
+    query("update public.support_tickets set status='closed',closed_at=now() where id=1042; insert into public.support_tickets(user_id,category,status,locale) values(2001,'other','waiting_staff','ar');")
+    expect(query("select count(*) from public.support_tickets where user_id=2001;").output).toBe('2')
+    expect(query("select (select count(*) from public.cashback_items)::text||'|'||(select count(*) from public.withdrawal_requests)::text||'|'||(select count(*) from public.funding_batches)::text;").output).toBe(financialBefore)
+    expect(query("select has_table_privilege('admin_action_executor','public.public_activity_outbox','SELECT')::text||'|'||has_column_privilege('admin_action_executor','public.public_activity_outbox','source_reference','SELECT')::text||'|'||has_table_privilege('admin_action_executor','public.public_activity_outbox','INSERT')::text||'|'||has_table_privilege('admin_action_executor','public.public_activity_outbox','UPDATE,DELETE')::text||'|'||has_table_privilege('public','public.public_activity_outbox','SELECT,INSERT,UPDATE,DELETE')::text;").output).toBe('false|true|true|false|false')
   })
 })

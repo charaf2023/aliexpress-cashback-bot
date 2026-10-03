@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import {
   cashbackClaims,
@@ -11,14 +11,39 @@ import type {
   CustomerOrderItem,
   CustomerWithdrawalHistoryItem,
 } from '../telegram/history'
+import type { CustomerLocale } from '../i18n/customer'
 
 export type CustomerHistoryEnv = DatabaseEnv
 
-function formatDate(value: Date | string | null): string {
+export interface CustomerActivityCounts {
+  trackedOrderCount: number
+  withdrawalCount: number
+}
+
+export async function getCustomerActivityCounts(
+  userId: number,
+  env: CustomerHistoryEnv,
+): Promise<CustomerActivityCounts> {
+  const db = createDatabase(env)
+  const [orders, withdrawals] = await Promise.all([
+    db.select({ count: sql<number>`count(*)::integer` })
+      .from(cashbackClaims)
+      .where(eq(cashbackClaims.userId, userId)),
+    db.select({ count: sql<number>`count(*)::integer` })
+      .from(withdrawalRequests)
+      .where(eq(withdrawalRequests.userId, userId)),
+  ])
+  return {
+    trackedOrderCount: orders[0]?.count ?? 0,
+    withdrawalCount: withdrawals[0]?.count ?? 0,
+  }
+}
+
+function formatDate(value: Date | string | null, locale: CustomerLocale = 'en'): string {
   if (!value) return 'Date unavailable'
   const date = value instanceof Date ? value : new Date(value)
   if (Number.isNaN(date.getTime())) return 'Date unavailable'
-  return new Intl.DateTimeFormat('en-GB', {
+  return new Intl.DateTimeFormat(locale === 'ar' ? 'ar-DZ' : locale === 'fr' ? 'fr-FR' : 'en-GB', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -103,6 +128,59 @@ export async function listCustomerOrders(
       : claimItems.length > 1 ? 'mixed' : claimItems[0].status
     return { orderId: claim.orderId, date: formatDate(claim.claimedAt), status, items: claimItems, summary: summaryForItems(claimItems) }
   })
+}
+
+export async function listCustomerOrdersPage(
+  userId: number,
+  page: number,
+  locale: CustomerLocale,
+  env: CustomerHistoryEnv,
+  limit = 5,
+): Promise<{ items: CustomerOrderHistoryItem[]; page: number; totalPages: number; total: number }> {
+  const requestedPage = Number.isSafeInteger(page) && page > 0 ? Math.min(page, 1000) : 1
+  const safeLimit = Number.isSafeInteger(limit) ? Math.min(Math.max(limit, 1), 10) : 5
+  const db = createDatabase(env)
+  const countRows = await db.select({ count: sql<number>`count(*)::integer` })
+    .from(cashbackClaims)
+    .where(eq(cashbackClaims.userId, userId))
+  const total = countRows[0]?.count ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / safeLimit))
+  const safePage = Math.min(requestedPage, totalPages)
+  const claims = await db.select({
+      id: cashbackClaims.id,
+      orderId: cashbackClaims.orderId,
+      status: cashbackClaims.status,
+      claimedAt: cashbackClaims.claimedAt,
+    }).from(cashbackClaims)
+      .where(eq(cashbackClaims.userId, userId))
+      .orderBy(desc(cashbackClaims.claimedAt))
+      .limit(safeLimit)
+      .offset((safePage - 1) * safeLimit)
+  if (claims.length === 0) return { items: [], page: safePage, totalPages, total }
+  const items = await db.select({
+    claimId: cashbackItems.claimId,
+    state: cashbackItems.state,
+    amount: cashbackItems.cashbackAmount,
+    currency: cashbackItems.sourceCurrency,
+  }).from(cashbackItems).where(inArray(cashbackItems.claimId, claims.map((claim) => claim.id)))
+  const byClaim = new Map<number, CustomerOrderItem[]>()
+  for (const item of items) {
+    const list = byClaim.get(item.claimId) ?? []
+    list.push({ status: itemState(item.state), amount: item.currency === 'USD' ? normalizeDecimal(item.amount) : undefined })
+    byClaim.set(item.claimId, list)
+  }
+  return {
+    items: claims.map((claim) => {
+      const claimItems = byClaim.get(claim.id) ?? []
+      const status = claimItems.length === 0
+        ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order'
+        : claimItems.length > 1 ? 'mixed' : claimItems[0].status
+      return { orderId: claim.orderId, date: formatDate(claim.claimedAt, locale), status, items: claimItems, summary: summaryForItems(claimItems) }
+    }),
+    page: safePage,
+    totalPages,
+    total,
+  }
 }
 
 export async function getCustomerOrder(

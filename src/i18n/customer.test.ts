@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest'
+import {
+  CUSTOMER_LOCALES,
+  CUSTOMER_TRANSLATIONS,
+  DEFAULT_CUSTOMER_LOCALE,
+  normalizeCustomerLocale,
+  t,
+  type CustomerTranslationKey,
+} from './customer'
+
+describe('Cashly customer localization', () => {
+  it('defaults new and invalid preferences to Arabic', () => {
+    expect(DEFAULT_CUSTOMER_LOCALE).toBe('ar')
+    expect(normalizeCustomerLocale(undefined)).toBe('ar')
+    expect(normalizeCustomerLocale('de')).toBe('ar')
+    expect(normalizeCustomerLocale('en')).toBe('en')
+  })
+
+  it('keeps exactly Arabic, English, and French with complete key coverage', () => {
+    expect(CUSTOMER_LOCALES).toEqual(['ar', 'en', 'fr'])
+    const expected = Object.keys(CUSTOMER_TRANSLATIONS.en).sort()
+    for (const locale of CUSTOMER_LOCALES) {
+      expect(Object.keys(CUSTOMER_TRANSLATIONS[locale]).sort()).toEqual(expected)
+      expect(Object.values(CUSTOMER_TRANSLATIONS[locale]).every(Boolean)).toBe(true)
+    }
+  })
+
+  it('interpolates safely and fails loudly for missing parameters or keys', () => {
+    expect(t('fr', 'account.orders', { count: 3 })).toContain('3')
+    expect(() => t('ar', 'account.orders')).toThrow(/parameter/)
+    expect(() => t('en', 'missing' as CustomerTranslationKey)).toThrow(/translation/)
+  })
+
+  it('contains natural script-specific start copy without fake RTL spacing', () => {
+    expect(t('ar', 'start.welcome')).toContain('أهلاً بك في Cashly')
+    expect(t('en', 'start.welcome')).toContain('Welcome to Cashly')
+    expect(t('fr', 'start.welcome')).toContain('Bienvenue sur Cashly')
+    expect(t('ar', 'start.welcome').split('\n').filter(Boolean).every(line => line === line.trimStart())).toBe(true)
+  })
+})

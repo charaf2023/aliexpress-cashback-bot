@@ -171,7 +171,7 @@ export async function deliverCustomerNotifications(
   limit = 10,
 ): Promise<{ sent: number; pending: number }> {
   const db = createDatabase(env)
-  type ClaimedNotification = { id: number; telegram_user_id: string; payload: string; attempt_count: number }
+  type ClaimedNotification = { id: number; telegram_user_id: string; locale: string; payload: string; attempt_count: number }
   const batch = await db.execute<{ claimed: ClaimedNotification[]; pending: number }>(sql`
     with candidates as (
       select id from customer_notification_outbox
@@ -187,7 +187,7 @@ export async function deliverCustomerNotifications(
       where n.id = c.id
       returning n.id, n.user_id, n.payload, n.attempt_count
     ), claimed as (
-      select updated.id, u.telegram_user_id, updated.payload
+      select updated.id, u.telegram_user_id, u.locale, updated.payload, updated.attempt_count
       from updated inner join users u on u.id = updated.user_id
     )
     select
@@ -207,7 +207,8 @@ export async function deliverCustomerNotifications(
   for (const row of claimed) {
     try {
       const payload = JSON.parse(row.payload) as CustomerNotification
-      const rendered = renderNotification(payload)
+      const locale = row.locale === 'en' || row.locale === 'fr' ? row.locale : 'ar'
+      const rendered = renderNotification(payload, locale)
       await transport.sendMessage(row.telegram_user_id, rendered.text, { replyMarkup: rendered.replyMarkup })
       await db.update(customerNotificationOutbox).set({ status: 'sent', sentAt: new Date(), lockedAt: null }).where(eq(customerNotificationOutbox.id, row.id))
       sent += 1

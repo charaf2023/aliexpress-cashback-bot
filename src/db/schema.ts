@@ -68,10 +68,13 @@ export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   telegramUserId: text('telegram_user_id').notNull().unique(),
   telegramUsername: text('telegram_username'),
+  locale: text('locale').default('ar').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true })
     .defaultNow()
     .notNull(),
-})
+}, (table) => [
+  check('users_locale_valid', sql`${table.locale} in ('ar', 'en', 'fr')`),
+])
 
 export const cashbackClaims = pgTable(
   'cashback_claims',
@@ -671,6 +674,112 @@ export const customerNotificationOutbox = pgTable(
   ],
 )
 
+export const publicActivityOutbox = pgTable(
+  'public_activity_outbox',
+  {
+    id: serial('id').primaryKey(),
+    eventType: text('event_type').notNull(),
+    sourceReference: text('source_reference').notNull().unique(),
+    amountUsd: numeric('amount_usd', { mode: 'string', precision: 24, scale: 6 }).notNull(),
+    countryCode: text('country_code'),
+    status: text('status').default('pending').notNull(),
+    attemptCount: integer('attempt_count').default(0).notNull(),
+    availableAt: timestamp('available_at', { withTimezone: true }).defaultNow().notNull(),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    lastErrorCategory: text('last_error_category'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('public_activity_outbox_event_valid', sql`${table.eventType} in ('cashback','withdrawal')`),
+    check('public_activity_outbox_amount_valid', sql`${table.amountUsd} > 0`),
+    check('public_activity_outbox_country_valid', sql`${table.countryCode} is null or ${table.countryCode} ~ '^[A-Z]{2}$'`),
+    check('public_activity_outbox_status_valid', sql`${table.status} in ('pending','sending','sent','failed','manual_review')`),
+    index('public_activity_outbox_delivery_idx').on(table.status, table.availableAt, table.id),
+  ],
+)
+
+export const supportTickets = pgTable(
+  'support_tickets',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id').notNull().references(() => users.id),
+    category: text('category').notNull(),
+    status: text('status').default('waiting_staff').notNull(),
+    locale: text('locale').default('ar').notNull(),
+    topicThreadId: integer('topic_thread_id').unique(),
+    topicState: text('topic_state').default('pending').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (table) => [
+    check('support_tickets_category_valid', sql`${table.category} in ('order','cashback','withdrawal','other')`),
+    check('support_tickets_status_valid', sql`${table.status} in ('open','waiting_customer','waiting_staff','closed')`),
+    check('support_tickets_locale_valid', sql`${table.locale} in ('ar','en','fr')`),
+    check('support_tickets_topic_state_valid', sql`${table.topicState} in ('pending','provisioning','ready','failed','manual_review')`),
+    uniqueIndex('support_tickets_one_active_per_user').on(table.userId).where(sql`${table.status} <> 'closed'`),
+    index('support_tickets_topic_lookup_idx').on(table.topicThreadId).where(sql`${table.topicThreadId} is not null`),
+  ],
+)
+
+export const supportDrafts = pgTable(
+  'support_drafts',
+  {
+    userId: integer('user_id').primaryKey().references(() => users.id),
+    category: text('category').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('support_drafts_category_valid', sql`${table.category} in ('order','cashback','withdrawal','other')`),
+    index('support_drafts_expiry_idx').on(table.expiresAt),
+  ],
+)
+
+export const supportTicketMessages = pgTable(
+  'support_ticket_messages',
+  {
+    id: serial('id').primaryKey(),
+    ticketId: integer('ticket_id').notNull().references(() => supportTickets.id),
+    direction: text('direction').notNull(),
+    sourceMessageId: integer('source_message_id').notNull(),
+    body: text('body').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('support_ticket_messages_direction_valid', sql`${table.direction} in ('customer_to_staff','staff_to_customer')`),
+    check('support_ticket_messages_body_valid', sql`length(${table.body}) between 1 and 3000`),
+    uniqueIndex('support_ticket_messages_source_unique').on(table.ticketId, table.direction, table.sourceMessageId),
+    index('support_ticket_messages_ticket_idx').on(table.ticketId, table.id),
+  ],
+)
+
+export const supportDeliveryOutbox = pgTable(
+  'support_delivery_outbox',
+  {
+    id: serial('id').primaryKey(),
+    ticketId: integer('ticket_id').notNull().references(() => supportTickets.id),
+    messageId: integer('message_id').references(() => supportTicketMessages.id),
+    deliveryType: text('delivery_type').notNull(),
+    dedupeKey: text('dedupe_key').notNull().unique(),
+    status: text('status').default('pending').notNull(),
+    attemptCount: integer('attempt_count').default(0).notNull(),
+    availableAt: timestamp('available_at', { withTimezone: true }).defaultNow().notNull(),
+    lockedAt: timestamp('locked_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    destinationMessageId: integer('destination_message_id'),
+    lastErrorCategory: text('last_error_category'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('support_delivery_outbox_type_valid', sql`${table.deliveryType} in ('create_topic','customer_to_staff','staff_to_customer','closed_to_customer')`),
+    check('support_delivery_outbox_status_valid', sql`${table.status} in ('pending','sending','sent','failed','manual_review')`),
+    index('support_delivery_outbox_delivery_idx').on(table.status, table.availableAt, table.id),
+    index('support_delivery_outbox_ticket_idx').on(table.ticketId, table.id),
+  ],
+)
+
 export const notificationAcknowledgements = adminActionsApi.table(
   'notification_acknowledgements',
   {
@@ -725,6 +834,10 @@ export type WithdrawalPayout = typeof withdrawalPayouts.$inferSelect
 export type NewWithdrawalPayout = typeof withdrawalPayouts.$inferInsert
 export type CustomerNotificationOutbox = typeof customerNotificationOutbox.$inferSelect
 export type NewCustomerNotificationOutbox = typeof customerNotificationOutbox.$inferInsert
+export type PublicActivityOutbox = typeof publicActivityOutbox.$inferSelect
+export type SupportTicket = typeof supportTickets.$inferSelect
+export type SupportTicketMessage = typeof supportTicketMessages.$inferSelect
+export type SupportDeliveryOutbox = typeof supportDeliveryOutbox.$inferSelect
 export type NotificationAcknowledgement = typeof notificationAcknowledgements.$inferSelect
 export type ExpenseCategory = typeof expenseCategories.$inferSelect
 export type NewExpenseCategory = typeof expenseCategories.$inferInsert

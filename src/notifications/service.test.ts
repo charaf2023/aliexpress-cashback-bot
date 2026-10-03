@@ -49,6 +49,7 @@ describe('notification delivery empty-work fast path', () => {
         claimed: [{
           id: 7,
           telegram_user_id: '100',
+          locale: 'fr',
           payload: JSON.stringify({ kind: 'expired', orderSuffix: '1234' }),
           attempt_count: 1,
         }],
@@ -62,6 +63,7 @@ describe('notification delivery empty-work fast path', () => {
     await expect(deliverCustomerNotifications(env)).resolves.toEqual({ sent: 1, pending: 0 })
 
     expect(sendMessage).toHaveBeenCalledOnce()
+    expect(sendMessage.mock.calls[0][1]).toContain('Vérification terminée')
     expect(update).toHaveBeenCalledOnce()
     expect(select).toHaveBeenCalledOnce()
   })
@@ -72,6 +74,7 @@ describe('notification delivery empty-work fast path', () => {
         claimed: [{
           id: 8,
           telegram_user_id: '101',
+          locale: 'ar',
           payload: JSON.stringify({ kind: 'expired', orderSuffix: '5678' }),
         }],
         pending: 1,

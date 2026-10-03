@@ -2,6 +2,10 @@ import { eq } from 'drizzle-orm'
 import type { TelegramUser } from '../telegram/types'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { users, type User } from '../db/schema'
+import {
+  isCustomerLocale,
+  type CustomerLocale,
+} from '../i18n/customer'
 
 function normalizeTelegramUserId(value: TelegramUser['id']): string {
   const telegramUserId = String(value).trim()
@@ -66,4 +70,22 @@ export async function findOrCreateTelegramUser(
   }
 
   return existingUser
+}
+
+export async function setTelegramUserLocale(
+  userId: number,
+  locale: CustomerLocale,
+  env: DatabaseEnv,
+): Promise<User> {
+  if (!Number.isSafeInteger(userId) || userId <= 0 || !isCustomerLocale(locale)) {
+    throw new Error('A valid user and customer locale are required.')
+  }
+  const db = createDatabase(env)
+  const [user] = await db
+    .update(users)
+    .set({ locale })
+    .where(eq(users.id, userId))
+    .returning()
+  if (!user) throw new Error('Telegram user locale could not be updated.')
+  return user
 }

@@ -1,3 +1,5 @@
+import { t, type CustomerLocale } from '../i18n/customer'
+import { formatUsdForDisplay } from '../cashback/balance'
 import type { TelegramInlineKeyboardMarkup } from '../telegram/types'
 
 export type CustomerNotification =
@@ -11,23 +13,46 @@ export type CustomerNotification =
 
 const nav = {
   orders: 'nav:orders', balance: 'nav:balance', withdraw: 'nav:withdraw',
-  withdrawals: 'nav:withdrawals', home: 'nav:home',
 } as const
 
-const ordersKeyboard: TelegramInlineKeyboardMarkup = { inline_keyboard: [
-  [{ text: '\u2705 My Orders', callback_data: nav.orders }, { text: 'Balance', callback_data: nav.balance }],
-  [{ text: 'Main Menu', callback_data: nav.home }],
-] }
-const availableKeyboard: TelegramInlineKeyboardMarkup = { inline_keyboard: [
-  [{ text: 'Withdraw', callback_data: nav.withdraw }, { text: 'Balance', callback_data: nav.balance }],
-  [{ text: '\u2705 My Orders', callback_data: nav.orders }, { text: 'Main Menu', callback_data: nav.home }],
-] }
-const withdrawalKeyboard: TelegramInlineKeyboardMarkup = { inline_keyboard: [
-  [{ text: '\u23F3 Withdrawals', callback_data: nav.withdrawals }, { text: 'Balance', callback_data: nav.balance }],
-  [{ text: 'Main Menu', callback_data: nav.home }],
-] }
+function usd(value: string): string {
+  return `$${formatUsdForDisplay(value)}`
+}
 
-export function renderNotification(payload: CustomerNotification): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+function ordersKeyboard(locale: CustomerLocale): TelegramInlineKeyboardMarkup {
+  return { inline_keyboard: [[
+    { text: t(locale, 'keyboard.orders'), callback_data: nav.orders },
+    { text: t(locale, 'keyboard.cashback'), callback_data: nav.balance },
+  ]] }
+}
+
+function availableKeyboard(locale: CustomerLocale): TelegramInlineKeyboardMarkup {
+  return { inline_keyboard: [[
+    { text: t(locale, 'keyboard.withdraw'), callback_data: nav.withdraw },
+    { text: t(locale, 'keyboard.cashback'), callback_data: nav.balance },
+  ], [{ text: t(locale, 'keyboard.orders'), callback_data: nav.orders }]] }
+}
+
+function withdrawalKeyboard(locale: CustomerLocale): TelegramInlineKeyboardMarkup {
+  return { inline_keyboard: [[{
+    text: t(locale, 'keyboard.cashback'),
+    callback_data: nav.balance,
+  }]] }
+}
+
+export function renderNotification(payload: CustomerNotification, locale: CustomerLocale = 'ar'): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  if (payload.kind === 'order_detected') {
+    const amount = payload.amount ? t(locale, 'notification.amount_pending', { amount: usd(payload.amount) }) : ''
+    return { text: t(locale, 'notification.order_detected', { order: payload.orderSuffix, amount }), replyMarkup: ordersKeyboard(locale) }
+  }
+  if (payload.kind === 'settled') return { text: t(locale, 'notification.settled', { order: payload.orderSuffix, amount: usd(payload.amount) }), replyMarkup: ordersKeyboard(locale) }
+  if (payload.kind === 'available') return { text: t(locale, payload.partial ? 'notification.available_partial' : 'notification.available', { order: payload.orderSuffix, amount: usd(payload.amount) }), replyMarkup: availableKeyboard(locale) }
+  if (payload.kind === 'expired') return { text: t(locale, 'notification.expired', { order: payload.orderSuffix }), replyMarkup: ordersKeyboard(locale) }
+  if (payload.kind === 'invalid') return { text: t(locale, 'notification.invalid', { order: payload.orderSuffix }), replyMarkup: ordersKeyboard(locale) }
+  if (payload.kind === 'withdrawal_replacement_requested') return { text: t(locale, 'notification.replacement', { amount: usd(payload.amount) }), replyMarkup: { inline_keyboard: [[{ text: t(locale, 'notification.choose_replacement'), callback_data: `replace:start:${payload.replacementRequestId}` }], [{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${payload.replacementRequestId}` }]] } }
+  const key = payload.kind === 'withdrawal_paid' ? 'notification.withdrawal_paid' : payload.kind === 'withdrawal_failed' ? 'notification.withdrawal_failed' : 'notification.withdrawal_rejected'
+  return { text: t(locale, key, { amount: usd(payload.amount), method: payload.method ? `\n${payload.method}` : '' }), replyMarkup: withdrawalKeyboard(locale) }
+  /* Legacy renderer retained temporarily below while Phase 3J.1A snapshots are updated.
   if (payload.kind === 'order_detected') return { text: `\u2705 Order detected\n\nOrder ••••${payload.orderSuffix}\n\nYour AliExpress purchase was found and cashback is now being tracked.${payload.amount ? `\n\n\u23F3 Pending cashback: $${payload.amount}` : ''}`, replyMarkup: ordersKeyboard }
   if (payload.kind === 'settled') return { text: `\u2705 Cashback settled\n\nOrder ••••${payload.orderSuffix}\n\nAliExpress has completed settlement for this cashback.\n\nAmount waiting for funding: $${payload.amount}\n\nIt will become withdrawable after the affiliate funds are received and confirmed.`, replyMarkup: ordersKeyboard }
   if (payload.kind === 'available') return { text: `${payload.partial ? 'Part of your cashback is ready' : 'Cashback ready to withdraw'}\n\nOrder ••••${payload.orderSuffix}\n\nNewly available: $${payload.amount}\n\n${payload.partial ? 'The remaining items are still being processed.' : 'Your cashback can now be withdrawn.'}`, replyMarkup: availableKeyboard }
@@ -37,4 +62,5 @@ export function renderNotification(payload: CustomerNotification): { text: strin
   const title = payload.kind === 'withdrawal_paid' ? '\u2705 Withdrawal paid' : payload.kind === 'withdrawal_failed' ? '\u274C Withdrawal failed' : '\u274C Withdrawal rejected'
   const body = payload.kind === 'withdrawal_paid' ? 'Your withdrawal has been marked as paid.' : payload.kind === 'withdrawal_failed' ? 'Your withdrawal could not be completed.\n\nCheck My Withdrawals for the latest status.' : 'Check My Withdrawals for the latest status.'
   return { text: `${title}\n\nAmount: $${payload.amount}${payload.method ? `\nMethod: ${payload.method}` : ''}\n\n${body}`, replyMarkup: withdrawalKeyboard }
+  */
 }

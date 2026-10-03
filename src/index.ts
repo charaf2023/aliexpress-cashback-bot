@@ -8,6 +8,8 @@ import {
   type TelegramWebhookEnv,
 } from './telegram/webhook'
 import { deliverCustomerNotifications } from './notifications/service'
+import { deliverPublicActivity } from './telegram/public-activity'
+import { deliverSupportOutbox } from './support/service'
 import { createDatabase } from './db/client'
 import { sql } from 'drizzle-orm'
 
@@ -89,6 +91,29 @@ async function executeScheduledOrderSync(
       })
     } catch {
       console.error('Customer notification delivery failed.')
+    }
+    try {
+      const delivery = await deliverSupportOutbox(env)
+      console.log('Support delivery completed.', {
+        messages_sent: delivery.sent,
+        manual_review: delivery.manualReview,
+      })
+    } catch {
+      console.error('Support delivery failed.', {
+        error_category: 'support_delivery_runtime',
+      })
+    }
+    try {
+      const delivery = await deliverPublicActivity(env)
+      console.log('Public activity delivery completed.', {
+        posts_sent: delivery.sent,
+        posts_pending: delivery.pending,
+        manual_review: delivery.manualReview,
+      })
+    } catch {
+      console.error('Public activity delivery failed.', {
+        error_category: 'public_activity_runtime',
+      })
     }
     try {
       if (!summary) {

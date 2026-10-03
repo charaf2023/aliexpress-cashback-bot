@@ -330,6 +330,20 @@
       "when": 1792238400000,
       "tag": "0046_safe_operations_replacement_count",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1792324800000,
+      "tag": "0047_cashly_customer_locale",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1792328400000,
+      "tag": "0048_cashly_support_activity",
+      "breakpoints": true
     }
   ]
 }

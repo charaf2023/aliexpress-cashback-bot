@@ -15,6 +15,8 @@
     "admin:typecheck": "tsc -p admin/tsconfig.json --noEmit",
     "admin:test": "vitest run admin",
     "recovery:check": "node admin/scripts/recovery-check.mjs",
+    "telegram:commands": "node scripts/telegram-command-menu.mjs --apply",
+    "telegram:support-preflight": "node scripts/telegram-support-preflight.mjs",
     "admin:deploy": "npm.cmd run admin:build && npx.cmd wrangler deploy --config admin/wrangler.jsonc"
   },
   "keywords": [],

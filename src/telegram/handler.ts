@@ -37,7 +37,10 @@ import {
 } from '../claims/service'
 import type { DatabaseEnv } from '../db/client'
 import type { WithdrawalDraft } from '../db/schema'
-import { findOrCreateTelegramUser } from '../users/service'
+import {
+  findOrCreateTelegramUser,
+  setTelegramUserLocale,
+} from '../users/service'
 import {
   completeMobileDraftAllocation,
   completeUsdtDraftAllocation,
@@ -86,6 +89,8 @@ import {
 } from './client'
 import type {
   TelegramCallbackQuery,
+  TelegramChatMember,
+  TelegramForumTopic,
   TelegramInlineKeyboardMarkup,
   TelegramUpdate,
 } from './types'
@@ -100,8 +105,9 @@ import {
   PREVIEW_WITHDRAWAL_HISTORY,
 } from './history-preview'
 import {
+  getCustomerActivityCounts,
   getCustomerOrder,
-  listCustomerOrders,
+  listCustomerOrdersPage,
   listCustomerWithdrawals,
 } from '../history/service'
 import { renderCustomerOrderDetail } from './history'
@@ -110,6 +116,42 @@ import {
   deliverCustomerNotifications,
   enqueueNotificationForTelegramUser,
 } from '../notifications/service'
+import {
+  normalizeCustomerLocale,
+  t,
+  type CustomerLocale,
+} from '../i18n/customer'
+import {
+  createLanguageKeyboard,
+  createMainReplyKeyboard,
+  createMembershipKeyboard,
+  createOffersKeyboard,
+  createOrdersPaginationKeyboard,
+  createSupportCategoryKeyboard,
+  localeDisplayName,
+  renderBelowMinimum,
+  renderCashbackBalance,
+  renderWithdrawalIntro,
+  resolveCustomerMenuAction,
+} from './customer-ui'
+import {
+  checkOfficialChannelMembership,
+  getCashlyChannelLinks,
+  getOfficialChannelUsername,
+  type TelegramChannelEnv,
+} from './membership'
+import {
+  cancelSupportDraft,
+  closeSupportTicket,
+  deliverSupportOutbox,
+  getSupportConversationState,
+  isSupportCategory,
+  isSupportStaff,
+  recordCustomerSupportMessage,
+  recordStaffSupportMessage,
+  saveSupportDraft,
+  type SupportEnv,
+} from '../support/service'
 
 export const TELEGRAM_WELCOME_TEXT =
   'Welcome to AliExpress Cashback\n\nEarn cashback when you shop on AliExpress.\n\n1. Send an AliExpress product link\n2. Choose a cashback offer\n3. Buy normally on AliExpress\n4. Send your AliExpress Order ID\n5. Track your cashback here\n\nWhat would you like to do?'
@@ -224,7 +266,9 @@ export type TelegramHandlerEnv = TelegramEnv &
   ClaimEnv &
   CashbackBalanceEnv &
   WithdrawalEnv &
-  TelegramAdminEnv
+  TelegramAdminEnv &
+  TelegramChannelEnv &
+  SupportEnv
 
 export interface TelegramMessageTransport {
   sendMessage(
@@ -233,6 +277,14 @@ export interface TelegramMessageTransport {
     options?: TelegramSendMessageOptions,
   ): Promise<unknown>
   answerCallbackQuery?(callbackQueryId: string): Promise<unknown>
+  getChatMember?(
+    chatId: string,
+    userId: string | number,
+  ): Promise<TelegramChatMember>
+  createForumTopic?(
+    chatId: string,
+    name: string,
+  ): Promise<TelegramForumTopic>
 }
 
 export interface TelegramUpdateResult {
@@ -241,6 +293,18 @@ export interface TelegramUpdateResult {
   responseType:
     | 'welcome'
     | 'help'
+    | 'language'
+    | 'membership_required'
+    | 'membership_unavailable'
+    | 'offers'
+    | 'account'
+    | 'support_preview'
+    | 'support_prompt'
+    | 'support_message'
+    | 'support_staff_reply'
+    | 'support_closed'
+    | 'support_cancelled'
+    | 'support_error'
     | 'affiliate_link'
     | 'affiliate_link_error'
     | 'balance'
@@ -308,14 +372,15 @@ export type AffiliateLinkGenerator = (
 
 function createOfferKeyboard(
   offers: GeneratedAffiliateOffer[],
+  locale: CustomerLocale,
 ): TelegramInlineKeyboardMarkup {
   return {
     inline_keyboard: [...offers.map((offer) => [
       { text: offer.label, url: offer.affiliateUrl },
     ]), [
-      { text: '\u2705 My Orders', callback_data: NAV.orders },
-      { text: 'Balance', callback_data: NAV.balance },
-    ], [{ text: 'Main Menu', callback_data: NAV.home }]],
+      { text: t(locale, 'keyboard.orders'), callback_data: NAV.orders },
+      { text: t(locale, 'keyboard.cashback'), callback_data: NAV.balance },
+    ]],
   }
 }
 
@@ -362,10 +427,60 @@ function unhandled(): TelegramUpdateResult {
   return { handled: false, responseSent: false, responseType: null }
 }
 
-function replacementMethodsKeyboard(requestId: number, methods: readonly ReplacementMethod[]): TelegramInlineKeyboardMarkup {
+async function sendCustomerOrdersPage(
+  userId: number,
+  page: number,
+  chatId: string,
+  locale: CustomerLocale,
+  env: TelegramHandlerEnv,
+  transport: TelegramMessageTransport,
+): Promise<void> {
+  const orderPage = await listCustomerOrdersPage(userId, page, locale, env)
+  const chunks = renderCustomerOrderHistoryChunks(orderPage.items, locale)
+  const pagination = createOrdersPaginationKeyboard(locale, orderPage.page, orderPage.totalPages)
+  for (let index = 0; index < chunks.length; index += 1) {
+    await transport.sendMessage(
+      chatId,
+      chunks[index],
+      index === chunks.length - 1
+        ? { replyMarkup: pagination ?? createMainReplyKeyboard(locale) }
+        : undefined,
+    )
+  }
+}
+
+async function requireOfficialMembership(
+  telegramUserId: string | number,
+  chatId: string,
+  locale: CustomerLocale,
+  env: TelegramHandlerEnv,
+  transport: TelegramMessageTransport,
+): Promise<TelegramUpdateResult | null> {
+  const membership = transport.getChatMember
+    ? await checkOfficialChannelMembership(telegramUserId, env, transport as Required<Pick<TelegramMessageTransport, 'getChatMember'>>)
+    : { status: 'unavailable' as const, category: 'configuration' as const }
+  if (membership.status === 'member') return null
+  if (membership.status === 'unavailable') {
+    console.warn(JSON.stringify({
+      event: 'telegram_membership_check_failed',
+      category: membership.category,
+      channel: 'official',
+    }))
+    await transport.sendMessage(chatId, t(locale, 'membership.unavailable'), {
+      replyMarkup: createMainReplyKeyboard(locale),
+    })
+    return result('membership_unavailable')
+  }
+  await transport.sendMessage(chatId, t(locale, 'membership.required'), {
+    replyMarkup: createMembershipKeyboard(locale, getOfficialChannelUsername(env)),
+  })
+  return result('membership_required')
+}
+
+function replacementMethodsKeyboard(requestId: number, methods: readonly ReplacementMethod[], locale: CustomerLocale): TelegramInlineKeyboardMarkup {
   return { inline_keyboard: [
     ...methods.map((method) => [{ text: method.displayName, callback_data: `replace:method:${requestId}:${method.id}` }]),
-    [{ text: 'Cancel replacement', callback_data: `replace:cancel:${requestId}` }],
+    [{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${requestId}` }],
   ] }
 }
 
@@ -377,31 +492,32 @@ function maskReplacementDestination(data: Record<string, string>): string {
   }).join('\n')
 }
 
-function replacementDestinationPrompt(method: ReplacementMethod, amountUsd: string): string {
+function replacementDestinationPrompt(method: ReplacementMethod, amountUsd: string, locale: CustomerLocale): string {
   return method.destinationType === 'usdt_wallet'
-    ? `Replacement amount: $${formatUsdForDisplay(amountUsd)}\n\n${method.displayName}\nSend the network (for example, TRC20), then send the wallet address.`
-    : `Replacement amount: $${formatUsdForDisplay(amountUsd)}\n\n${method.displayName}\nSend the phone number, then the mobile operator.`
+    ? t(locale, 'replacement.destination_usdt', { amount: `$${formatUsdForDisplay(amountUsd)}`, method: method.displayName })
+    : t(locale, 'replacement.destination_mobile', { amount: `$${formatUsdForDisplay(amountUsd)}`, method: method.displayName })
 }
 
 async function startReplacementFlow(
   requestId: number,
   telegramReference: string,
   chatId: string,
+  locale: CustomerLocale,
   env: TelegramHandlerEnv,
   transport: TelegramMessageTransport,
 ): Promise<TelegramUpdateResult> {
   const request = await getReplacementRequestForCustomer(requestId, telegramReference, env)
   if (!request || request.status === 'expired') {
-    await transport.sendMessage(chatId, 'This replacement request has expired or is no longer available.')
+    await transport.sendMessage(chatId, t(locale, 'replacement.expired'))
     return result('replacement_expired')
   }
   if (request.status !== 'pending_customer') {
-    await transport.sendMessage(chatId, 'This replacement request has already been completed or cancelled.')
+    await transport.sendMessage(chatId, t(locale, 'replacement.expired'))
     return result('replacement_error')
   }
   const methods = await listEnabledReplacementMethods(env)
   if (methods.length === 0) throw new Error('No enabled replacement methods.')
-  await transport.sendMessage(chatId, `We couldn’t complete one part of your withdrawal.\n\nAmount needing a new payout method: $${formatUsdForDisplay(request.amountUsd)}\n\nChoose a new payment method. The amount is fixed and cashback remains reserved.`, { replyMarkup: replacementMethodsKeyboard(requestId, methods) })
+  await transport.sendMessage(chatId, t(locale, 'replacement.choose', { amount: `$${formatUsdForDisplay(request.amountUsd)}` }), { replyMarkup: replacementMethodsKeyboard(requestId, methods, locale) })
   return result('replacement_methods')
 }
 
@@ -438,7 +554,7 @@ function createChooseMethodText(balance: UserUsdCashbackBalance): string {
   return `Withdraw Cashback\n\nAvailable to withdraw: $${formatUsdForDisplay(balance.availableUsd)}\n\nChoose how you'd like to receive it:`
 }
 
-function createConfirmationText(draft: WithdrawalDraft): string {
+function createConfirmationText(draft: WithdrawalDraft, locale: CustomerLocale): string {
   if (!draft.expectedAmountUsd) {
     throw new Error('Withdrawal confirmation amount is missing.')
   }
@@ -449,22 +565,27 @@ function createConfirmationText(draft: WithdrawalDraft): string {
   const lines = allocations.map((allocation) =>
     `${allocation.displayName}: $${formatUsdForDisplay(allocation.amountUsd)}`,
   )
-  return `Confirm withdrawal\n\n${lines.join('\n')}\n\nTOTAL: $${formatUsdForDisplay(draft.expectedAmountUsd)} USD\nRemaining: $0.00\n\nYour full available cashback balance will be reserved for this withdrawal request.`
+  return `${t(locale, 'withdraw.confirm_title')}\n\n${lines.join('\n')}\n\n${t(locale, 'withdraw.confirm_total', { amount: `$${formatUsdForDisplay(draft.expectedAmountUsd)}` })}\n\n${t(locale, 'withdraw.confirm_notice')}`
 }
 
 function createRequestedText(
   amountUsd: string,
   draft: WithdrawalDraft,
+  locale: CustomerLocale,
 ): string {
   const methods = parseWithdrawalDraftAllocations(draft.allocationPlan)
     .map((allocation) => `${allocation.displayName}: $${formatUsdForDisplay(allocation.amountUsd)}`)
     .join('\n')
-  return `\u2705 Withdrawal request received.\n\nAmount: $${formatUsdForDisplay(amountUsd)} USD\n${methods}\nStatus: Requested\n\nYour full available cashback balance has been reserved while the payout is reviewed.`
+  return t(locale, 'withdraw.requested', {
+    amount: `$${formatUsdForDisplay(amountUsd)}`,
+    methods,
+  })
 }
 
 function methodKeyboard(
   methods: readonly CustomerPaymentMethod[],
   draft: WithdrawalDraft,
+  locale: CustomerLocale,
 ): TelegramInlineKeyboardMarkup {
   const used = new Set(parseWithdrawalDraftAllocations(draft.allocationPlan)
     .map((allocation) => allocation.paymentMethodId))
@@ -477,20 +598,20 @@ function methodKeyboard(
   return {
     inline_keyboard: [
       ...buttons,
-      ...(hasAllocations ? [[{ text: 'Edit allocations', callback_data: 'withdraw:edit' }]] : []),
-      [{ text: '\u274C Cancel Withdrawal', callback_data: 'withdraw:cancel' }],
+      ...(hasAllocations ? [[{ text: t(locale, 'common.edit'), callback_data: 'withdraw:edit' }]] : []),
+      [{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }],
     ],
   }
 }
 
-function allocationProgressText(draft: WithdrawalDraft): string {
+function allocationProgressText(draft: WithdrawalDraft, locale: CustomerLocale): string {
   const allocations = parseWithdrawalDraftAllocations(draft.allocationPlan)
   const summary = allocations.length === 0
-    ? 'No payout allocations yet.'
+    ? t(locale, 'withdraw.no_allocations')
     : allocations.map((allocation) =>
       `${allocation.displayName}: $${formatUsdForDisplay(allocation.amountUsd)}`,
     ).join('\n')
-  return `Withdrawal allocation\n\n${summary}\n\nRemaining: $${formatUsdForDisplay(withdrawalDraftRemainingUsd(draft))}\n\nChoose another payment method:`
+  return `${t(locale, 'withdraw.allocation')}\n\n${summary}\n\n${t(locale, 'withdraw.remaining', { amount: `$${formatUsdForDisplay(withdrawalDraftRemainingUsd(draft))}` })}\n\n${t(locale, 'withdraw.choose_another')}`
 }
 
 async function sendMethodChoice(
@@ -498,13 +619,14 @@ async function sendMethodChoice(
   draft: WithdrawalDraft,
   env: TelegramHandlerEnv,
   transport: TelegramMessageTransport,
+  locale: CustomerLocale,
 ): Promise<void> {
   const methods = await listEnabledPaymentMethods(env)
-  const keyboard = methodKeyboard(methods, draft)
+  const keyboard = methodKeyboard(methods, draft, locale)
   if (keyboard.inline_keyboard.length === 1) {
     throw new Error('No enabled payment method can cover the remaining amount.')
   }
-  await transport.sendMessage(chatId, allocationProgressText(draft), { replyMarkup: keyboard })
+  await transport.sendMessage(chatId, allocationProgressText(draft, locale), { replyMarkup: keyboard })
 }
 
 async function callbackPaymentMethod(
@@ -536,9 +658,14 @@ async function sendConfirmation(
   chatId: string,
   draft: WithdrawalDraft,
   transport: TelegramMessageTransport,
+  locale: CustomerLocale,
 ): Promise<void> {
-  await transport.sendMessage(chatId, createConfirmationText(draft), {
-    replyMarkup: WITHDRAWAL_CONFIRM_KEYBOARD,
+  await transport.sendMessage(chatId, createConfirmationText(draft, locale), {
+    replyMarkup: { inline_keyboard: [[
+      { text: t(locale, 'common.confirm'), callback_data: 'withdraw:confirm' },
+      { text: t(locale, 'common.edit'), callback_data: 'withdraw:edit' },
+      { text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' },
+    ]] },
   })
 }
 
@@ -546,6 +673,7 @@ async function handleWithdrawalCallback(
   callback: TelegramCallbackQuery,
   chatId: string,
   userId: number,
+  locale: CustomerLocale,
   env: TelegramHandlerEnv,
   transport: TelegramMessageTransport,
   balanceService: CashbackBalanceService,
@@ -555,19 +683,19 @@ async function handleWithdrawalCallback(
   const lookup = await getWithdrawalDraftForUser(userId, env)
 
   if (lookup.expired) {
-    await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_EXPIRED_TEXT)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.expired'))
     return result('withdrawal_expired')
   }
 
   const draft = lookup.draft
   if (!draft) {
-    await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_NO_DRAFT_TEXT)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.no_draft'))
     return result('withdrawal_no_draft')
   }
 
   if (callback.data === 'withdraw:cancel') {
     await deleteWithdrawalDraft(userId, env)
-    await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_CANCELLED_TEXT, { replyMarkup: MAIN_MENU_KEYBOARD })
+    await transport.sendMessage(chatId, t(locale, 'withdraw.cancelled'), { replyMarkup: createMainReplyKeyboard(locale) })
     return result('withdrawal_cancelled')
   }
 
@@ -575,10 +703,10 @@ async function handleWithdrawalCallback(
     try {
       if (!draft.expectedAmountUsd) throw new Error('Missing full balance.')
       const updated = await restartWithdrawalDraftAllocations(userId, draft.expectedAmountUsd, env)
-      await sendMethodChoice(chatId, updated, env, transport)
+      await sendMethodChoice(chatId, updated, env, transport, locale)
       return result('withdrawal_choose_method')
     } catch {
-      await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ERROR_TEXT)
+      await transport.sendMessage(chatId, t(locale, 'withdraw.error'))
       return result('withdrawal_error')
     }
   }
@@ -588,35 +716,40 @@ async function handleWithdrawalCallback(
     try {
       const updated = await startWithdrawalDraftAllocation(userId, method, env)
       const maximum = method.maximumAllocationUsd
-        ? ` Maximum: $${formatUsdForDisplay(method.maximumAllocationUsd)}.`
+        ? t(locale, 'withdraw.maximum', { amount: `$${formatUsdForDisplay(method.maximumAllocationUsd)}` })
         : ''
       await transport.sendMessage(
         chatId,
-        `Enter the USD amount for ${method.displayName}.\n\nRemaining: $${formatUsdForDisplay(withdrawalDraftRemainingUsd(updated))}\nMinimum: $${formatUsdForDisplay(method.minimumAllocationUsd)}.${maximum}`,
-        { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD },
+        t(locale, 'withdraw.enter_amount', {
+          method: method.displayName,
+          remaining: `$${formatUsdForDisplay(withdrawalDraftRemainingUsd(updated))}`,
+          minimum: `$${formatUsdForDisplay(method.minimumAllocationUsd)}`,
+          maximum,
+        }),
+        { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } },
       )
       return result('withdrawal_enter_allocation_amount')
     } catch {
-      await transport.sendMessage(chatId, 'That payment method is unavailable or cannot be added to this withdrawal.')
+      await transport.sendMessage(chatId, t(locale, 'withdraw.method_unavailable'))
       return result('withdrawal_invalid_input')
     }
   }
 
   if (callback.data !== 'withdraw:confirm' || draft.stage !== 'confirm') {
-    await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_NO_DRAFT_TEXT)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.no_draft'))
     return result('withdrawal_no_draft')
   }
 
   if (!draft.expectedAmountUsd) {
     await deleteWithdrawalDraft(userId, env)
-    await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ERROR_TEXT)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.error'))
     return result('withdrawal_error')
   }
 
   const balance = await balanceService(userId, env)
   if (!balance.canRequestWithdrawal) {
     await deleteWithdrawalDraft(userId, env)
-    await transport.sendMessage(chatId, createBelowMinimumText(balance), { replyMarkup: WITHDRAWAL_BELOW_MINIMUM_KEYBOARD })
+    await transport.sendMessage(chatId, renderBelowMinimum(locale, balance), { replyMarkup: createMainReplyKeyboard(locale) })
     return result('withdrawal_below_minimum')
   }
 
@@ -631,8 +764,8 @@ async function handleWithdrawalCallback(
       balance.availableUsd,
       env,
     )
-    await transport.sendMessage(chatId, 'Your available balance changed. Please allocate the new full balance again.')
-    await sendMethodChoice(chatId, updated, env, transport)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.balance_changed'))
+    await sendMethodChoice(chatId, updated, env, transport, locale)
     return result('withdrawal_balance_changed_reallocate')
   }
 
@@ -652,7 +785,7 @@ async function handleWithdrawalCallback(
       env,
     )
   } catch {
-    await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ERROR_TEXT)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.error'))
     return result('withdrawal_error')
   }
 
@@ -666,8 +799,9 @@ async function handleWithdrawalCallback(
       createRequestedText(
         requestResult.requestedAmountUsd,
         draft,
+        locale,
       ),
-      { replyMarkup: MAIN_MENU_KEYBOARD },
+      { replyMarkup: createMainReplyKeyboard(locale) },
     )
     return result('withdrawal_requested')
   }
@@ -678,27 +812,27 @@ async function handleWithdrawalCallback(
       requestResult.availableUsd,
       env,
     )
-    await transport.sendMessage(chatId, 'Your available balance changed. Please allocate the new full balance again.')
-    await sendMethodChoice(chatId, updated, env, transport)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.balance_changed'))
+    await sendMethodChoice(chatId, updated, env, transport, locale)
     return result('withdrawal_balance_changed_reallocate')
   }
 
   if (requestResult.result === 'invalid_allocations') {
     const updated = await restartWithdrawalDraftAllocations(userId, balance.availableUsd, env)
-    await transport.sendMessage(chatId, 'The payment-method configuration changed. Please allocate your withdrawal again.')
-    await sendMethodChoice(chatId, updated, env, transport)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.methods_changed'))
+    await sendMethodChoice(chatId, updated, env, transport, locale)
     return result('withdrawal_balance_changed_reallocate')
   }
 
   if (requestResult.result === 'active_request') {
     await deleteWithdrawalDraft(userId, env)
-    await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ACTIVE_TEXT)
+    await transport.sendMessage(chatId, t(locale, 'withdraw.active'))
     return result('withdrawal_active_request')
   }
 
   await deleteWithdrawalDraft(userId, env)
   const latestBalance = await balanceService(userId, env)
-  await transport.sendMessage(chatId, createBelowMinimumText(latestBalance), { replyMarkup: WITHDRAWAL_BELOW_MINIMUM_KEYBOARD })
+  await transport.sendMessage(chatId, renderBelowMinimum(locale, latestBalance), { replyMarkup: createMainReplyKeyboard(locale) })
   return result('withdrawal_below_minimum')
 }
 
@@ -707,17 +841,18 @@ async function handleWithdrawalConversationInput(
   text: string,
   chatId: string,
   userId: number,
+  locale: CustomerLocale,
   env: TelegramHandlerEnv,
   transport: TelegramMessageTransport,
   balanceService: CashbackBalanceService,
 ): Promise<TelegramUpdateResult> {
   if (draft.stage === 'choose_method') {
-    await sendMethodChoice(chatId, draft, env, transport)
+    await sendMethodChoice(chatId, draft, env, transport, locale)
     return result('withdrawal_choose_method')
   }
 
   if (draft.stage === 'confirm') {
-    await sendConfirmation(chatId, draft, transport)
+    await sendConfirmation(chatId, draft, transport, locale)
     return result('withdrawal_confirm')
   }
 
@@ -728,10 +863,10 @@ async function handleWithdrawalConversationInput(
       if (!method) throw new Error('Payment method is no longer enabled.')
       await saveWithdrawalDraftAllocationAmount(userId, text, method, env)
       if (method.destinationType === 'usdt_wallet') {
-        await transport.sendMessage(chatId, 'Send the USDT network you want to use. Examples: TRC20, BEP20, or ERC20.', { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD })
+        await transport.sendMessage(chatId, t(locale, 'withdraw.enter_network'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
         return result('withdrawal_enter_usdt_network')
       }
-      await transport.sendMessage(chatId, 'Send the phone number you want to top up.', { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD })
+      await transport.sendMessage(chatId, t(locale, 'withdraw.enter_phone'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
       return result('withdrawal_enter_phone_number')
     }
 
@@ -742,8 +877,8 @@ async function handleWithdrawalConversationInput(
       await saveAllocationUsdtNetwork(userId, text, method, env)
       await transport.sendMessage(
         chatId,
-        'Now send your USDT wallet address.',
-        { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD },
+        t(locale, 'withdraw.enter_wallet'),
+        { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } },
       )
       return result('withdrawal_enter_usdt_address')
     }
@@ -753,7 +888,7 @@ async function handleWithdrawalConversationInput(
       const method = await getEnabledPaymentMethod(draft.currentPaymentMethodId, env)
       if (!method || method.destinationType !== 'mobile_topup') throw new Error('Payment method is unavailable.')
       await saveAllocationMobileNumber(userId, text, method, env)
-      await transport.sendMessage(chatId, 'Now send your mobile operator.', { replyMarkup: WITHDRAWAL_CANCEL_KEYBOARD })
+      await transport.sendMessage(chatId, t(locale, 'withdraw.enter_operator'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
       return result('withdrawal_enter_mobile_operator')
     }
 
@@ -768,28 +903,28 @@ async function handleWithdrawalConversationInput(
         ? await completeUsdtDraftAllocation(userId, text, method, env)
         : await completeMobileDraftAllocation(userId, text, method, env)
       if (updated.stage === 'confirm') {
-        await sendConfirmation(chatId, updated, transport)
+        await sendConfirmation(chatId, updated, transport, locale)
         return result('withdrawal_confirm')
       }
-      await sendMethodChoice(chatId, updated, env, transport)
+      await sendMethodChoice(chatId, updated, env, transport, locale)
       return result('withdrawal_add_method')
     }
   } catch {
     const prompt =
       draft.stage === 'enter_allocation_amount'
-        ? 'Enter a valid positive USD amount within this method\'s limits and the remaining balance.'
+        ? t(locale, 'withdraw.invalid_amount')
         : draft.stage === 'enter_usdt_network'
-        ? 'Send a valid non-empty USDT network name.'
+        ? t(locale, 'withdraw.invalid_network')
         : draft.stage === 'enter_usdt_address'
-          ? 'Send a valid USDT wallet address without spaces.'
+          ? t(locale, 'withdraw.invalid_wallet')
           : draft.stage === 'enter_phone_number'
-            ? 'Send a valid phone number.'
-            : 'Send a valid mobile operator name.'
+            ? t(locale, 'withdraw.invalid_phone')
+            : t(locale, 'withdraw.invalid_operator')
     await transport.sendMessage(chatId, prompt)
     return result('withdrawal_invalid_input')
   }
 
-  await transport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ERROR_TEXT)
+  await transport.sendMessage(chatId, t(locale, 'withdraw.error'))
   return result('withdrawal_error')
 }
 
@@ -1071,6 +1206,61 @@ async function handleAdminCommand(
   }
 }
 
+async function handleSupportStaffUpdate(
+  update: TelegramUpdate,
+  env: TelegramHandlerEnv,
+  injectedTransport?: TelegramMessageTransport,
+): Promise<TelegramUpdateResult | null> {
+  const message = update.message
+  const configuredChatId = env.TELEGRAM_SUPPORT_CHAT_ID?.trim()
+  if (!message || message.chat.type !== 'supergroup' || !configuredChatId
+    || String(message.chat.id).trim() !== configuredChatId) {
+    return null
+  }
+  if (!message.from || message.from.is_bot || typeof message.text !== 'string'
+    || !Number.isSafeInteger(message.message_thread_id)
+    || (message.message_thread_id ?? 0) <= 0) {
+    return unhandled()
+  }
+
+  const transport = injectedTransport ?? createTelegramClient(env)
+  if (!transport.getChatMember) {
+    console.error('Support staff validation unavailable.', {
+      error_category: 'telegram_transport_configuration',
+    })
+    return result('support_error')
+  }
+  try {
+    const member = await transport.getChatMember(configuredChatId, message.from.id)
+    if (!isSupportStaff(member)) return unhandled()
+    const text = message.text.trim()
+    if (text.split(/\s+/, 1)[0].split('@', 1)[0].toLowerCase() === '/close') {
+      const ticketId = await closeSupportTicket(
+        message.message_thread_id!,
+        message.message_id,
+        env,
+      )
+      if (ticketId === null) return unhandled()
+      await deliverSupportOutbox(env, 3)
+      return result('support_closed')
+    }
+    if (text.length === 0 || text.startsWith('/')) return unhandled()
+    const recorded = await recordStaffSupportMessage({
+      topicThreadId: message.message_thread_id!,
+      sourceMessageId: message.message_id,
+      body: text,
+    }, env)
+    if (!recorded) return unhandled()
+    await deliverSupportOutbox(env, 3)
+    return result('support_staff_reply')
+  } catch (error) {
+    console.error('Support staff update failed.', {
+      error_category: error instanceof Error ? 'support_processing' : 'unexpected',
+    })
+    return result('support_error')
+  }
+}
+
 export async function handleTelegramUpdate(
   update: TelegramUpdate,
   env: TelegramHandlerEnv,
@@ -1081,6 +1271,9 @@ export async function handleTelegramUpdate(
   withdrawalRequestService: WithdrawalRequestService =
     createWithdrawalRequest,
 ): Promise<TelegramUpdateResult> {
+  const supportStaffResult = await handleSupportStaffUpdate(update, env, transport)
+  if (supportStaffResult) return supportStaffResult
+
   const callback = update.callback_query
 
   if (callback) {
@@ -1101,20 +1294,104 @@ export async function handleTelegramUpdate(
       callback.from,
       env,
     )
+    let locale = normalizeCustomerLocale(telegramUser.locale)
     const messageTransport = transport ?? createTelegramClient(env)
+
+    const localeSelection = /^locale:(ar|en|fr)$/.exec(callback.data)
+    if (localeSelection) {
+      await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      locale = localeSelection[1] as CustomerLocale
+      await setTelegramUserLocale(telegramUser.id, locale, env)
+      await messageTransport.sendMessage(chatId, t(locale, 'language.changed'), {
+        replyMarkup: createMainReplyKeyboard(locale),
+      })
+      return result('language')
+    }
+
+    if (callback.data === 'membership:recheck') {
+      await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      const blocked = await requireOfficialMembership(
+        callback.from.id,
+        chatId,
+        locale,
+        env,
+        messageTransport,
+      )
+      if (blocked) return blocked
+      await messageTransport.sendMessage(chatId, t(locale, 'menu.title'), {
+        replyMarkup: createMainReplyKeyboard(locale),
+      })
+      return result('help')
+    }
+
+    const supportCategory = /^support:preview:(order|cashback|withdrawal|other)$/.exec(callback.data)?.[1]
+    if (supportCategory && isSupportCategory(supportCategory)) {
+      await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      try {
+        await saveSupportDraft(telegramUser.id, supportCategory, env)
+        await messageTransport.sendMessage(chatId, t(locale, 'support.message_prompt'), {
+          replyMarkup: createMainReplyKeyboard(locale),
+        })
+        return result('support_prompt')
+      } catch {
+        await messageTransport.sendMessage(chatId, t(locale, 'support.unavailable'), {
+          replyMarkup: createMainReplyKeyboard(locale),
+        })
+        return result('support_error')
+      }
+    }
+
+    const orderPageCallback = /^orders:page:(\d+)$/.exec(callback.data)
+    if (orderPageCallback) {
+      await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      const blocked = await requireOfficialMembership(
+        callback.from.id,
+        chatId,
+        locale,
+        env,
+        messageTransport,
+      )
+      if (blocked) return blocked
+      try {
+        await sendCustomerOrdersPage(
+          telegramUser.id,
+          Number(orderPageCallback[1]),
+          chatId,
+          locale,
+          env,
+          messageTransport,
+        )
+        return result('orders')
+      } catch {
+        await messageTransport.sendMessage(chatId, t(locale, 'orders.error'), {
+          replyMarkup: createMainReplyKeyboard(locale),
+        })
+        return result('orders_error')
+      }
+    }
 
     if (Object.values(NAV).includes(callback.data as (typeof NAV)[keyof typeof NAV])) {
       await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      if (callback.data !== NAV.help) {
+        const blocked = await requireOfficialMembership(
+          callback.from.id,
+          chatId,
+          locale,
+          env,
+          messageTransport,
+        )
+        if (blocked) return blocked
+      }
       if (callback.data === NAV.home) {
-        await messageTransport.sendMessage(chatId, 'Main Menu\n\nWhat would you like to do?', { replyMarkup: MAIN_MENU_KEYBOARD })
+        await messageTransport.sendMessage(chatId, t(locale, 'menu.title'), { replyMarkup: createMainReplyKeyboard(locale) })
         return result('help')
       }
       if (callback.data === NAV.help) {
-        await messageTransport.sendMessage(chatId, TELEGRAM_HELP_TEXT, { replyMarkup: MAIN_MENU_KEYBOARD })
+        await messageTransport.sendMessage(chatId, t(locale, 'help.text'), { replyMarkup: createMainReplyKeyboard(locale) })
         return result('help')
       }
       if (callback.data === NAV.cashback) {
-        await messageTransport.sendMessage(chatId, "Send me an AliExpress product link.\n\nI'll check whether cashback is available and generate your available cashback offers.", { replyMarkup: HOME_ONLY_KEYBOARD })
+        await messageTransport.sendMessage(chatId, t(locale, 'shop.prompt'), { replyMarkup: createMainReplyKeyboard(locale) })
         return result('help')
       }
       if (callback.data === NAV.withdraw) {
@@ -1131,34 +1408,31 @@ export async function handleTelegramUpdate(
       if (callback.data === NAV.balance) {
         try {
           const balance = await balanceService(telegramUser.id, env)
-          await messageTransport.sendMessage(chatId, createTelegramBalanceText(balance), { replyMarkup: MAIN_MENU_KEYBOARD })
+          await messageTransport.sendMessage(chatId, renderCashbackBalance(locale, balance), { replyMarkup: createMainReplyKeyboard(locale) })
           return result('balance')
         } catch {
-          await messageTransport.sendMessage(chatId, TELEGRAM_BALANCE_ERROR_TEXT, { replyMarkup: MAIN_MENU_KEYBOARD })
+          await messageTransport.sendMessage(chatId, t(locale, 'balance.error'), { replyMarkup: createMainReplyKeyboard(locale) })
           return result('balance_error')
         }
       }
       if (callback.data === NAV.orders) {
         try {
-          const chunks = renderCustomerOrderHistoryChunks(await listCustomerOrders(telegramUser.id, env))
-          for (let index = 0; index < chunks.length; index += 1) {
-            await messageTransport.sendMessage(chatId, chunks[index], index === chunks.length - 1 ? { replyMarkup: ORDERS_NAV_KEYBOARD } : undefined)
-          }
+          await sendCustomerOrdersPage(telegramUser.id, 1, chatId, locale, env, messageTransport)
           return result('orders')
         } catch {
-          await messageTransport.sendMessage(chatId, TELEGRAM_BALANCE_ERROR_TEXT, { replyMarkup: MAIN_MENU_KEYBOARD })
+          await messageTransport.sendMessage(chatId, t(locale, 'orders.error'), { replyMarkup: createMainReplyKeyboard(locale) })
           return result('orders_error')
         }
       }
       if (callback.data === NAV.withdrawals) {
         try {
-          const chunks = renderCustomerWithdrawalHistoryChunks(await listCustomerWithdrawals(telegramUser.id, env))
+          const chunks = renderCustomerWithdrawalHistoryChunks(await listCustomerWithdrawals(telegramUser.id, env), locale)
           for (let index = 0; index < chunks.length; index += 1) {
-            await messageTransport.sendMessage(chatId, chunks[index], index === chunks.length - 1 ? { replyMarkup: WITHDRAWALS_NAV_KEYBOARD } : undefined)
+            await messageTransport.sendMessage(chatId, chunks[index], index === chunks.length - 1 ? { replyMarkup: createMainReplyKeyboard(locale) } : undefined)
           }
           return result('withdrawals')
         } catch {
-          await messageTransport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ERROR_TEXT, { replyMarkup: MAIN_MENU_KEYBOARD })
+          await messageTransport.sendMessage(chatId, t(locale, 'withdraw.error'), { replyMarkup: createMainReplyKeyboard(locale) })
           return result('withdrawals_error')
         }
       }
@@ -1167,7 +1441,7 @@ export async function handleTelegramUpdate(
     const telegramReference = normalizeTelegramUserId(callback.from.id)
     const replacementStart = /^replace:start:(\d+)$/.exec(callback.data)
     if (replacementStart && telegramReference) {
-      return startReplacementFlow(Number(replacementStart[1]), telegramReference, chatId, env, messageTransport)
+      return startReplacementFlow(Number(replacementStart[1]), telegramReference, chatId, locale, env, messageTransport)
     }
     const replacementMethod = /^replace:method:(\d+):(\d+)$/.exec(callback.data)
     if (replacementMethod && telegramReference) {
@@ -1177,12 +1451,12 @@ export async function handleTelegramUpdate(
       const methods = await listEnabledReplacementMethods(env)
       const method = methods.find((item) => item.id === methodId)
       if (!request || request.status !== 'pending_customer' || !method) {
-        await messageTransport.sendMessage(chatId, 'This replacement request is no longer available or that method is disabled.')
+        await messageTransport.sendMessage(chatId, t(locale, 'replacement.expired'))
         return result('replacement_error')
       }
       const saved = await saveReplacementDraft(requestId, telegramReference, methodId, {}, env)
       if (saved !== 'saved') throw new Error('Replacement draft could not be saved.')
-      await messageTransport.sendMessage(chatId, replacementDestinationPrompt(method, request.amountUsd), { replyMarkup: { inline_keyboard: [[{ text: 'Cancel replacement', callback_data: `replace:cancel:${requestId}` }]] } })
+      await messageTransport.sendMessage(chatId, replacementDestinationPrompt(method, request.amountUsd, locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${requestId}` }]] } })
       return result('replacement_destination')
     }
     const replacementConfirm = /^replace:confirm:(\d+)$/.exec(callback.data)
@@ -1191,22 +1465,22 @@ export async function handleTelegramUpdate(
       const draft = await getActiveReplacementDraft(telegramReference, env)
       const request = await getReplacementRequestForCustomer(requestId, telegramReference, env)
       if (!draft || draft.requestId !== requestId || !request || request.status !== 'pending_customer') {
-        await messageTransport.sendMessage(chatId, 'This replacement request has expired or is no longer available.')
+        await messageTransport.sendMessage(chatId, t(locale, 'replacement.expired'))
         return result('replacement_expired')
       }
       const confirmation = await confirmReplacement(requestId, telegramReference, draft.paymentMethodId, draft.destinationData, crypto.randomUUID(), env)
       if (confirmation.code === 'created' || confirmation.code === 'duplicate') {
-        await messageTransport.sendMessage(chatId, `Your new payout method has been saved for the $${formatUsdForDisplay(request.amountUsd)} payout.\n\nIt is now waiting for processing.`, { replyMarkup: MAIN_MENU_KEYBOARD })
+        await messageTransport.sendMessage(chatId, t(locale, 'replacement.completed', { amount: `$${formatUsdForDisplay(request.amountUsd)}` }), { replyMarkup: createMainReplyKeyboard(locale) })
         return result('replacement_completed')
       }
-      await messageTransport.sendMessage(chatId, 'The replacement could not be completed. Please choose the method and destination again or wait for support.')
+      await messageTransport.sendMessage(chatId, t(locale, 'replacement.invalid'))
       return result('replacement_error')
     }
     const replacementCancel = /^replace:cancel(?::(\d+))?$/.exec(callback.data)
     if (replacementCancel && telegramReference) {
       const requestId = replacementCancel[1] ? Number(replacementCancel[1]) : (await getActiveReplacementDraft(telegramReference, env))?.requestId
       if (requestId) await clearReplacementDraft(requestId, telegramReference, env)
-      await messageTransport.sendMessage(chatId, 'Replacement setup cancelled. The failed payout remains unchanged.', { replyMarkup: MAIN_MENU_KEYBOARD })
+      await messageTransport.sendMessage(chatId, t(locale, 'replacement.cancelled'), { replyMarkup: createMainReplyKeyboard(locale) })
       return result('replacement_cancelled')
     }
 
@@ -1215,6 +1489,7 @@ export async function handleTelegramUpdate(
         callback,
         chatId,
         telegramUser.id,
+        locale,
         env,
         messageTransport,
         balanceService,
@@ -1223,7 +1498,7 @@ export async function handleTelegramUpdate(
     } catch {
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_WITHDRAWAL_ERROR_TEXT,
+        t(locale, 'withdraw.error'),
       )
       return result('withdrawal_error')
     }
@@ -1246,14 +1521,14 @@ export async function handleTelegramUpdate(
 
   const messageTransport = transport ?? createTelegramClient(env)
   const text = message.text.trim()
-  const command = text.split(/\s+/, 1)[0].split('@', 1)[0].toLowerCase()
+  let command = text.split(/\s+/, 1)[0].split('@', 1)[0].toLowerCase()
   const requestingTelegramUserId = normalizeTelegramUserId(
     message.from.id,
   )
 
   if (command === '/myid') {
     if (!requestingTelegramUserId) {
-      await messageTransport.sendMessage(chatId, TELEGRAM_HELP_TEXT)
+      await messageTransport.sendMessage(chatId, t('ar', 'help.text'))
       return result('help')
     }
 
@@ -1265,7 +1540,7 @@ export async function handleTelegramUpdate(
   }
 
   if (command === '/preview_history') {
-    if (requestingTelegramUserId !== '630343057') {
+    if (!requestingTelegramUserId || !isTelegramAdmin(requestingTelegramUserId, env)) {
       await messageTransport.sendMessage(chatId, 'Unsupported command.')
       return result('preview_history_unauthorized')
     }
@@ -1282,7 +1557,7 @@ export async function handleTelegramUpdate(
   }
 
   if (command === '/preview_notifications') {
-    if (requestingTelegramUserId !== '630343057') {
+    if (!requestingTelegramUserId || !isTelegramAdmin(requestingTelegramUserId, env)) {
       await messageTransport.sendMessage(chatId, 'Unsupported command.')
       return result('help')
     }
@@ -1304,18 +1579,51 @@ export async function handleTelegramUpdate(
   }
 
   if (command === '/start') {
-    await messageTransport.sendMessage(chatId, TELEGRAM_WELCOME_TEXT, { replyMarkup: MAIN_MENU_KEYBOARD })
+    const user = await findOrCreateTelegramUser(message.from, env)
+    const locale = normalizeCustomerLocale(user.locale)
+    await messageTransport.sendMessage(chatId, t(locale, 'start.welcome'), {
+      replyMarkup: createMainReplyKeyboard(locale),
+    })
+    const blocked = await requireOfficialMembership(
+      message.from.id,
+      chatId,
+      locale,
+      env,
+      messageTransport,
+    )
+    if (blocked) return blocked
     return result('welcome')
   }
 
   if (command === '/menu') {
-    await messageTransport.sendMessage(chatId, 'Main Menu\n\nWhat would you like to do?', { replyMarkup: MAIN_MENU_KEYBOARD })
+    const user = await findOrCreateTelegramUser(message.from, env)
+    const locale = normalizeCustomerLocale(user.locale)
+    const blocked = await requireOfficialMembership(
+      message.from.id,
+      chatId,
+      locale,
+      env,
+      messageTransport,
+    )
+    if (blocked) return blocked
+    await messageTransport.sendMessage(chatId, t(locale, 'menu.title'), { replyMarkup: createMainReplyKeyboard(locale) })
     return result('help')
   }
 
   if (command === '/help') {
-    await messageTransport.sendMessage(chatId, TELEGRAM_HELP_TEXT, { replyMarkup: MAIN_MENU_KEYBOARD })
+    const user = await findOrCreateTelegramUser(message.from, env)
+    const locale = normalizeCustomerLocale(user.locale)
+    await messageTransport.sendMessage(chatId, t(locale, 'help.text'), { replyMarkup: createMainReplyKeyboard(locale) })
     return result('help')
+  }
+
+  if (command === '/language') {
+    const user = await findOrCreateTelegramUser(message.from, env)
+    const locale = normalizeCustomerLocale(user.locale)
+    await messageTransport.sendMessage(chatId, t(locale, 'language.title'), {
+      replyMarkup: createLanguageKeyboard(),
+    })
+    return result('language')
   }
 
   if (ADMIN_COMMANDS.has(command)) {
@@ -1338,16 +1646,89 @@ export async function handleTelegramUpdate(
   }
 
   const telegramUser = await findOrCreateTelegramUser(message.from, env)
+  const locale = normalizeCustomerLocale(telegramUser.locale)
   const telegramReference = normalizeTelegramUserId(message.from.id)
+  const menuAction = resolveCustomerMenuAction(text)
+
+  if (menuAction === 'language') {
+    await messageTransport.sendMessage(chatId, t(locale, 'language.title'), {
+      replyMarkup: createLanguageKeyboard(),
+    })
+    return result('language')
+  }
+  if (menuAction === 'offers') {
+    await messageTransport.sendMessage(chatId, t(locale, 'offers.title'), {
+      replyMarkup: createOffersKeyboard(locale, getCashlyChannelLinks(env)),
+    })
+    return result('offers')
+  }
+  if (menuAction === 'support') {
+    await messageTransport.sendMessage(chatId, t(locale, 'support.title'), {
+      replyMarkup: createSupportCategoryKeyboard(locale),
+    })
+    return result('support_preview')
+  }
+  if (menuAction === 'back') command = '/menu'
+  else if (menuAction === 'cancel') command = '/cancel'
+  else if (menuAction === 'orders') command = '/orders'
+  else if (menuAction === 'balance') command = '/balance'
+  else if (menuAction === 'withdraw') command = '/withdraw'
+
+  if (command !== '/cancel') {
+    const blocked = await requireOfficialMembership(
+      message.from.id,
+      chatId,
+      locale,
+      env,
+      messageTransport,
+    )
+    if (blocked) return blocked
+  }
+
+  if (menuAction === 'back') {
+    await messageTransport.sendMessage(chatId, t(locale, 'menu.title'), {
+      replyMarkup: createMainReplyKeyboard(locale),
+    })
+    return result('help')
+  }
+
+  if (menuAction === 'shop') {
+    await messageTransport.sendMessage(chatId, t(locale, 'shop.prompt'), {
+      replyMarkup: createMainReplyKeyboard(locale),
+    })
+    return result('help')
+  }
+
+  if (menuAction === 'account') {
+    try {
+      const [counts, balance] = await Promise.all([
+        getCustomerActivityCounts(telegramUser.id, env),
+        balanceService(telegramUser.id, env),
+      ])
+      await messageTransport.sendMessage(chatId, [
+        t(locale, 'account.title'),
+        t(locale, 'account.language', { language: localeDisplayName(locale) }),
+        t(locale, 'account.orders', { count: counts.trackedOrderCount }),
+        t(locale, 'account.available', { amount: `$${formatUsdForDisplay(balance.availableUsd)}` }),
+        t(locale, 'account.withdrawals', { count: counts.withdrawalCount }),
+      ].join('\n\n'), { replyMarkup: createMainReplyKeyboard(locale) })
+      return result('account')
+    } catch {
+      await messageTransport.sendMessage(chatId, t(locale, 'common.error'), {
+        replyMarkup: createMainReplyKeyboard(locale),
+      })
+      return result('balance_error')
+    }
+  }
 
   if (command === '/replace' && telegramReference) {
     const rawRequestId = text.split(/\s+/, 2)[1]
     const requestId = rawRequestId && /^\d+$/.test(rawRequestId) ? Number(rawRequestId) : 0
     if (!requestId) {
-      await messageTransport.sendMessage(chatId, 'Please use the replacement button from your support message.')
+      await messageTransport.sendMessage(chatId, t(locale, 'replacement.expired'))
       return result('replacement_error')
     }
-    return startReplacementFlow(requestId, telegramReference, chatId, env, messageTransport)
+    return startReplacementFlow(requestId, telegramReference, chatId, locale, env, messageTransport)
   }
 
   if (telegramReference) {
@@ -1357,7 +1738,7 @@ export async function handleTelegramUpdate(
       const methods = await listEnabledReplacementMethods(env)
       const method = methods.find((item) => item.id === replacementDraft.paymentMethodId)
       if (!request || request.status !== 'pending_customer' || !method) {
-        await messageTransport.sendMessage(chatId, 'This replacement request has expired or the selected method is no longer enabled.')
+        await messageTransport.sendMessage(chatId, t(locale, 'replacement.expired'))
         return result('replacement_expired')
       }
       try {
@@ -1366,33 +1747,81 @@ export async function handleTelegramUpdate(
           if (!destination.walletNetwork) {
             destination = { walletNetwork: normalizeUsdtNetwork(text) }
             await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
-            await messageTransport.sendMessage(chatId, 'Now send the USDT wallet address.', { replyMarkup: REPLACEMENT_CANCEL_KEYBOARD })
+            await messageTransport.sendMessage(chatId, t(locale, 'replacement.enter_wallet'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
             return result('replacement_destination')
           }
           if (!destination.walletAddress) {
             destination = { walletNetwork: normalizeUsdtNetwork(destination.walletNetwork), walletAddress: normalizeUsdtWalletAddress(text) }
             await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
-            await messageTransport.sendMessage(chatId, `Replacement amount: $${formatUsdForDisplay(request.amountUsd)}\n\nMethod: ${method.displayName}\nNetwork: ${destination.walletNetwork}\nWallet: ${maskReplacementDestination({ walletAddress: destination.walletAddress })}`, { replyMarkup: { inline_keyboard: [[{ text: 'Confirm replacement', callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: 'Change method', callback_data: `replace:start:${replacementDraft.requestId}` }, { text: 'Cancel', callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
+            await messageTransport.sendMessage(chatId, `${t(locale, 'withdraw.available', { amount: `$${formatUsdForDisplay(request.amountUsd)}` })}\n\n${method.displayName}\n${destination.walletNetwork}\n${maskReplacementDestination({ walletAddress: destination.walletAddress })}`, { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'replacement.confirm'), callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: t(locale, 'replacement.change'), callback_data: `replace:start:${replacementDraft.requestId}` }, { text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
             return result('replacement_summary')
           }
         } else {
           if (!destination.phoneNumber) {
             destination = { phoneNumber: normalizeMobilePhoneNumber(text) }
             await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
-            await messageTransport.sendMessage(chatId, 'Now send the mobile operator name.', { replyMarkup: REPLACEMENT_CANCEL_KEYBOARD })
+            await messageTransport.sendMessage(chatId, t(locale, 'replacement.enter_operator'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
             return result('replacement_destination')
           }
           if (!destination.mobileOperator) {
             destination = { phoneNumber: normalizeMobilePhoneNumber(destination.phoneNumber), mobileOperator: normalizeMobileOperator(text) }
             await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
-            await messageTransport.sendMessage(chatId, `Replacement amount: $${formatUsdForDisplay(request.amountUsd)}\n\nMethod: ${method.displayName}\n${maskReplacementDestination(destination)}`, { replyMarkup: { inline_keyboard: [[{ text: 'Confirm replacement', callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: 'Change method', callback_data: `replace:start:${replacementDraft.requestId}` }, { text: 'Cancel', callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
+            await messageTransport.sendMessage(chatId, `${t(locale, 'withdraw.available', { amount: `$${formatUsdForDisplay(request.amountUsd)}` })}\n\n${method.displayName}\n${maskReplacementDestination(destination)}`, { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'replacement.confirm'), callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: t(locale, 'replacement.change'), callback_data: `replace:start:${replacementDraft.requestId}` }, { text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
             return result('replacement_summary')
           }
         }
       } catch {
-        await messageTransport.sendMessage(chatId, 'That destination is not valid. Please send it again or cancel the replacement.', { replyMarkup: REPLACEMENT_CANCEL_KEYBOARD })
+        await messageTransport.sendMessage(chatId, t(locale, 'replacement.invalid'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
         return result('replacement_error')
       }
+    }
+  }
+
+  let supportState: Awaited<ReturnType<typeof getSupportConversationState>>
+  try {
+    supportState = await getSupportConversationState(telegramUser.id, env)
+  } catch {
+    supportState = { hasDraft: false, activeTicketId: null, waitingCustomer: false }
+  }
+
+  if (command === '/cancel' && supportState.hasDraft) {
+    await cancelSupportDraft(telegramUser.id, env)
+    await messageTransport.sendMessage(chatId, t(locale, 'support.cancelled'), {
+      replyMarkup: createMainReplyKeyboard(locale),
+    })
+    return result('support_cancelled')
+  }
+
+  if (menuAction === null && !text.startsWith('/')
+    && (supportState.hasDraft || supportState.activeTicketId !== null)) {
+    try {
+      const supportMessage = await recordCustomerSupportMessage({
+        userId: telegramUser.id,
+        locale,
+        sourceMessageId: message.message_id,
+        body: text,
+      }, env)
+      try {
+        await deliverSupportOutbox(env, 5)
+      } catch {
+        // The durable delivery remains queued for the next existing scheduled run.
+        console.error('Immediate support delivery deferred.', {
+          error_category: 'support_delivery_deferred',
+        })
+      }
+      await messageTransport.sendMessage(
+        chatId,
+        t(locale, supportMessage.created ? 'support.created' : 'support.updated', {
+          ticket: supportMessage.ticketId,
+        }),
+        { replyMarkup: createMainReplyKeyboard(locale) },
+      )
+      return result('support_message')
+    } catch {
+      await messageTransport.sendMessage(chatId, t(locale, 'support.unavailable'), {
+        replyMarkup: createMainReplyKeyboard(locale),
+      })
+      return result('support_error')
     }
   }
 
@@ -1403,14 +1832,10 @@ export async function handleTelegramUpdate(
 
   if (command === '/orders') {
     try {
-      const orders = await listCustomerOrders(telegramUser.id, env)
-      const chunks = renderCustomerOrderHistoryChunks(orders)
-      for (let index = 0; index < chunks.length; index += 1) {
-        await messageTransport.sendMessage(chatId, chunks[index], index === chunks.length - 1 ? { replyMarkup: ORDERS_NAV_KEYBOARD } : undefined)
-      }
+      await sendCustomerOrdersPage(telegramUser.id, 1, chatId, locale, env, messageTransport)
       return result('orders')
     } catch {
-      await messageTransport.sendMessage(chatId, TELEGRAM_BALANCE_ERROR_TEXT)
+      await messageTransport.sendMessage(chatId, t(locale, 'orders.error'), { replyMarkup: createMainReplyKeyboard(locale) })
       return result('orders_error')
     }
   }
@@ -1418,13 +1843,13 @@ export async function handleTelegramUpdate(
   if (command === '/withdrawals') {
     try {
       const withdrawals = await listCustomerWithdrawals(telegramUser.id, env)
-      const chunks = renderCustomerWithdrawalHistoryChunks(withdrawals)
+      const chunks = renderCustomerWithdrawalHistoryChunks(withdrawals, locale)
       for (let index = 0; index < chunks.length; index += 1) {
-        await messageTransport.sendMessage(chatId, chunks[index], index === chunks.length - 1 ? { replyMarkup: WITHDRAWALS_NAV_KEYBOARD } : undefined)
+        await messageTransport.sendMessage(chatId, chunks[index], index === chunks.length - 1 ? { replyMarkup: createMainReplyKeyboard(locale) } : undefined)
       }
       return result('withdrawals')
     } catch {
-      await messageTransport.sendMessage(chatId, TELEGRAM_WITHDRAWAL_ERROR_TEXT)
+      await messageTransport.sendMessage(chatId, t(locale, 'withdraw.error'), { replyMarkup: createMainReplyKeyboard(locale) })
       return result('withdrawals_error')
     }
   }
@@ -1433,15 +1858,15 @@ export async function handleTelegramUpdate(
     const submittedOrderId = text.split(/\s+/, 2)[1]
     const parsedOrderId = submittedOrderId ? parseAliExpressOrderId(submittedOrderId) : null
     if (!parsedOrderId) {
-      await messageTransport.sendMessage(chatId, TELEGRAM_ORDER_NOT_FOUND_TEXT)
+      await messageTransport.sendMessage(chatId, t(locale, 'orders.not_found'))
       return result('order_not_found')
     }
     try {
       const order = await getCustomerOrder(telegramUser.id, parsedOrderId, env)
-      await messageTransport.sendMessage(chatId, order ? renderCustomerOrderDetail(order) : TELEGRAM_ORDER_NOT_FOUND_TEXT, order ? { replyMarkup: ORDER_DETAIL_NAV_KEYBOARD } : { replyMarkup: MAIN_MENU_KEYBOARD })
+      await messageTransport.sendMessage(chatId, order ? renderCustomerOrderDetail(order, locale) : t(locale, 'orders.not_found'), { replyMarkup: createMainReplyKeyboard(locale) })
       return result(order ? 'order_detail' : 'order_not_found')
     } catch {
-      await messageTransport.sendMessage(chatId, TELEGRAM_ORDER_NOT_FOUND_TEXT)
+      await messageTransport.sendMessage(chatId, t(locale, 'orders.not_found'), { replyMarkup: createMainReplyKeyboard(locale) })
       return result('order_not_found')
     }
   }
@@ -1449,14 +1874,14 @@ export async function handleTelegramUpdate(
   if (command === '/balance') {
     try {
       const balance = await balanceService(telegramUser.id, env)
-      const balanceText = createTelegramBalanceText(balance)
-      await messageTransport.sendMessage(chatId, balanceText, { replyMarkup: MAIN_MENU_KEYBOARD })
+      const balanceText = renderCashbackBalance(locale, balance)
+      await messageTransport.sendMessage(chatId, balanceText, { replyMarkup: createMainReplyKeyboard(locale) })
       return result('balance')
     } catch {
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_BALANCE_ERROR_TEXT,
-        { replyMarkup: MAIN_MENU_KEYBOARD },
+        t(locale, 'balance.error'),
+        { replyMarkup: createMainReplyKeyboard(locale) },
       )
       return result('balance_error')
     }
@@ -1468,7 +1893,7 @@ export async function handleTelegramUpdate(
         await deleteWithdrawalDraft(telegramUser.id, env)
         await messageTransport.sendMessage(
           chatId,
-          TELEGRAM_WITHDRAWAL_ACTIVE_TEXT,
+          t(locale, 'withdraw.active'),
         )
         return result('withdrawal_active_request')
       }
@@ -1478,7 +1903,7 @@ export async function handleTelegramUpdate(
         await deleteWithdrawalDraft(telegramUser.id, env)
         await messageTransport.sendMessage(
           chatId,
-          createBelowMinimumText(balance),
+          renderBelowMinimum(locale, balance),
           { replyMarkup: WITHDRAWAL_BELOW_MINIMUM_KEYBOARD },
         )
         return result('withdrawal_below_minimum')
@@ -1489,13 +1914,13 @@ export async function handleTelegramUpdate(
         balance.availableUsd,
         env,
       )
-      await messageTransport.sendMessage(chatId, createChooseMethodText(balance))
-      await sendMethodChoice(chatId, draft, env, messageTransport)
+      await messageTransport.sendMessage(chatId, renderWithdrawalIntro(locale, balance))
+      await sendMethodChoice(chatId, draft, env, messageTransport, locale)
       return result('withdrawal_choose_method')
     } catch {
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_WITHDRAWAL_ERROR_TEXT,
+        t(locale, 'withdraw.error'),
       )
       return result('withdrawal_error')
     }
@@ -1505,7 +1930,7 @@ export async function handleTelegramUpdate(
     if (draftLookup.expired) {
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_WITHDRAWAL_EXPIRED_TEXT,
+        t(locale, 'withdraw.expired'),
       )
       return result('withdrawal_expired')
     }
@@ -1514,14 +1939,15 @@ export async function handleTelegramUpdate(
       await deleteWithdrawalDraft(telegramUser.id, env)
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_WITHDRAWAL_CANCELLED_TEXT,
+        t(locale, 'withdraw.cancelled'),
+        { replyMarkup: createMainReplyKeyboard(locale) },
       )
       return result('withdrawal_cancelled')
     }
 
     await messageTransport.sendMessage(
       chatId,
-      TELEGRAM_WITHDRAWAL_NO_DRAFT_TEXT,
+      t(locale, 'withdraw.no_draft'),
     )
     return result('withdrawal_no_draft')
   }
@@ -1532,28 +1958,28 @@ export async function handleTelegramUpdate(
       const offers: GeneratedAffiliateOffer[] = Array.isArray(generated)
         ? (generated as GeneratedAffiliateOffer[])
         : [{ ...generated, key: 'standard', label: '⭐ Standard Offer' }]
-      await messageTransport.sendMessage(chatId, '💰 Cashback offers found\n\nChoose an available offer below:', {
-        replyMarkup: createOfferKeyboard(offers),
+      await messageTransport.sendMessage(chatId, t(locale, 'shop.found'), {
+        replyMarkup: createOfferKeyboard(offers, locale),
       })
       return result('affiliate_link')
     } catch (error) {
       if (isSmartAffiliateFailure(error, 'non_affiliate')) {
         await messageTransport.sendMessage(
           chatId,
-          "❌ Cashback isn't available for this product in Algeria right now.\n\nTry sending another AliExpress product.",
+          t(locale, 'shop.unavailable'),
         )
         return result('affiliate_link_error')
       }
       if (isSmartAffiliateFailure(error, 'invalid_link')) {
         await messageTransport.sendMessage(
           chatId,
-          "⚠️ I couldn't recognize this AliExpress product link.\n\nPlease share the product directly from AliExpress and try again.",
+          t(locale, 'shop.invalid_link'),
         )
         return result('affiliate_link_error')
       }
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_AFFILIATE_LINK_ERROR_TEXT,
+        t(locale, 'shop.error'),
       )
       return result('affiliate_link_error')
     }
@@ -1571,7 +1997,7 @@ export async function handleTelegramUpdate(
     } catch {
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_ORDER_ERROR_TEXT,
+        t(locale, 'claim.error'),
       )
       return result('claim_error')
     }
@@ -1579,7 +2005,7 @@ export async function handleTelegramUpdate(
     if (claimResult.result === 'already_claimed') {
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_ORDER_ALREADY_CLAIMED_TEXT,
+        t(locale, 'claim.already_claimed'),
       )
       return result('claim_already_claimed')
     }
@@ -1588,8 +2014,8 @@ export async function handleTelegramUpdate(
       await messageTransport.sendMessage(
         chatId,
         existing
-          ? TELEGRAM_ORDER_EXISTING_PENDING_TEXT
-          : TELEGRAM_ORDER_PENDING_TEXT,
+          ? t(locale, 'claim.existing_pending')
+          : t(locale, 'claim.pending'),
       )
       return result(existing ? 'claim_existing_pending' : 'claim_pending')
     }
@@ -1597,7 +2023,7 @@ export async function handleTelegramUpdate(
       const existing = claimResult.result === 'existing_claim'
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_ORDER_AWAITING_TEXT,
+        t(locale, 'claim.awaiting'),
       )
       return result(
         existing
@@ -1608,19 +2034,19 @@ export async function handleTelegramUpdate(
     if (claimResult.claimStatus === 'cancelled') {
       await messageTransport.sendMessage(
         chatId,
-        TELEGRAM_ORDER_CANCELLED_TEXT,
+        t(locale, 'claim.cancelled'),
       )
       return result('claim_cancelled')
     }
 
-    await messageTransport.sendMessage(chatId, TELEGRAM_ORDER_EXPIRED_TEXT)
+    await messageTransport.sendMessage(chatId, t(locale, 'claim.expired'))
     return result('claim_expired_unverified')
   }
 
   if (draftLookup.expired) {
     await messageTransport.sendMessage(
       chatId,
-      TELEGRAM_WITHDRAWAL_EXPIRED_TEXT,
+      t(locale, 'withdraw.expired'),
     )
     return result('withdrawal_expired')
   }
@@ -1631,12 +2057,15 @@ export async function handleTelegramUpdate(
       text,
       chatId,
       telegramUser.id,
+      locale,
       env,
       messageTransport,
       balanceService,
     )
   }
 
-  await messageTransport.sendMessage(chatId, TELEGRAM_HELP_TEXT)
+  await messageTransport.sendMessage(chatId, t(locale, 'common.unknown'), {
+    replyMarkup: createMainReplyKeyboard(locale),
+  })
   return result('help')
 }

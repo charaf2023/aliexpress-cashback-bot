@@ -1,4 +1,6 @@
 import { TELEGRAM_UI_SYMBOLS } from './ui-symbols'
+import { t, type CustomerLocale } from '../i18n/customer'
+import { formatUsdForDisplay } from '../cashback/balance'
 
 export interface CustomerOrderHistoryItem {
   orderId: string
@@ -67,49 +69,49 @@ function maskDestination(value: string): string {
   return maskIdentifier(value)
 }
 
-function orderStatusLabel(status: CustomerOrderItem['status'], amount?: string): string {
-  const amountText = amount ? ` ${UI.middleDot} $${amount}` : ''
-  if (status === 'pending') return `${UI.hourglass} Pending settlement${amountText}`
-  if (status === 'waiting_for_funding') return `${UI.hourglass} Settled ${UI.middleDot} waiting for funding${amountText}`
-  if (status === 'available') return `${UI.check} Ready to withdraw${amountText}`
-  if (status === 'reserved_for_withdrawal') return `${UI.hourglass} Withdrawal in progress${amountText}`
-  if (status === 'paid') return `${UI.check} Paid${amountText}`
-  if (status === 'reversed') return `${UI.warning} Reversed`
-  return `${UI.cross} Not eligible for cashback`
+function orderStatusLabel(locale: CustomerLocale, status: CustomerOrderItem['status'], amount?: string): string {
+  const amountText = amount ? ` ${UI.middleDot} $${formatUsdForDisplay(amount)}` : ''
+  if (status === 'pending') return `${t(locale, 'orders.status.pending')}${amountText}`
+  if (status === 'waiting_for_funding') return `${t(locale, 'orders.status.waiting')}${amountText}`
+  if (status === 'available') return `${t(locale, 'orders.status.available')}${amountText}`
+  if (status === 'reserved_for_withdrawal') return `${t(locale, 'orders.status.reserved')}${amountText}`
+  if (status === 'paid') return `${t(locale, 'orders.status.paid')}${amountText}`
+  if (status === 'reversed') return t(locale, 'orders.status.reversed')
+  return t(locale, 'orders.status.ineligible')
 }
 
-function summaryLines(summary: CustomerOrderHistoryItem['summary']): string[] {
+function summaryLines(locale: CustomerLocale, summary: CustomerOrderHistoryItem['summary']): string[] {
   if (!summary) return []
-  const lines = [' Order summary']
-  if (summary.pending) lines.push(`${UI.hourglass} Pending settlement ${UI.middleDot} $${summary.pending}`)
-  if (summary.waitingForFunding) lines.push(`${UI.hourglass} Settled ${UI.middleDot} waiting for funding ${UI.middleDot} $${summary.waitingForFunding}`)
-  if (summary.available) lines.push(`${UI.check} Ready to withdraw ${UI.middleDot} $${summary.available}`)
-  if (summary.reserved) lines.push(`${UI.hourglass} Withdrawal in progress ${UI.middleDot} $${summary.reserved}`)
-  if (summary.paid) lines.push(`${UI.check} Paid ${UI.middleDot} $${summary.paid}`)
+  const lines = [t(locale, 'orders.summary')]
+  if (summary.pending) lines.push(`${t(locale, 'orders.status.pending')} ${UI.middleDot} $${formatUsdForDisplay(summary.pending)}`)
+  if (summary.waitingForFunding) lines.push(`${t(locale, 'orders.status.waiting')} ${UI.middleDot} $${formatUsdForDisplay(summary.waitingForFunding)}`)
+  if (summary.available) lines.push(`${t(locale, 'orders.status.available')} ${UI.middleDot} $${formatUsdForDisplay(summary.available)}`)
+  if (summary.reserved) lines.push(`${t(locale, 'orders.status.reserved')} ${UI.middleDot} $${formatUsdForDisplay(summary.reserved)}`)
+  if (summary.paid) lines.push(`${t(locale, 'orders.status.paid')} ${UI.middleDot} $${formatUsdForDisplay(summary.paid)}`)
   return lines.length === 1 ? [] : lines
 }
 
-function renderOrderCard(order: CustomerOrderHistoryItem, index?: number, detail = false): string {
+function renderOrderCard(locale: CustomerLocale, order: CustomerOrderHistoryItem, index?: number, detail = false): string {
   const lines: string[] = []
   if (index !== undefined) lines.push(`#${index} \u00b7 ${maskIdentifier(order.orderId)}`)
-  else lines.push(' Cashback Order', '', ` Order ID: ${order.orderId}`)
-  lines.push(` ${detail ? 'Date: ' : ''}${order.date}`)
+  else lines.push(t(locale, 'orders.order'), '', `${t(locale, 'orders.ali')} ${UI.middleDot} ${maskIdentifier(order.orderId)}`)
+  lines.push(detail ? t(locale, 'orders.date', { date: order.date }) : order.date)
   const items = order.items ?? []
   if (items.length >= 2) {
-    lines.push('', ` ${items.length} items`, '')
+    lines.push('', t(locale, 'orders.items', { count: items.length }), '')
     items.forEach((item, itemIndex) => {
       const branch = itemIndex === items.length - 1 ? UI.boxLast : UI.boxBranch
-      lines.push(`${branch} Item ${itemIndex + 1} ${UI.middleDot} ${orderStatusLabel(item.status, item.amount)}`)
+      lines.push(`${branch} ${t(locale, 'orders.item', { number: itemIndex + 1 })} ${UI.middleDot} ${orderStatusLabel(locale, item.status, item.amount)}`)
     })
-    lines.push('', ...summaryLines(order.summary))
+    lines.push('', ...summaryLines(locale, order.summary))
   } else if (items.length === 1) {
-    lines.push(orderStatusLabel(items[0].status, items[0].amount))
+    lines.push(orderStatusLabel(locale, items[0].status, items[0].amount))
   } else if (order.status === 'awaiting_order') {
-    lines.push(`${UI.hourglass} Waiting for AliExpress`, 'Purchase not reported yet')
+    lines.push(t(locale, 'orders.status.awaiting'))
   } else if (order.status === 'expired_unverified') {
-    lines.push(`${UI.warning} Verification expired`)
+    lines.push(t(locale, 'orders.status.expired'))
   } else if (order.status === 'non_eligible') {
-    lines.push(`${UI.cross} Not eligible for cashback`)
+    lines.push(t(locale, 'orders.status.ineligible'))
   }
   return lines.join('\n')
 }
@@ -133,39 +135,29 @@ function packHistoryCards(title: string, cards: string[], footer: string[], maxL
   return chunks
 }
 
-export function renderCustomerOrderHistoryChunks(orders: readonly CustomerOrderHistoryItem[], maxLength = 3900): string[] {
-  const cards = orders.map((order, index) => renderOrderCard(order, index + 1))
-  return packHistoryCards('My Cashback Orders', cards, [
-    ' Showing your most recent cashback orders.',
-    '',
-    ' Send /order <Order ID> for full details.',
+export function renderCustomerOrderHistoryChunks(orders: readonly CustomerOrderHistoryItem[], locale: CustomerLocale = 'en', maxLength = 3900): string[] {
+  if (orders.length === 0) return [t(locale, 'orders.empty')]
+  const cards = orders.map((order, index) => renderOrderCard(locale, order, index + 1))
+  return packHistoryCards(t(locale, 'orders.title'), cards, [
+    t(locale, 'orders.recent'),
+    t(locale, 'orders.detail_hint'),
   ], maxLength)
 }
 
-export function renderCustomerOrderHistory(orders: readonly CustomerOrderHistoryItem[]): string {
-  return renderCustomerOrderHistoryChunks(orders).join('\n')
+export function renderCustomerOrderHistory(orders: readonly CustomerOrderHistoryItem[], locale: CustomerLocale = 'en'): string {
+  return renderCustomerOrderHistoryChunks(orders, locale).join('\n')
 }
 
-export function renderCustomerOrderDetail(order: CustomerOrderHistoryItem): string {
-  return renderOrderCard(order, undefined, true)
+export function renderCustomerOrderDetail(order: CustomerOrderHistoryItem, locale: CustomerLocale = 'en'): string {
+  return renderOrderCard(locale, order, undefined, true)
 }
 
-function renderWithdrawalCard(withdrawal: CustomerWithdrawalHistoryItem, index: number): string {
-  const status = withdrawal.status === 'paid'
-    ? `${UI.check} Paid`
-    : withdrawal.status === 'processing'
-      ? `${UI.hourglass} Processing`
-    : withdrawal.status === 'requested'
-        ? `${UI.hourglass} Requested`
-        : withdrawal.status === 'failed'
-          ? `${UI.cross} Failed`
-          : withdrawal.status === 'cancelled'
-            ? `${UI.cross} Cancelled`
-            : `${UI.cross} Rejected`
-  const lines = [`#${index} ${UI.middleDot} $${withdrawal.amountUsd}`, status]
+function renderWithdrawalCard(locale: CustomerLocale, withdrawal: CustomerWithdrawalHistoryItem, index: number): string {
+  const status = t(locale, `withdraw.status.${withdrawal.status}` as Parameters<typeof t>[1])
+  const lines = [`#${index} ${UI.middleDot} $${formatUsdForDisplay(withdrawal.amountUsd)}`, status]
   if (withdrawal.allocations?.length) {
     withdrawal.allocations.forEach(allocation => {
-      lines.push(`${allocation.method} ${UI.middleDot} $${allocation.amountUsd}`)
+      lines.push(`${allocation.method} ${UI.middleDot} $${formatUsdForDisplay(allocation.amountUsd)}`)
       lines.push(`${allocation.context ? `${allocation.context} ${UI.middleDot} ` : ''}${maskDestination(allocation.destination)}`)
     })
   } else if (withdrawal.method === 'usdt_wallet') {
@@ -179,11 +171,12 @@ function renderWithdrawalCard(withdrawal: CustomerWithdrawalHistoryItem, index: 
   return lines.join('\n')
 }
 
-export function renderCustomerWithdrawalHistoryChunks(withdrawals: readonly CustomerWithdrawalHistoryItem[], maxLength = 3900): string[] {
-  const cards = withdrawals.map((withdrawal, index) => renderWithdrawalCard(withdrawal, index + 1))
-  return packHistoryCards('My Withdrawals', cards, [], maxLength)
+export function renderCustomerWithdrawalHistoryChunks(withdrawals: readonly CustomerWithdrawalHistoryItem[], locale: CustomerLocale = 'en', maxLength = 3900): string[] {
+  if (withdrawals.length === 0) return [t(locale, 'withdraw.history_empty')]
+  const cards = withdrawals.map((withdrawal, index) => renderWithdrawalCard(locale, withdrawal, index + 1))
+  return packHistoryCards(t(locale, 'withdraw.history_title'), cards, [], maxLength)
 }
 
-export function renderCustomerWithdrawalHistory(withdrawals: readonly CustomerWithdrawalHistoryItem[]): string {
-  return renderCustomerWithdrawalHistoryChunks(withdrawals).join('\n')
+export function renderCustomerWithdrawalHistory(withdrawals: readonly CustomerWithdrawalHistoryItem[], locale: CustomerLocale = 'en'): string {
+  return renderCustomerWithdrawalHistoryChunks(withdrawals, locale).join('\n')
 }
