@@ -1,6 +1,6 @@
 # Disaster recovery and incident runbook
 
-Last verified: 2026-10-02T22:24:52Z. This runbook is intentionally conservative: preserve financial correctness and evidence even when that means a longer outage.
+Last verified: 2026-10-03T10:23:09.987Z. This runbook is intentionally conservative: preserve financial correctness and evidence even when that means a longer outage.
 
 ## Critical-system inventory
 
@@ -25,9 +25,9 @@ Secret values are never a Git recovery source. Maintain them in an operator secr
 
 | Area | Launch target | Current assured position |
 | --- | --- | --- |
-| Database | Recover to an available point within Neon's configured history window, ≤24 hours through independent backup; RTO ≤2 hours | Production `history_retention_seconds=21600` (6 hours) is verified; recurring encrypted offsite backup remains a launch gate |
+| Database | Recover to an available point within Neon's configured history window, ≤24 hours through independent backup; RTO ≤2 hours | Production `history_retention_seconds=21600` (6 hours), automated encrypted backup, and retained-artifact restore are verified |
 | Application deployment | RPO 0 for committed code; RTO ≤15 minutes per Worker | Git and independent Cloudflare versions verified |
-| Admin Access/config | RPO ≤24 hours for configuration inventory; RTO ≤60 minutes | Behavior and required names documented; policy is provider-only and not IaC |
+| Admin Access/config | RPO ≤24 hours for configuration inventory; RTO ≤60 minutes | Complete age-encrypted control-plane inventory retained locally and in a private external recovery location |
 | External credentials | No data RPO; RTO ≤2 hours to rotate/reconfigure | Names documented; values depend on secret-manager/provider access |
 
 RTO measurements from the small local drill do not guarantee production recovery time. DNS, provider support, credential recovery, and data growth can dominate.
@@ -136,7 +136,7 @@ Admin Worker `aliexpress-cashback-admin`:
 - Non-secret variables: tracking/country and reconciliation threshold in `admin/wrangler.jsonc`.
 - Required secret names: `DATABASE_URL`, `ADMIN_ACTIONS_DATABASE_URL`, `CF_ACCESS_TEAM_DOMAIN`, `CF_ACCESS_AUD`, `ADMIN_FINANCE_SUBJECTS`, `ALIEXPRESS_APP_KEY`, `ALIEXPRESS_APP_SECRET`.
 - Optional future role-mapping secret names: `ADMIN_OPERATIONS_SUBJECTS`, `ADMIN_SUPPORT_SUBJECTS`, `ADMIN_READONLY_SUBJECTS`.
-- Access application/domain/policy and Worker route/subdomain state remain provider control-plane configuration and require an operator inventory/export outside Git.
+- Access application/domain/policy, Worker route/subdomain state, live deployment versions, bindings, secret names, IdP dependency, and cron state are captured in the age-encrypted operator inventory outside Git. Verify its recorded SHA-256 before decrypting during recovery.
 
 List names without values:
 

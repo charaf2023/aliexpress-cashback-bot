@@ -1,19 +1,19 @@
 # Backup and restore runbook
 
-Last verified: 2026-10-02T22:24:52Z. Financial correctness takes priority over availability. Never restore over production as a test.
+Last verified: 2026-10-03T10:23:09.987Z. Financial correctness takes priority over availability. Never restore over production as a test.
 
-## Recovery guarantees and current gap
+## Recovery guarantees and current evidence
 
 The production database is Neon PostgreSQL 18.6. Authenticated production-project metadata was verified at `2026-10-02T22:24:52Z` for project `aliexpress-cashback-bot` (`autumn-mud-49378088`). Its configured `history_retention_seconds` is `21600`, giving an actual history/point-in-time recovery window of **6 hours**. This is a verified project setting, not an inference from plan marketing documentation.
 
 Current Neon documentation describes project-history restore as project-scoped. It does not protect against deletion or loss of the entire Neon project. A separately stored logical backup is therefore mandatory.
 
-The provider recovery window is now verified, but the recurring encrypted offsite job remains a launch gate. The launch targets and current evidence are:
+The provider recovery window, recurring encrypted offsite job, retained-artifact restore, and encrypted Cloudflare recovery inventory are verified. The launch targets and current evidence are:
 
 | Layer | Target RPO | Target RTO | Current evidence |
 | --- | ---: | ---: | --- |
 | Neon point-in-time recovery | Restore to an available point within the configured history window | 30 minutes | Production project metadata verified: `history_retention_seconds=21600` (6 hours) |
-| Independent logical backup | 24 hours | 2 hours | Daily GitHub Actions workflow configured; first retained encrypted artifact verification pending |
+| Independent logical backup | 24 hours | 2 hours | Daily encrypted GitHub Actions backup operational; retained offsite artifact restored successfully on 2026-10-03 |
 | Pre-migration recovery point | Immediately before migration | 60 minutes | Manual procedure below |
 
 ## What the logical backup includes
@@ -126,6 +126,32 @@ Never attach production Workers to a restored database. A database-only containe
 - Cleanup: restore container and temporary dump destroyed and independently checked absent.
 
 The checksum proves the drill artifact was stable during the drill; it is not retained here because the artifact was intentionally destroyed.
+
+## Retained offsite artifact drill evidence: 2026-10-03
+
+- Source: retained private GitHub Actions artifact `database-backup-daily-20261003T084928Z` (artifact ID `11270116694`) from successful workflow run `37110975541`; no replacement dump was generated.
+- Backup timestamp: `2026-10-03T08:49:28Z`.
+- Pre-decryption verification: artifact identity and workflow filename contract matched; both encrypted files had age v1 headers; both SHA-256 entries passed; no plaintext dump or manifest was stored in the artifact.
+- Private identity handling: the operator-controlled age identity remained outside Git and was used only as a local read-only decryption input. Its contents were not printed, copied, uploaded, or stored in GitHub.
+- Target: PostgreSQL 18.6 disposable Docker container on an internal Docker network, with no published ports, Worker attachment, provider credentials, webhook, or production cron.
+- Restore: clean retry started `2026-10-03T09:05:33.3305228Z`, finished `2026-10-03T09:05:35.4403255Z`, and took 2.106 seconds with no warnings. The isolated target required the Neon compatibility roles from archive metadata, including `neon_superuser`; executor and data-owner placeholders were `NOLOGIN`.
+- Migration count: 47.
+- Manifest comparison: exact. Restored counts were users 2, claims 1, affiliate orders 1, cashback items 1, payment methods 2, setting versions 2, expense categories 8; funding batches, withdrawals, allocations, payout evidence, reconciliation conflicts, notifications, and expenses were all 0.
+- Settings: minimum withdrawal `5.000000` USD and customer share `3000` bps; current-version history was coherent.
+- Integrity checker: passed in `isolated_restore` mode with all 22 critical relations present, zero financial-integrity violations, 49 `SECURITY DEFINER` routines, and zero routine/privilege deviations.
+- Cleanup: the temporary database container, internal network, decrypted dump, decrypted manifest, downloaded artifact copy, tools, and working directory were destroyed and checked absent. The retained GitHub artifact and operator identity were preserved.
+- Production after-check: unauthenticated Admin returned 302, bot `/health` returned 200/`ok`, production remained at 47 migrations with unchanged business counts/settings, and the three deployed cron expressions were unchanged.
+
+## Cloudflare recovery inventory evidence: 2026-10-03
+
+- Scope: current Admin and bot Worker deployments, workers.dev routing, compatibility configuration, bindings, non-secret variables, secret names only, Static Assets, observability, live cron triggers and purposes, Access application/destination/audience, ordered policies and rule structure, IdP dependency, Finance mapping mechanism, and rebuild order.
+- Collection: Worker and cron configuration came from the authenticated Cloudflare control plane; Access configuration was verified from the owning Zero Trust Dashboard because the available Worker-account OAuth context could not enumerate that separate Access control plane.
+- Local encrypted copy: `D:\PROJECT\aliexpress-recovery\cloudflare-recovery-inventory.json.age`, 31,169 bytes.
+- Ciphertext SHA-256: `d13720600e4d6a0e42e251f2e9c49a2b256ed55d0b8a356accfe8dd9e82b82c8`.
+- Encryption: age v1 using the same approved public recipient as database backups. The private recovery identity remained separate and was not read for inventory creation.
+- External copy: retained in a private operator recovery location; downloaded/remote size and SHA-256 were independently matched.
+- Plaintext: the temporary inventory and Access evidence were deleted after encryption verification. No secret values, tokens, cookies, JWTs, private keys, or Finance subject identifiers are stored in Git.
+- Production after-check: Admin remained Access-protected with HTTP 302 unauthenticated, bot `/health` returned 200/`ok`, both Worker versions remained unchanged, all three scheduled job types were healthy, migrations remained 47, and business counts/settings/expenses were unchanged.
 
 ## Recovery integrity checker
 

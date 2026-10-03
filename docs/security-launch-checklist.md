@@ -1,6 +1,6 @@
 # Security launch checklist
 
-Last audited: 2026-10-02T22:24:52Z. Checkboxes requiring provider-console evidence must be completed by the operator before launch.
+Last audited: 2026-10-03T10:23:09.987Z. Checkboxes requiring provider-console evidence must be completed by the operator before launch.
 
 ## Current verified posture
 
@@ -18,9 +18,9 @@ Last audited: 2026-10-02T22:24:52Z. Checkboxes requiring provider-console eviden
 - [x] Production dependency audit has zero known vulnerabilities after upgrading Hono to 4.13.7.
 - [x] Wrangler was upgraded to 4.147.0 to remove the audited high-severity Miniflare/Undici/Sharp path.
 - [x] Authenticated production-project metadata verified `history_retention_seconds=21600` (6 hours) for `aliexpress-cashback-bot` (`autumn-mud-49378088`) at `2026-10-02T22:24:52Z`.
-- [ ] Provision and test the private encrypted offsite-backup destination and recurring job.
-- [ ] Export or separately record the Cloudflare Access application hostname, audience, policy/rule IDs, and approved identity source without subject values in Git.
-- [ ] Verify the three live Cloudflare cron triggers in the provider dashboard.
+- [x] Private encrypted offsite-backup destination and recurring daily job are operational; a retained artifact passed a full isolated restore drill.
+- [x] Cloudflare Access application, audience, policy/rule structure, and approved identity source are retained in an age-encrypted inventory outside Git without Finance subject values in source.
+- [x] The three live Cloudflare cron triggers were verified from the production control plane.
 - [ ] Complete the operator credential rotations immediately before launch.
 
 ## Privilege matrix
@@ -122,26 +122,26 @@ Never place the value after the command name or pipe it from shell history.
 
 ## Backup security checklist
 
-- [ ] PostgreSQL client major matches or exceeds the server major.
-- [ ] TLS required for source dump.
-- [ ] No credentials in command arguments, filenames, logs, or manifests.
-- [ ] Plaintext dump created only in a unique temporary directory.
-- [ ] Dump non-empty and `pg_restore --list` succeeds.
-- [ ] Required schemas/tables and migration journal present.
-- [ ] SHA-256 recorded in the private manifest.
-- [ ] Artifact encrypted before upload.
+- [x] PostgreSQL client major matches or exceeds the server major.
+- [x] TLS required for source dump.
+- [x] No credentials in command arguments, filenames, logs, or manifests.
+- [x] Plaintext dump created only in a unique temporary directory.
+- [x] Dump non-empty and `pg_restore --list` succeeds.
+- [x] Required schemas/tables and migration journal present.
+- [x] SHA-256 recorded in the private manifest.
+- [x] Artifact encrypted before upload.
 - [ ] Bucket is private, versioned, and has separate writer/recovery identities.
-- [ ] Plaintext dump and temporary credential material deleted after verification.
+- [x] Plaintext dump and temporary credential material deleted after verification.
 - [ ] Retention/deletion policy enforced and tested.
 - [ ] A retained artifact is restore-tested at least monthly and before launch.
 
 ## Launch gates
 
-Phase 3I cannot be declared fully production-complete until all four items have evidence:
+Phase 3I has concrete evidence for all four external recovery gates:
 
 1. Actual Neon history window recorded (**complete:** 21600 seconds / 6 hours, verified 2026-10-02T22:24:52Z).
-2. Encrypted private offsite destination and daily automation configured.
-3. One retained offsite artifact downloaded and restored successfully.
-4. Cloudflare Access and live cron control-plane inventories recorded outside Git.
+2. Encrypted private offsite destination and daily automation configured (**complete:** first retained daily artifact verified).
+3. One retained offsite artifact downloaded and restored successfully (**complete:** PostgreSQL 18.6 isolated restore, 47 migrations, zero integrity violations).
+4. Cloudflare Access and live cron control-plane inventories recorded outside Git (**complete:** age-encrypted local and independent external copies verified by size and SHA-256).
 
-The application/source side is ready for those operator/provider steps; none requires changing financial semantics or creating business data.
+Phase 3I is production-complete. No recovery gate required changing financial semantics or creating business data.
