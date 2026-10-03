@@ -31,7 +31,7 @@ jobs:
     env:
       AGE_RECIPIENT: age1zr9xnm0589kumwvaekv5mxld2pa3ym9q0aydjjaelnaucpw4jpdqcz3uqe
       EXPECTED_MIN_MIGRATIONS: "47"
-      PGDATABASE: ${{ secrets.PRODUCTION_DATABASE_URL }}
+      DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
 
     steps:
       - name: Prepare isolated workspace
@@ -40,17 +40,45 @@ jobs:
           set -Eeuo pipefail
           stage_file="$RUNNER_TEMP/database-backup-stage"
           printf '%s\n' prepare > "$stage_file"
-          test -n "$PGDATABASE"
+          test -n "$DATABASE_URL"
 
           stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
           backup_dir="$RUNNER_TEMP/database-backup-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           mkdir -m 700 "$backup_dir"
-          if [[ "$PGDATABASE" == *$'\n'* || "$PGDATABASE" == *$'\r'* ]]; then
+          if [[ "$DATABASE_URL" == *$'\n'* || "$DATABASE_URL" == *$'\r'* ]]; then
             echo 'Database connection secret has invalid line breaks.' >&2
             exit 1
           fi
           umask 077
-          printf 'PGDATABASE=%s\n' "$PGDATABASE" > "$backup_dir/postgres.env"
+          python3 - "$backup_dir/postgres.env" <<'PY'
+          import os
+          import sys
+          from urllib.parse import unquote, urlsplit
+
+          parsed = urlsplit(os.environ["DATABASE_URL"])
+          if parsed.scheme not in {"postgres", "postgresql"}:
+              raise SystemExit("Database connection secret is not a PostgreSQL URI.")
+          if not parsed.hostname or parsed.username is None or parsed.password is None:
+              raise SystemExit("Database connection secret is incomplete.")
+          database = unquote(parsed.path.lstrip("/"))
+          if not database:
+              raise SystemExit("Database name is missing from connection secret.")
+
+          values = {
+              "PGHOST": parsed.hostname,
+              "PGPORT": str(parsed.port or 5432),
+              "PGDATABASE": database,
+              "PGUSER": unquote(parsed.username),
+              "PGPASSWORD": unquote(parsed.password),
+              "PGSSLMODE": "require",
+              "PGCONNECT_TIMEOUT": "20",
+          }
+          if any("\n" in value or "\r" in value for value in values.values()):
+              raise SystemExit("Database connection field contains invalid line breaks.")
+          with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as handle:
+              for key, value in values.items():
+                  handle.write(f"{key}={value}\n")
+          PY
 
           if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
             backup_kind=daily
@@ -91,7 +119,7 @@ jobs:
           docker run --rm \
             --env-file "$BACKUP_DIR/postgres.env" \
             postgres:18 \
-            sh -c 'case "$PGDATABASE" in postgres://*|postgresql://*) exit 0 ;; *) exit 1 ;; esac'
+            sh -c 'test -n "$PGHOST" && test -n "$PGDATABASE" && test -n "$PGUSER" && test -n "$PGPASSWORD" && test "$PGSSLMODE" = require'
           docker run --rm \
             --env-file "$BACKUP_DIR/postgres.env" \
             -v "$BACKUP_DIR:/backup" \
