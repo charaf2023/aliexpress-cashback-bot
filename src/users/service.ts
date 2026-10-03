@@ -1,7 +1,8 @@
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { TelegramUser } from '../telegram/types'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { users, type User } from '../db/schema'
+import { customerIdentities } from '../db/schema'
 import {
   isCustomerLocale,
   type CustomerLocale,
@@ -26,6 +27,27 @@ function normalizeUsername(value: string | undefined): string | null {
   return username.length > 0 ? username : null
 }
 
+async function ensureTelegramIdentity(user: User, telegramUserId: string, env: DatabaseEnv): Promise<User> {
+  const db = createDatabase(env)
+  await db.insert(customerIdentities).values({
+    userId: user.id,
+    provider: 'telegram',
+    providerUserId: telegramUserId,
+    verifiedAt: new Date(),
+  }).onConflictDoNothing()
+  const [identity] = await db.select({ userId: customerIdentities.userId })
+    .from(customerIdentities)
+    .where(and(
+      eq(customerIdentities.provider, 'telegram'),
+      eq(customerIdentities.providerUserId, telegramUserId),
+    ))
+    .limit(1)
+  if (!identity || identity.userId !== user.id) {
+    throw new Error('Telegram identity conflicts with an existing Cashly user.')
+  }
+  return user
+}
+
 export async function findOrCreateTelegramUser(
   telegramUser: Pick<TelegramUser, 'id' | 'username'>,
   env: DatabaseEnv,
@@ -33,6 +55,27 @@ export async function findOrCreateTelegramUser(
   const db = createDatabase(env)
   const telegramUserId = normalizeTelegramUserId(telegramUser.id)
   const telegramUsername = normalizeUsername(telegramUser.username)
+
+  const [linkedIdentity] = await db.select()
+    .from(customerIdentities)
+    .innerJoin(users, eq(users.id, customerIdentities.userId))
+    .where(and(
+      eq(customerIdentities.provider, 'telegram'),
+      eq(customerIdentities.providerUserId, telegramUserId),
+    ))
+    .limit(1)
+  if (linkedIdentity) {
+    if (linkedIdentity.users.telegramUserId !== telegramUserId) {
+      throw new Error('Telegram identity conflicts with an existing Cashly user.')
+    }
+    if (telegramUsername !== null && linkedIdentity.users.telegramUsername !== telegramUsername) {
+      const [updated] = await db.update(users).set({ telegramUsername })
+        .where(eq(users.id, linkedIdentity.users.id)).returning()
+      if (!updated) throw new Error('Telegram user could not be updated.')
+      return updated
+    }
+    return linkedIdentity.users
+  }
 
   if (telegramUsername !== null) {
     const [user] = await db
@@ -45,7 +88,7 @@ export async function findOrCreateTelegramUser(
       .returning()
 
     if (user) {
-      return user
+      return ensureTelegramIdentity(user, telegramUserId, env)
     }
   } else {
     const [user] = await db
@@ -55,7 +98,7 @@ export async function findOrCreateTelegramUser(
       .returning()
 
     if (user) {
-      return user
+      return ensureTelegramIdentity(user, telegramUserId, env)
     }
   }
 
@@ -69,7 +112,7 @@ export async function findOrCreateTelegramUser(
     throw new Error('Telegram user could not be stored.')
   }
 
-  return existingUser
+  return ensureTelegramIdentity(existingUser, telegramUserId, env)
 }
 
 export async function setTelegramUserLocale(

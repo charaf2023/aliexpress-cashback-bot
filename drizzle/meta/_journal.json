@@ -344,6 +344,13 @@
       "when": 1792328400000,
       "tag": "0048_cashly_support_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1792414800000,
+      "tag": "0049_cashly_customer_identity",
+      "breakpoints": true
     }
   ]
 }

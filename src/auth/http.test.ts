@@ -1,0 +1,233 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { CustomerAuthEnv } from './config'
+import { sha256Base64Url } from './crypto'
+import {
+  completeTelegramWebLogin,
+  customerAuthCookieNames,
+  getCustomerSession,
+  logoutCustomerSession,
+  startTelegramWebLogin,
+  type AuthDependencies,
+} from './http'
+import type { CustomerAuthStore, CustomerSessionRecord, OidcFlowRecord } from './store'
+
+const origin = 'https://cashly.example'
+const now = new Date('2026-10-03T20:00:00Z')
+const env: CustomerAuthEnv = {
+  DATABASE_URL: 'unused',
+  CASHLY_WEB_ORIGIN: origin,
+  TELEGRAM_OIDC_CLIENT_ID: '123456789',
+  TELEGRAM_OIDC_CLIENT_SECRET: 'test-client-secret-value',
+  TELEGRAM_OIDC_CALLBACK_URL: `${origin}/auth/telegram/callback`,
+}
+
+class FakeStore implements CustomerAuthStore {
+  flow: (OidcFlowRecord & { stateHash: string; verifierHash: string; consumed: boolean }) | null = null
+  sessions = new Map<string, CustomerSessionRecord>()
+  resolutions: number[] = []
+  revoked: string[] = []
+  conflict = false
+  async cleanupExpired() {}
+  async createFlow(input: Parameters<CustomerAuthStore['createFlow']>[0]) {
+    this.flow = {
+      stateHash: input.stateHash,
+      verifierHash: input.verifierHash,
+      nonceHash: input.nonceHash,
+      returnPath: input.returnPath,
+      createdAt: input.createdAt,
+      consumed: false,
+    }
+  }
+  async claimFlow(stateHash: string, verifierHash: string): Promise<OidcFlowRecord | null> {
+    if (!this.flow || this.flow.consumed || this.flow.stateHash !== stateHash
+      || this.flow.verifierHash !== verifierHash) return null
+    this.flow.consumed = true
+    return this.flow
+  }
+  async resolveTelegramIdentity() {
+    if (this.conflict) throw new Error('conflict')
+    this.resolutions.push(7)
+    return { userId: 7, resolution: 'existing' as const }
+  }
+  async createSession(input: Parameters<CustomerAuthStore['createSession']>[0]) {
+    this.sessions.set(input.tokenHash, {
+      userId: input.userId,
+      locale: 'ar',
+      csrfHash: input.csrfHash,
+      expiresAt: input.expiresAt,
+    })
+  }
+  async getSession(tokenHash: string, at: Date) {
+    const session = this.sessions.get(tokenHash)
+    return session && session.expiresAt > at ? session : null
+  }
+  async revokeSession(tokenHash: string) {
+    this.revoked.push(tokenHash)
+    this.sessions.delete(tokenHash)
+  }
+}
+
+const state = 's'.repeat(43)
+const verifier = 'v'.repeat(43)
+const nonce = 'n'.repeat(43)
+const sessionToken = 't'.repeat(43)
+const csrfToken = 'c'.repeat(43)
+
+function cookie(response: Response, name: string): string | null {
+  const value = response.headers.get('set-cookie') ?? ''
+  const match = new RegExp(`${name}=([^;,]*)`).exec(value)
+  return match?.[1] ?? null
+}
+
+describe('customer web authentication HTTP foundation', () => {
+  let store: FakeStore
+  let tokens: string[]
+  let deps: Partial<AuthDependencies>
+  beforeEach(() => {
+    store = new FakeStore()
+    tokens = [state, verifier, nonce, sessionToken, csrfToken]
+    deps = {
+      store,
+      now: () => now,
+      randomToken: () => tokens.shift()!,
+      exchangeCode: async () => 'verified-id-token',
+      verifyToken: async () => ({
+        subject: 'telegram-subject', telegramUserId: '123456789', username: 'cashly',
+      }),
+    }
+  })
+
+  async function start(returnTo = '/account') {
+    return startTelegramWebLogin(
+      new Request(`${origin}/auth/telegram/start?return_to=${encodeURIComponent(returnTo)}`),
+      env,
+      deps,
+    )
+  }
+
+  async function callback(flowCookie = verifier, callbackState = state, extraCookie = '') {
+    return completeTelegramWebLogin(new Request(
+      `${origin}/auth/telegram/callback?code=one-time-code&state=${callbackState}`,
+      { headers: { cookie: `${customerAuthCookieNames.flow}=${flowCookie}${extraCookie}` } },
+    ), env, deps)
+  }
+
+  it('creates a bound PKCE flow and accepts only internal return paths', async () => {
+    const response = await start('https://attacker.invalid/steal')
+    expect(response.status).toBe(302)
+    expect(cookie(response, customerAuthCookieNames.flow)).toBe(verifier)
+    expect(response.headers.get('set-cookie')).toContain('HttpOnly')
+    expect(response.headers.get('set-cookie')).toContain('Secure')
+    expect(store.flow?.returnPath).toBe('/')
+    const authorization = new URL(response.headers.get('location')!)
+    expect(authorization.searchParams.get('scope')).toBe('openid profile')
+  })
+
+  it('rejects a callback URL outside the configured website origin', async () => {
+    const response = await startTelegramWebLogin(
+      new Request(`${origin}/auth/telegram/start`),
+      { ...env, TELEGRAM_OIDC_CALLBACK_URL: 'https://attacker.invalid/auth/telegram/callback' },
+      deps,
+    )
+    expect(response.status).toBe(503)
+    expect(store.flow).toBeNull()
+  })
+
+  it('logs an existing identity into the same user, rotates a prior session, and exposes safe /api/me data', async () => {
+    await start()
+    const oldToken = 'o'.repeat(43)
+    store.sessions.set(await sha256Base64Url(oldToken), {
+      userId: 7, locale: 'ar', csrfHash: await sha256Base64Url('x'.repeat(43)),
+      expiresAt: new Date(now.getTime() + 60_000),
+    })
+    const response = await callback(verifier, state, `; ${customerAuthCookieNames.session}=${oldToken}`)
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe(`${origin}/account`)
+    expect(store.resolutions).toEqual([7])
+    expect(store.revoked).toContain(await sha256Base64Url(oldToken))
+    expect(cookie(response, customerAuthCookieNames.session)).toBe(sessionToken)
+    const sessionCookies = response.headers.get('set-cookie') ?? ''
+    expect(sessionCookies).toContain('HttpOnly')
+    expect(sessionCookies).toContain('Secure')
+    expect(sessionCookies).toContain('SameSite=Lax')
+    expect(sessionCookies).toContain('SameSite=Strict')
+    expect(sessionCookies).not.toContain('telegram-subject')
+
+    const me = await getCustomerSession(new Request(`${origin}/api/me`, {
+      headers: { cookie: `${customerAuthCookieNames.session}=${sessionToken}` },
+    }), env, deps)
+    expect(me.status).toBe(200)
+    expect(await me.json()).toEqual({ authenticated: true, locale: 'ar' })
+  })
+
+  it('rejects callback replay, invalid state and invalid PKCE binding', async () => {
+    await start()
+    expect((await callback()).status).toBe(303)
+    expect((await callback()).status).toBe(400)
+
+    store = new FakeStore()
+    tokens = [state, verifier, nonce]
+    deps.store = store
+    deps.randomToken = () => tokens.shift()!
+    await start()
+    expect((await callback(verifier, 'a'.repeat(43))).status).toBe(400)
+    expect((await callback('z'.repeat(43), state)).status).toBe(400)
+  })
+
+  it('rejects a malformed callback before any identity or session is created', async () => {
+    await start()
+    const response = await completeTelegramWebLogin(new Request(
+      `${origin}/auth/telegram/callback?state=${state}`,
+      { headers: { cookie: `${customerAuthCookieNames.flow}=${verifier}` } },
+    ), env, deps)
+    expect(response.status).toBe(400)
+    expect(store.resolutions).toEqual([])
+    expect(store.sessions.size).toBe(0)
+  })
+
+  it('fails closed on conflicting identity resolution', async () => {
+    await start()
+    store.conflict = true
+    expect((await callback()).status).toBe(409)
+    expect(store.sessions.size).toBe(0)
+  })
+
+  it('rejects tampered and expired sessions', async () => {
+    const tokenHash = await sha256Base64Url(sessionToken)
+    store.sessions.set(tokenHash, {
+      userId: 7, locale: 'ar', csrfHash: await sha256Base64Url(csrfToken),
+      expiresAt: new Date(now.getTime() - 1),
+    })
+    const expired = await getCustomerSession(new Request(`${origin}/api/me`, {
+      headers: { cookie: `${customerAuthCookieNames.session}=${sessionToken}` },
+    }), env, deps)
+    expect(expired.status).toBe(401)
+    const tampered = await getCustomerSession(new Request(`${origin}/api/me`, {
+      headers: { cookie: `${customerAuthCookieNames.session}=${'x'.repeat(43)}` },
+    }), env, deps)
+    expect(tampered.status).toBe(401)
+  })
+
+  it('requires strict Origin, JSON and double-submit CSRF before logout', async () => {
+    const tokenHash = await sha256Base64Url(sessionToken)
+    store.sessions.set(tokenHash, {
+      userId: 7, locale: 'ar', csrfHash: await sha256Base64Url(csrfToken),
+      expiresAt: new Date(now.getTime() + 60_000),
+    })
+    const headers = {
+      origin,
+      'content-type': 'application/json',
+      'x-csrf-token': csrfToken,
+      cookie: `${customerAuthCookieNames.session}=${sessionToken}; ${customerAuthCookieNames.csrf}=${csrfToken}`,
+    }
+    const wrongOrigin = await logoutCustomerSession(new Request(`${origin}/auth/logout`, {
+      method: 'POST', headers: { ...headers, origin: 'https://attacker.invalid' }, body: '{}',
+    }), env, deps)
+    expect(wrongOrigin.status).toBe(403)
+    const logout = await logoutCustomerSession(new Request(`${origin}/auth/logout`, {
+      method: 'POST', headers, body: '{}',
+    }), env, deps)
+    expect(logout.status).toBe(204)
+    expect(store.revoked).toContain(tokenHash)
+  })
+})

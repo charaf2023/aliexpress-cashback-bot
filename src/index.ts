@@ -12,8 +12,15 @@ import { deliverPublicActivity } from './telegram/public-activity'
 import { deliverSupportOutbox } from './support/service'
 import { createDatabase } from './db/client'
 import { sql } from 'drizzle-orm'
+import {
+  completeTelegramWebLogin,
+  getCustomerSession,
+  logoutCustomerSession,
+  startTelegramWebLogin,
+} from './auth/http'
+import type { CustomerAuthEnv } from './auth/config'
 
-type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv
+type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
 
@@ -22,6 +29,11 @@ app.get('/', (c) =>
 )
 
 app.get('/health', (c) => c.json({ status: 'ok' }))
+
+app.get('/auth/telegram/start', (c) => startTelegramWebLogin(c.req.raw, c.env))
+app.get('/auth/telegram/callback', (c) => completeTelegramWebLogin(c.req.raw, c.env))
+app.post('/auth/logout', (c) => logoutCustomerSession(c.req.raw, c.env))
+app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env))
 
 app.post('/telegram/webhook', async (c) => {
   try {

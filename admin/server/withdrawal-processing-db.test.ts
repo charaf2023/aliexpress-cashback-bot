@@ -48,6 +48,7 @@ let started = false
 let operationsUpgradeAppliedFromPreviousVersion = false
 let localeUpgradeAppliedFromPreviousVersion = false
 let supportActivityUpgradeAppliedFromPreviousVersion = false
+let identityUpgradeAppliedFromPreviousVersion = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -197,6 +198,12 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
         const present=query("select (to_regclass('public.support_tickets') is not null and to_regclass('public.public_activity_outbox') is not null)::text;").output
         supportActivityUpgradeAppliedFromPreviousVersion=absent==='true'&&present==='true'
+      }else if(entry.tag==='0049_cashly_customer_identity'){
+        const absent=query("select (to_regclass('public.customer_identities') is null and to_regclass('public.customer_web_sessions') is null)::text;").output
+        query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+        const present=query("select (to_regclass('public.customer_identities') is not null and to_regclass('public.customer_web_sessions') is not null)::text;").output
+        const backfilled=query("select count(*) from public.customer_identities ci join public.users u on u.id=ci.user_id where ci.provider='telegram' and ci.provider_user_id=u.telegram_user_id;").output
+        identityUpgradeAppliedFromPreviousVersion=absent==='true'&&present==='true'&&Number(backfilled)>=1
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -1585,6 +1592,37 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   it('upgrades the previous schema with durable support and Activity outboxes',()=>{
     expect(supportActivityUpgradeAppliedFromPreviousVersion).toBe(true)
     expect(query("select (to_regclass('public.support_tickets') is not null and to_regclass('public.public_activity_outbox') is not null)::text;").output).toBe('true')
+  })
+  it('upgrades existing Telegram customers into canonical identities without changing user IDs',()=>{
+    expect(identityUpgradeAppliedFromPreviousVersion).toBe(true)
+    query("insert into public.users(id,telegram_user_id,telegram_username,locale) values(3001,'3001001','legacy_name','ar');")
+    const before=query("select count(*)::text||'|'||min(id)::text from public.users where telegram_user_id='3001001';").output
+    expect(query("select resolution||'|'||user_id::text from public.resolve_verified_telegram_identity('oidc-subject-existing','3001001','updated_name');").output).toBe('linked|3001')
+    expect(query("select resolution||'|'||user_id::text from public.resolve_verified_telegram_identity('oidc-subject-existing','3001001','updated_name');").output).toBe('existing|3001')
+    expect(query("select count(*)::text||'|'||min(id)::text from public.users where telegram_user_id='3001001';").output).toBe(before)
+    expect(query("select count(*) from public.customer_identities where user_id=3001 and provider='telegram' and provider_subject='oidc-subject-existing' and provider_user_id='3001001';").output).toBe('1')
+  })
+  it('creates one canonical customer under concurrent first Telegram web login',async()=>{
+    query("select setval(pg_get_serial_sequence('public.users','id'),greatest((select coalesce(max(id),1) from public.users),1),true);")
+    const call="select resolution||'|'||user_id::text from public.resolve_verified_telegram_identity('oidc-subject-concurrent','3002002','new_customer');"
+    const results=await Promise.all([concurrentQuery(call),concurrentQuery(call)])
+    expect(results.sort()).toEqual(expect.arrayContaining([
+      expect.stringMatching(/^(created|existing)\|\d+$/),
+      expect.stringMatching(/^(created|existing)\|\d+$/),
+    ]))
+    expect(results.filter(value=>value.startsWith('created|'))).toHaveLength(1)
+    expect(query("select count(*) from public.users where telegram_user_id='3002002';").output).toBe('1')
+    expect(query("select count(*) from public.customer_identities where provider='telegram' and provider_user_id='3002002';").output).toBe('1')
+  })
+  it('fails closed when signed Telegram subject and user ID point to different customers',()=>{
+    query("insert into public.users(id,telegram_user_id) values(3003,'3003003'),(3004,'3004004'); insert into public.customer_identities(user_id,provider,provider_subject,provider_user_id,verified_at) values(3003,'telegram','conflicting-subject','3003003',now()),(3004,'telegram','other-subject','3004004',now());")
+    expect(query("select * from public.resolve_verified_telegram_identity('conflicting-subject','3004004',null);",true).status).not.toBe(0)
+    expect(query("select * from public.resolve_verified_telegram_identity('changed-subject','3003003',null);",true).status).not.toBe(0)
+    expect(query("select count(*) from public.users where id in (3003,3004);").output).toBe('2')
+  })
+  it('keeps customer auth tables private and the resolver narrowly executable',()=>{
+    expect(query("select has_table_privilege('public','public.customer_identities','SELECT,INSERT,UPDATE,DELETE')::text||'|'||has_table_privilege('public','public.customer_web_sessions','SELECT,INSERT,UPDATE,DELETE')::text||'|'||has_function_privilege('public','public.resolve_verified_telegram_identity(text,text,text)','EXECUTE')::text;").output).toBe('false|false|false')
+    expect(query("select prosecdef::text||'|'||(proconfig @> array['search_path=pg_catalog, public'])::text from pg_proc where oid='public.resolve_verified_telegram_identity(text,text,text)'::regprocedure;").output).toBe('false|true')
   })
   it('reads the bounded Operations dashboard model from isolated PostgreSQL',async()=>{
     const overview=await getOperationsOverview({DATABASE_URL:'local-fixture'})

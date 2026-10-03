@@ -76,6 +76,56 @@ export const users = pgTable('users', {
   check('users_locale_valid', sql`${table.locale} in ('ar', 'en', 'fr')`),
 ])
 
+export const customerIdentities = pgTable(
+  'customer_identities',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id').notNull().references(() => users.id),
+    provider: text('provider').notNull(),
+    providerSubject: text('provider_subject'),
+    providerUserId: text('provider_user_id'),
+    verifiedAt: timestamp('verified_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('customer_identities_user_provider_unique').on(table.userId, table.provider),
+    uniqueIndex('customer_identities_provider_subject_unique')
+      .on(table.provider, table.providerSubject)
+      .where(sql`${table.providerSubject} is not null`),
+    uniqueIndex('customer_identities_provider_user_id_unique')
+      .on(table.provider, table.providerUserId)
+      .where(sql`${table.providerUserId} is not null`),
+    index('customer_identities_user_id_idx').on(table.userId, table.id),
+  ],
+)
+
+export const customerOidcFlows = pgTable('customer_oidc_flows', {
+  stateHash: text('state_hash').primaryKey(),
+  verifierHash: text('verifier_hash').notNull(),
+  nonceHash: text('nonce_hash').notNull(),
+  returnPath: text('return_path').default('/').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+}, (table) => [
+  index('customer_oidc_flows_expiry_idx').on(table.expiresAt),
+])
+
+export const customerWebSessions = pgTable('customer_web_sessions', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').notNull().references(() => users.id),
+  tokenHash: text('token_hash').notNull().unique(),
+  csrfHash: text('csrf_hash').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+}, (table) => [
+  index('customer_web_sessions_user_idx').on(table.userId, table.expiresAt, table.id),
+  index('customer_web_sessions_expiry_idx')
+    .on(table.expiresAt)
+    .where(sql`${table.revokedAt} is null`),
+])
+
 export const cashbackClaims = pgTable(
   'cashback_claims',
   {
@@ -802,6 +852,8 @@ export type AffiliateOrder = typeof affiliateOrders.$inferSelect
 export type NewAffiliateOrder = typeof affiliateOrders.$inferInsert
 export type User = typeof users.$inferSelect
 export type NewUser = typeof users.$inferInsert
+export type CustomerIdentity = typeof customerIdentities.$inferSelect
+export type CustomerWebSession = typeof customerWebSessions.$inferSelect
 export type CashbackClaim = typeof cashbackClaims.$inferSelect
 export type NewCashbackClaim = typeof cashbackClaims.$inferInsert
 export type CashbackItem = typeof cashbackItems.$inferSelect

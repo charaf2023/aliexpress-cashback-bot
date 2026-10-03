@@ -1,0 +1,165 @@
+import { sql } from 'drizzle-orm'
+import { createDatabase, type DatabaseEnv } from '../db/client'
+import { normalizeCustomerLocale, type CustomerLocale } from '../i18n/customer'
+
+export type OidcFlowRecord = {
+  nonceHash: string
+  returnPath: string
+  createdAt: Date
+}
+
+export type CustomerSessionRecord = {
+  userId: number
+  locale: CustomerLocale
+  csrfHash: string
+  expiresAt: Date
+}
+
+export interface CustomerAuthStore {
+  cleanupExpired(now: Date): Promise<void>
+  createFlow(input: {
+    stateHash: string
+    verifierHash: string
+    nonceHash: string
+    returnPath: string
+    createdAt: Date
+    expiresAt: Date
+  }): Promise<void>
+  claimFlow(stateHash: string, verifierHash: string, now: Date): Promise<OidcFlowRecord | null>
+  resolveTelegramIdentity(input: {
+    subject: string
+    telegramUserId: string
+    username: string | null
+  }): Promise<{ userId: number; resolution: 'created' | 'linked' | 'existing' }>
+  createSession(input: {
+    userId: number
+    tokenHash: string
+    csrfHash: string
+    createdAt: Date
+    expiresAt: Date
+  }): Promise<void>
+  getSession(tokenHash: string, now: Date): Promise<CustomerSessionRecord | null>
+  revokeSession(tokenHash: string, now: Date): Promise<void>
+}
+
+type FlowRow = {
+  nonce_hash: string
+  return_path: string
+  created_at: Date | string
+}
+
+type SessionRow = {
+  user_id: number
+  locale: string
+  csrf_hash: string
+  expires_at: Date | string
+}
+
+function asDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value)
+}
+
+export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
+  const db = createDatabase(env)
+  return {
+    async cleanupExpired(now) {
+      await db.execute(sql`
+        with expired as (
+          select state_hash from public.customer_oidc_flows
+          where expires_at < ${now} order by expires_at limit 25
+        )
+        delete from public.customer_oidc_flows f using expired e
+        where f.state_hash = e.state_hash
+      `)
+      await db.execute(sql`
+        with expired as (
+          select id from public.customer_web_sessions
+          where expires_at < ${now} or revoked_at is not null
+          order by expires_at limit 25
+        )
+        delete from public.customer_web_sessions s using expired e
+        where s.id = e.id
+      `)
+    },
+    async createFlow(input) {
+      await db.execute(sql`
+        insert into public.customer_oidc_flows(
+          state_hash, verifier_hash, nonce_hash, return_path,
+          created_at, expires_at
+        ) values (
+          ${input.stateHash}, ${input.verifierHash}, ${input.nonceHash},
+          ${input.returnPath}, ${input.createdAt}, ${input.expiresAt}
+        )
+      `)
+    },
+    async claimFlow(stateHash, verifierHash, now) {
+      const result = await db.execute<FlowRow>(sql`
+        update public.customer_oidc_flows
+        set consumed_at = ${now}
+        where state_hash = ${stateHash}
+          and verifier_hash = ${verifierHash}
+          and consumed_at is null
+          and expires_at > ${now}
+        returning nonce_hash, return_path, created_at
+      `)
+      const row = result.rows[0]
+      return row ? {
+        nonceHash: row.nonce_hash,
+        returnPath: row.return_path,
+        createdAt: asDate(row.created_at),
+      } : null
+    },
+    async resolveTelegramIdentity(input) {
+      const result = await db.execute<{ user_id: number; resolution: string }>(sql`
+        select user_id, resolution
+        from public.resolve_verified_telegram_identity(
+          ${input.subject}, ${input.telegramUserId}, ${input.username}
+        )
+      `)
+      const row = result.rows[0]
+      if (!row || !Number.isSafeInteger(row.user_id) || row.user_id <= 0
+        || !['created', 'linked', 'existing'].includes(row.resolution)) {
+        throw new Error('Verified Telegram identity could not be resolved.')
+      }
+      return {
+        userId: row.user_id,
+        resolution: row.resolution as 'created' | 'linked' | 'existing',
+      }
+    },
+    async createSession(input) {
+      await db.execute(sql`
+        insert into public.customer_web_sessions(
+          user_id, token_hash, csrf_hash, created_at, expires_at
+        ) values (
+          ${input.userId}, ${input.tokenHash}, ${input.csrfHash},
+          ${input.createdAt}, ${input.expiresAt}
+        )
+      `)
+    },
+    async getSession(tokenHash, now) {
+      const result = await db.execute<SessionRow>(sql`
+        select s.user_id, u.locale, s.csrf_hash, s.expires_at
+        from public.customer_web_sessions s
+        join public.users u on u.id = s.user_id
+        where s.token_hash = ${tokenHash}
+          and s.revoked_at is null
+          and s.expires_at > ${now}
+        limit 1
+      `)
+      const row = result.rows[0]
+      return row ? {
+        userId: row.user_id,
+        locale: normalizeCustomerLocale(row.locale),
+        csrfHash: row.csrf_hash,
+        expiresAt: asDate(row.expires_at),
+      } : null
+    },
+    async revokeSession(tokenHash, now) {
+      await db.execute(sql`
+        update public.customer_web_sessions
+        set revoked_at = ${now}
+        where token_hash = ${tokenHash} and revoked_at is null
+      `)
+    },
+  }
+}

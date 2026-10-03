@@ -1,0 +1,66 @@
+import type { DatabaseEnv } from '../db/client'
+
+export interface CustomerAuthEnv extends DatabaseEnv {
+  CASHLY_WEB_ORIGIN?: string
+  TELEGRAM_OIDC_CLIENT_ID?: string
+  TELEGRAM_OIDC_CLIENT_SECRET?: string
+  TELEGRAM_OIDC_CALLBACK_URL?: string
+}
+
+export type CustomerAuthConfig = {
+  webOrigin: string
+  callbackUrl: string
+  clientId: string
+  clientSecret: string
+}
+
+export function requireCustomerAuthConfig(env: CustomerAuthEnv): CustomerAuthConfig {
+  const rawOrigin = env.CASHLY_WEB_ORIGIN?.trim()
+  const clientId = env.TELEGRAM_OIDC_CLIENT_ID?.trim()
+  const clientSecret = env.TELEGRAM_OIDC_CLIENT_SECRET?.trim()
+  const rawCallbackUrl = env.TELEGRAM_OIDC_CALLBACK_URL?.trim()
+  if (!rawOrigin || !clientId || !clientSecret || !rawCallbackUrl) {
+    throw new Error('Customer web authentication is not configured.')
+  }
+  let origin: URL
+  try {
+    origin = new URL(rawOrigin)
+  } catch {
+    throw new Error('Customer web authentication origin is invalid.')
+  }
+  const localDevelopment = origin.hostname === 'localhost' || origin.hostname === '127.0.0.1'
+  if ((origin.protocol !== 'https:' && !(localDevelopment && origin.protocol === 'http:'))
+    || origin.username || origin.password || origin.pathname !== '/'
+    || origin.search || origin.hash || origin.origin !== rawOrigin.replace(/\/$/, '')) {
+    throw new Error('Customer web authentication origin is invalid.')
+  }
+  let callback: URL
+  try {
+    callback = new URL(rawCallbackUrl)
+  } catch {
+    throw new Error('Telegram OIDC callback URL is invalid.')
+  }
+  if (callback.origin !== origin.origin
+    || callback.pathname !== '/auth/telegram/callback'
+    || callback.username || callback.password || callback.search || callback.hash) {
+    throw new Error('Telegram OIDC callback URL is invalid.')
+  }
+  if (!/^\d{1,32}$/.test(clientId) || clientSecret.length < 16 || clientSecret.length > 512) {
+    throw new Error('Telegram OIDC client configuration is invalid.')
+  }
+  return {
+    webOrigin: origin.origin,
+    callbackUrl: callback.toString(),
+    clientId,
+    clientSecret,
+  }
+}
+
+export function safeInternalReturnPath(value: string | null | undefined): string {
+  if (!value) return '/'
+  if (value.length > 1024 || !value.startsWith('/') || value.startsWith('//')
+    || value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) {
+    return '/'
+  }
+  return value
+}
