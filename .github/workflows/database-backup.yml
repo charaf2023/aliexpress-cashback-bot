@@ -45,6 +45,12 @@ jobs:
           stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
           backup_dir="$RUNNER_TEMP/database-backup-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           mkdir -m 700 "$backup_dir"
+          if [[ "$PGDATABASE" == *$'\n'* || "$PGDATABASE" == *$'\r'* ]]; then
+            echo 'Database connection secret has invalid line breaks.' >&2
+            exit 1
+          fi
+          umask 077
+          printf 'PGDATABASE=%s\n' "$PGDATABASE" > "$backup_dir/postgres.env"
 
           if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
             backup_kind=daily
@@ -83,7 +89,7 @@ jobs:
           docker pull postgres:18
           docker run --rm postgres:18 pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 18\.'
           docker run --rm \
-            -e PGDATABASE \
+            --env-file "$BACKUP_DIR/postgres.env" \
             -v "$BACKUP_DIR:/backup" \
             postgres:18 \
             pg_dump --format=custom --compress=9 --file "/backup/$DUMP_NAME"
@@ -147,11 +153,13 @@ jobs:
           SQL
 
           docker run --rm \
-            -e PGDATABASE \
+            --env-file "$BACKUP_DIR/postgres.env" \
             -v "$BACKUP_DIR:/backup" \
             postgres:18 \
             psql --no-psqlrc --tuples-only --no-align --set ON_ERROR_STOP=1 \
               --file /backup/counts.sql > "$BACKUP_DIR/manifest.json"
+
+          rm -f "$BACKUP_DIR/postgres.env"
 
           jq -e --argjson minimum "$EXPECTED_MIN_MIGRATIONS" \
             '.migration_count >= $minimum and (.counts | type == "object")' \
