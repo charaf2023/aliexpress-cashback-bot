@@ -90,6 +90,10 @@ jobs:
           docker run --rm postgres:18 pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 18\.'
           docker run --rm \
             --env-file "$BACKUP_DIR/postgres.env" \
+            postgres:18 \
+            sh -c 'case "$PGDATABASE" in postgres://*|postgresql://*) exit 0 ;; *) exit 1 ;; esac'
+          docker run --rm \
+            --env-file "$BACKUP_DIR/postgres.env" \
             -v "$BACKUP_DIR:/backup" \
             postgres:18 \
             pg_dump --format=custom --compress=9 --file "/backup/$DUMP_NAME"
