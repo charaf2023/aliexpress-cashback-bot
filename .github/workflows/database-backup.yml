@@ -32,14 +32,14 @@ jobs:
       AGE_RECIPIENT: age1zr9xnm0589kumwvaekv5mxld2pa3ym9q0aydjjaelnaucpw4jpdqcz3uqe
       EXPECTED_MIN_MIGRATIONS: "47"
       PGDATABASE: ${{ secrets.PRODUCTION_DATABASE_URL }}
-      STAGE_FILE: ${{ runner.temp }}/database-backup-stage
 
     steps:
       - name: Prepare isolated workspace
         shell: bash
         run: |
           set -Eeuo pipefail
-          printf '%s\n' prepare > "$STAGE_FILE"
+          stage_file="$RUNNER_TEMP/database-backup-stage"
+          printf '%s\n' prepare > "$stage_file"
           test -n "$PGDATABASE"
 
           stamp="$(date -u +'%Y%m%dT%H%M%SZ')"
@@ -63,6 +63,7 @@ jobs:
             echo "BACKUP_KIND=$backup_kind"
             echo "IS_MONTHLY=$is_monthly"
             echo "DUMP_NAME=aliexpress-cashback-$stamp.dump"
+            echo "STAGE_FILE=$stage_file"
           } >> "$GITHUB_ENV"
 
       - name: Install encryption client
@@ -237,7 +238,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           stage=unknown
-          if [[ -f "$STAGE_FILE" ]]; then
+          if [[ -n "${STAGE_FILE:-}" && -f "$STAGE_FILE" ]]; then
             stage="$(tr -cd '[:alnum:]_-' < "$STAGE_FILE" | head -c 64)"
           fi
           timestamp="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
