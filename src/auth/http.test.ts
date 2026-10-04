@@ -6,6 +6,7 @@ import {
   customerAuthCookieNames,
   getCustomerSession,
   logoutCustomerSession,
+  resolveCustomerSession,
   startTelegramWebLogin,
   type AuthDependencies,
 } from './http'
@@ -206,6 +207,18 @@ describe('customer web authentication HTTP foundation', () => {
       headers: { cookie: `${customerAuthCookieNames.session}=${'x'.repeat(43)}` },
     }), env, deps)
     expect(tampered.status).toBe(401)
+  })
+
+  it('resolves internal customer authority from the server-side session only', async () => {
+    const tokenHash = await sha256Base64Url(sessionToken)
+    store.sessions.set(tokenHash, {
+      userId: 71, locale: 'fr', csrfHash: await sha256Base64Url(csrfToken),
+      expiresAt: new Date(now.getTime() + 60_000),
+    })
+    const resolution = await resolveCustomerSession(new Request(`${origin}/api/customer/dashboard`, {
+      headers: { cookie: `${customerAuthCookieNames.session}=${sessionToken}` },
+    }), env, deps)
+    expect(resolution).toEqual({ ok: true, session: { userId: 71, locale: 'fr' } })
   })
 
   it('requires strict Origin, JSON and double-submit CSRF before logout', async () => {

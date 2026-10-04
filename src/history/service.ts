@@ -204,7 +204,11 @@ async function getCustomerOrderFromClaim(claim: { id: number; orderId: string; s
   return { orderId: claim.orderId, date: formatDate(claim.claimedAt), status, items, summary: summaryForItems(items) }
 }
 
-export async function listCustomerWithdrawals(userId: number, env: CustomerHistoryEnv): Promise<CustomerWithdrawalHistoryItem[]> {
+export async function listCustomerWithdrawals(
+  userId: number,
+  env: CustomerHistoryEnv,
+  locale: CustomerLocale = 'en',
+): Promise<CustomerWithdrawalHistoryItem[]> {
   const db = createDatabase(env)
   const rows = await db.select({ id: withdrawalRequests.id, amountUsd: withdrawalRequests.requestedAmountUsd, status: withdrawalRequests.status, method: withdrawalRequests.payoutMethod, allocationModel: withdrawalRequests.allocationModel, network: withdrawalRequests.walletNetwork, wallet: withdrawalRequests.walletAddress, phone: withdrawalRequests.phoneNumber, requestedAt: withdrawalRequests.requestedAt })
     .from(withdrawalRequests).where(eq(withdrawalRequests.userId, userId)).orderBy(desc(withdrawalRequests.requestedAt)).limit(10)
@@ -225,5 +229,5 @@ export async function listCustomerWithdrawals(userId: number, env: CustomerHisto
     list.push({ method: allocation.methodDisplayName, amountUsd: normalizeDecimal(allocation.amountUsd) ?? '0', destination: typeof destination === 'string' ? destination : '', context: typeof context === 'string' ? context : undefined })
     byWithdrawal.set(allocation.withdrawalRequestId, list)
   }
-  return rows.map((row) => ({ amountUsd: normalizeDecimal(row.amountUsd) ?? '0', status: row.status as CustomerWithdrawalHistoryItem['status'], method: row.method, network: row.network ?? undefined, destination: row.method === 'usdt_wallet' ? row.wallet ?? '' : row.phone ?? '', allocations: byWithdrawal.get(row.id), requestedDate: formatDate(row.requestedAt) }))
+  return rows.map((row) => ({ amountUsd: normalizeDecimal(row.amountUsd) ?? '0', status: row.status as CustomerWithdrawalHistoryItem['status'], method: row.method, network: row.network ?? undefined, destination: row.method === 'usdt_wallet' ? row.wallet ?? '' : row.phone ?? '', allocations: byWithdrawal.get(row.id), requestedDate: formatDate(row.requestedAt, locale) }))
 }

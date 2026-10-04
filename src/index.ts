@@ -19,6 +19,13 @@ import {
   startTelegramWebLogin,
 } from './auth/http'
 import type { CustomerAuthEnv } from './auth/config'
+import {
+  getCustomerAccount,
+  getCustomerCashback,
+  getCustomerDashboard,
+  getCustomerOrders,
+  getCustomerWithdrawals,
+} from './customer-web/http'
 
 type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv
 
@@ -34,6 +41,11 @@ app.get('/auth/telegram/start', (c) => startTelegramWebLogin(c.req.raw, c.env))
 app.get('/auth/telegram/callback', (c) => completeTelegramWebLogin(c.req.raw, c.env))
 app.post('/auth/logout', (c) => logoutCustomerSession(c.req.raw, c.env))
 app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env))
+app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
+app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
+app.get('/api/customer/cashback', (c) => getCustomerCashback(c.req.raw, c.env))
+app.get('/api/customer/withdrawals', (c) => getCustomerWithdrawals(c.req.raw, c.env))
+app.get('/api/customer/account', (c) => getCustomerAccount(c.req.raw, c.env))
 
 app.post('/telegram/webhook', async (c) => {
   try {

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { publicContent, publicRoutes } from './src/public-pages-content.ts'
 
 const outputDirectory = `${import.meta.dirname}/dist`
+const customerAppRoutes = ['/app', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/account'] as const
 
 function escapeAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -24,6 +25,20 @@ function localizedRouteShells() {
           .replace(/<meta name="description" content="[^"]*"\s*\/>/, `<meta name="description" content="${escapeAttribute(page.metaDescription)}" />`)
           .replace(/<meta property="og:title" content="[^"]*"\s*\/>/, `<meta property="og:title" content="${escapeAttribute(page.metaTitle)}" />`)
           .replace(/<meta property="og:description" content="[^"]*"\s*\/>/, `<meta property="og:description" content="${escapeAttribute(page.metaDescription)}" />`)
+          .replace('data-canonical-pending="true"', `data-canonical-pending="true" data-canonical-path="${route}"`)
+        const directory = join(outputDirectory, route.slice(1))
+        await mkdir(directory, { recursive: true })
+        await writeFile(join(directory, 'index.html'), html, 'utf8')
+      }
+      for (const route of customerAppRoutes) {
+        const title = 'Cashly · Customer account'
+        const description = 'Secure access to your Cashly account.'
+        const html = template
+          .replace(/<title>.*?<\/title>/, `<title>${title}</title>`)
+          .replace(/<meta name="description" content="[^"]*"\s*\/>/, `<meta name="description" content="${description}" />`)
+          .replace(/<meta name="robots" content="[^"]*"\s*\/>/, '<meta name="robots" content="noindex,nofollow" />')
+          .replace(/<meta property="og:title" content="[^"]*"\s*\/>/, `<meta property="og:title" content="${title}" />`)
+          .replace(/<meta property="og:description" content="[^"]*"\s*\/>/, `<meta property="og:description" content="${description}" />`)
           .replace('data-canonical-pending="true"', `data-canonical-pending="true" data-canonical-path="${route}"`)
         const directory = join(outputDirectory, route.slice(1))
         await mkdir(directory, { recursive: true })

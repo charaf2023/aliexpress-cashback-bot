@@ -219,12 +219,56 @@ async function currentSession(
   request: Request,
   store: CustomerAuthStore,
   now: Date,
-): Promise<{ tokenHash: string; locale: CustomerLocale; csrfHash: string } | null> {
+): Promise<{ tokenHash: string; userId: number; locale: CustomerLocale; csrfHash: string } | null> {
   const token = cookieValue(request, SESSION_COOKIE)
   if (!token) return null
   const tokenHash = await sha256Base64Url(token)
   const session = await store.getSession(tokenHash, now)
-  return session ? { tokenHash, locale: session.locale, csrfHash: session.csrfHash } : null
+  return session ? {
+    tokenHash,
+    userId: session.userId,
+    locale: session.locale,
+    csrfHash: session.csrfHash,
+  } : null
+}
+
+export type CustomerSessionContext = {
+  userId: number
+  locale: CustomerLocale
+}
+
+export type CustomerSessionResolution =
+  | { ok: true; session: CustomerSessionContext }
+  | { ok: false; error: 'authentication_unavailable' | 'invalid_origin' | 'unauthenticated' }
+
+/**
+ * Resolves browser authority exclusively from the server-side session cookie.
+ * Customer HTTP readers use this boundary instead of accepting any browser-
+ * supplied customer or Telegram identifier.
+ */
+export async function resolveCustomerSession(
+  request: Request,
+  env: CustomerAuthEnv,
+  overrides?: Partial<AuthDependencies>,
+): Promise<CustomerSessionResolution> {
+  let config: ReturnType<typeof requireCustomerAuthConfig>
+  try {
+    config = requireCustomerAuthConfig(env)
+  } catch {
+    return { ok: false, error: 'authentication_unavailable' }
+  }
+  if (!configuredRequestOrigin(request, config.webOrigin)) {
+    return { ok: false, error: 'invalid_origin' }
+  }
+  const deps = dependencies(env, overrides)
+  try {
+    const session = await currentSession(request, deps.store, deps.now())
+    return session
+      ? { ok: true, session: { userId: session.userId, locale: session.locale } }
+      : { ok: false, error: 'unauthenticated' }
+  } catch {
+    return { ok: false, error: 'authentication_unavailable' }
+  }
 }
 
 export async function getCustomerSession(
@@ -232,24 +276,13 @@ export async function getCustomerSession(
   env: CustomerAuthEnv,
   overrides?: Partial<AuthDependencies>,
 ): Promise<Response> {
-  let config: ReturnType<typeof requireCustomerAuthConfig>
-  try {
-    config = requireCustomerAuthConfig(env)
-  } catch {
-    return configurationError()
+  const resolution = await resolveCustomerSession(request, env, overrides)
+  if (resolution.ok) {
+    return json({ authenticated: true, locale: resolution.session.locale }, 200)
   }
-  if (!configuredRequestOrigin(request, config.webOrigin)) {
-    return json({ error: 'invalid_origin' }, 403)
-  }
-  const deps = dependencies(env, overrides)
-  try {
-    const session = await currentSession(request, deps.store, deps.now())
-    return session
-      ? json({ authenticated: true, locale: session.locale }, 200)
-      : json({ error: 'unauthenticated' }, 401)
-  } catch {
-    return configurationError()
-  }
+  if (resolution.error === 'invalid_origin') return json({ error: resolution.error }, 403)
+  if (resolution.error === 'unauthenticated') return json({ error: resolution.error }, 401)
+  return configurationError()
 }
 
 export async function logoutCustomerSession(

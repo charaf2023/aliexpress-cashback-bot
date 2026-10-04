@@ -1,0 +1,249 @@
+import {
+  getUserUsdCashbackBalance,
+  normalizeExactDecimalResult,
+  type CashbackBalanceEnv,
+  type UserUsdCashbackBalance,
+} from '../cashback/balance'
+import {
+  getCustomerActivityCounts,
+  listCustomerOrdersPage,
+  listCustomerWithdrawals,
+  type CustomerActivityCounts,
+  type CustomerHistoryEnv,
+} from '../history/service'
+import type { CustomerLocale } from '../i18n/customer'
+import type {
+  CustomerOrderHistoryItem,
+  CustomerOrderItem,
+  CustomerWithdrawalHistoryItem,
+} from '../telegram/history'
+
+export type CustomerWebEnv = CashbackBalanceEnv & CustomerHistoryEnv
+
+export type CustomerSafeOrderStatus =
+  | 'processing'
+  | 'available'
+  | 'withdrawal_in_progress'
+  | 'withdrawn'
+  | 'not_eligible'
+  | 'mixed'
+
+export type CustomerSafeWithdrawalStatus =
+  | 'requested'
+  | 'processing'
+  | 'paid'
+  | 'unsuccessful'
+  | 'cancelled'
+
+export interface CustomerWebBalance {
+  availableUsd: string
+  processingUsd: string
+  totalUsd: string
+  paidUsd: string
+  minimumWithdrawalUsd: string
+  canRequestWithdrawal: boolean
+  remainingToMinimumUsd: string
+  excludedNonUsdItemCount: number
+}
+
+export interface CustomerWebOrderItem {
+  status: Exclude<CustomerSafeOrderStatus, 'mixed'>
+  amountUsd?: string
+}
+
+export interface CustomerWebOrder {
+  merchant: 'AliExpress'
+  reference: string
+  date: string
+  status: CustomerSafeOrderStatus
+  items: CustomerWebOrderItem[]
+  summary: {
+    processingUsd?: string
+    availableUsd?: string
+    withdrawalInProgressUsd?: string
+    withdrawnUsd?: string
+  }
+}
+
+export interface CustomerWebWithdrawal {
+  amountUsd: string
+  status: CustomerSafeWithdrawalStatus
+  method: 'usdt' | 'mobile_top_up' | 'split'
+  methodContext?: string
+  requestedDate: string
+}
+
+export interface CustomerWebServiceDependencies {
+  getBalance(userId: number, env: CustomerWebEnv): Promise<UserUsdCashbackBalance>
+  getCounts(userId: number, env: CustomerWebEnv): Promise<CustomerActivityCounts>
+  getOrders(
+    userId: number,
+    page: number,
+    locale: CustomerLocale,
+    env: CustomerWebEnv,
+    limit: number,
+  ): ReturnType<typeof listCustomerOrdersPage>
+  getWithdrawals(
+    userId: number,
+    env: CustomerWebEnv,
+    locale: CustomerLocale,
+  ): Promise<CustomerWithdrawalHistoryItem[]>
+}
+
+const defaultDependencies: CustomerWebServiceDependencies = {
+  getBalance: getUserUsdCashbackBalance,
+  getCounts: getCustomerActivityCounts,
+  getOrders: listCustomerOrdersPage,
+  getWithdrawals: listCustomerWithdrawals,
+}
+
+function decimalParts(value: string): [bigint, number] {
+  const normalized = normalizeExactDecimalResult(value, '0')
+  const [whole, fraction = ''] = normalized.split('.')
+  return [BigInt(`${whole}${fraction}`), fraction.length]
+}
+
+export function addExactDecimals(...values: string[]): string {
+  const parts = values.map(decimalParts)
+  const scale = Math.max(0, ...parts.map(([, partScale]) => partScale))
+  const total = parts.reduce(
+    (sum, [value, valueScale]) => sum + value * 10n ** BigInt(scale - valueScale),
+    0n,
+  )
+  if (scale === 0) return total.toString()
+  const text = total.toString().padStart(scale + 1, '0')
+  const normalized = `${text.slice(0, -scale)}.${text.slice(-scale)}`
+    .replace(/0+$/, '')
+    .replace(/\.$/, '')
+  return normalized || '0'
+}
+
+function safeBalance(balance: UserUsdCashbackBalance): CustomerWebBalance {
+  const processingUsd = addExactDecimals(
+    balance.pendingUsd,
+    balance.waitingForFundingUsd,
+    balance.reservedForWithdrawalUsd,
+  )
+  return {
+    availableUsd: balance.availableUsd,
+    processingUsd,
+    totalUsd: addExactDecimals(balance.availableUsd, processingUsd),
+    paidUsd: balance.paidUsd,
+    minimumWithdrawalUsd: balance.minimumWithdrawalUsd,
+    canRequestWithdrawal: balance.canRequestWithdrawal,
+    remainingToMinimumUsd: balance.remainingToMinimumUsd,
+    excludedNonUsdItemCount: balance.excludedNonUsdItemCount,
+  }
+}
+
+function safeOrderStatus(status: CustomerOrderHistoryItem['status'] | CustomerOrderItem['status']): CustomerSafeOrderStatus {
+  if (status === 'available') return 'available'
+  if (status === 'reserved_for_withdrawal') return 'withdrawal_in_progress'
+  if (status === 'paid') return 'withdrawn'
+  if (status === 'mixed') return 'mixed'
+  if (status === 'expired_unverified' || status === 'non_eligible' || status === 'reversed') return 'not_eligible'
+  return 'processing'
+}
+
+function maskedOrderReference(orderId: string): string {
+  const suffix = orderId.trim().slice(-4).replace(/[^A-Za-z0-9]/g, '')
+  return `••••${suffix || '••••'}`
+}
+
+function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
+  const summary = order.summary ?? {}
+  const processingParts = [summary.pending, summary.waitingForFunding].filter((value): value is string => Boolean(value))
+  return {
+    merchant: 'AliExpress',
+    reference: maskedOrderReference(order.orderId),
+    date: order.date,
+    status: safeOrderStatus(order.status),
+    items: (order.items ?? []).map((item) => ({
+      status: safeOrderStatus(item.status) as Exclude<CustomerSafeOrderStatus, 'mixed'>,
+      ...(item.amount ? { amountUsd: item.amount } : {}),
+    })),
+    summary: {
+      ...(processingParts.length ? { processingUsd: addExactDecimals(...processingParts) } : {}),
+      ...(summary.available ? { availableUsd: summary.available } : {}),
+      ...(summary.reserved ? { withdrawalInProgressUsd: summary.reserved } : {}),
+      ...(summary.paid ? { withdrawnUsd: summary.paid } : {}),
+    },
+  }
+}
+
+function safeWithdrawalStatus(status: CustomerWithdrawalHistoryItem['status']): CustomerSafeWithdrawalStatus {
+  if (status === 'paid') return 'paid'
+  if (status === 'processing') return 'processing'
+  if (status === 'cancelled') return 'cancelled'
+  if (status === 'rejected' || status === 'failed') return 'unsuccessful'
+  return 'requested'
+}
+
+function safeWithdrawal(withdrawal: CustomerWithdrawalHistoryItem): CustomerWebWithdrawal {
+  const split = Boolean(withdrawal.allocations?.length)
+  const method = split ? 'split' : withdrawal.method === 'usdt_wallet' ? 'usdt' : 'mobile_top_up'
+  return {
+    amountUsd: withdrawal.amountUsd,
+    status: safeWithdrawalStatus(withdrawal.status),
+    method,
+    ...(method === 'usdt' && withdrawal.network ? { methodContext: withdrawal.network } : {}),
+    requestedDate: withdrawal.requestedDate,
+  }
+}
+
+export async function getCustomerWebDashboard(
+  userId: number,
+  locale: CustomerLocale,
+  env: CustomerWebEnv,
+  dependencies: CustomerWebServiceDependencies = defaultDependencies,
+) {
+  const [balance, counts] = await Promise.all([
+    dependencies.getBalance(userId, env),
+    dependencies.getCounts(userId, env),
+  ])
+  return { locale, balance: safeBalance(balance), counts }
+}
+
+export async function getCustomerWebCashback(
+  userId: number,
+  locale: CustomerLocale,
+  env: CustomerWebEnv,
+  dependencies: CustomerWebServiceDependencies = defaultDependencies,
+) {
+  return { locale, balance: safeBalance(await dependencies.getBalance(userId, env)) }
+}
+
+export async function getCustomerWebOrders(
+  userId: number,
+  locale: CustomerLocale,
+  page: number,
+  limit: number,
+  env: CustomerWebEnv,
+  dependencies: CustomerWebServiceDependencies = defaultDependencies,
+) {
+  const result = await dependencies.getOrders(userId, page, locale, env, limit)
+  return { ...result, items: result.items.map(safeOrder) }
+}
+
+export async function getCustomerWebWithdrawals(
+  userId: number,
+  locale: CustomerLocale,
+  env: CustomerWebEnv,
+  dependencies: CustomerWebServiceDependencies = defaultDependencies,
+) {
+  const withdrawals = await dependencies.getWithdrawals(userId, env, locale)
+  return { locale, items: withdrawals.map(safeWithdrawal) }
+}
+
+export async function getCustomerWebAccount(
+  userId: number,
+  locale: CustomerLocale,
+  env: CustomerWebEnv,
+  dependencies: CustomerWebServiceDependencies = defaultDependencies,
+) {
+  const [balance, counts] = await Promise.all([
+    dependencies.getBalance(userId, env),
+    dependencies.getCounts(userId, env),
+  ])
+  return { locale, counts, cashback: safeBalance(balance) }
+}

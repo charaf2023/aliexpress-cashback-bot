@@ -157,6 +157,10 @@ export const cashbackClaims = pgTable(
       table.status,
       table.verificationExpiresAt,
     ),
+    index('cashback_claims_user_claimed_at_idx').on(
+      table.userId,
+      table.claimedAt.desc(),
+    ),
   ],
 )
 

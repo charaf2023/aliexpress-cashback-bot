@@ -1,5 +1,6 @@
 export const publicSiteConfig = {
-  telegramLoginEnabled: false,
+  telegramLoginEnabled: typeof import.meta.env !== 'undefined'
+    && import.meta.env.VITE_TELEGRAM_LOGIN_ENABLED === 'true',
   telegramAuthStartPath: '/auth/telegram/start',
   currentMinimumWithdrawalUsd: '5.00',
   links: {

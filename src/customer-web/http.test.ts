@@ -1,0 +1,113 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CustomerSessionResolution } from '../auth/http'
+import type { UserUsdCashbackBalance } from '../cashback/balance'
+import {
+  getCustomerAccount,
+  getCustomerCashback,
+  getCustomerDashboard,
+  getCustomerOrders,
+  getCustomerWithdrawals,
+  type CustomerWebHttpDependencies,
+  type CustomerWebHttpEnv,
+} from './http'
+import type { CustomerWebServiceDependencies } from './service'
+
+const origin = 'https://cashly.example'
+const env = {
+  DATABASE_URL: 'unused',
+  CASHLY_WEB_ORIGIN: origin,
+  TELEGRAM_OIDC_CLIENT_ID: '123456789',
+  TELEGRAM_OIDC_CLIENT_SECRET: 'unused-secret',
+  TELEGRAM_OIDC_CALLBACK_URL: `${origin}/auth/telegram/callback`,
+} as CustomerWebHttpEnv
+
+const balance: UserUsdCashbackBalance = {
+  pendingUsd: '1.00', waitingForFundingUsd: '2.00', availableUsd: '3.00',
+  reservedForWithdrawalUsd: '4.00', paidUsd: '5.00', minimumWithdrawalUsd: '5.00',
+  canRequestWithdrawal: false, remainingToMinimumUsd: '2.00', excludedNonUsdItemCount: 0,
+}
+
+describe('authenticated customer web HTTP reads', () => {
+  let observedUserIds: number[]
+  let deps: CustomerWebHttpDependencies
+
+  beforeEach(() => {
+    observedUserIds = []
+    const services: CustomerWebServiceDependencies = {
+      getBalance: async (userId) => { observedUserIds.push(userId); return balance },
+      getCounts: async (userId) => { observedUserIds.push(userId); return { trackedOrderCount: 1, withdrawalCount: 0 } },
+      getOrders: async (userId, page, _locale, _env, limit) => {
+        observedUserIds.push(userId)
+        return { page, totalPages: 1, total: 0, items: [], limit } as never
+      },
+      getWithdrawals: async (userId) => { observedUserIds.push(userId); return [] },
+    }
+    deps = {
+      resolveSession: async () => ({ ok: true, session: { userId: 71, locale: 'fr' } }),
+      services,
+    }
+  })
+
+  it('fails closed for missing, expired or revoked sessions', async () => {
+    for (const resolution of [
+      { ok: false, error: 'unauthenticated' },
+      { ok: false, error: 'authentication_unavailable' },
+    ] satisfies CustomerSessionResolution[]) {
+      deps.resolveSession = async () => resolution
+      const response = await getCustomerDashboard(new Request(`${origin}/api/customer/dashboard`), env, deps)
+      expect(response.status).toBe(resolution.error === 'unauthenticated' ? 401 : 503)
+    }
+    expect(observedUserIds).toEqual([])
+  })
+
+  it('derives customer authority only from the session', async () => {
+    const response = await getCustomerDashboard(new Request(`${origin}/api/customer/dashboard`), env, deps)
+    expect(response.status).toBe(200)
+    expect(observedUserIds).toEqual([71, 71])
+    expect(await response.json()).toMatchObject({ locale: 'fr', counts: { trackedOrderCount: 1 } })
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+  })
+
+  it('rejects client-supplied customer authority and abusive pagination', async () => {
+    const forbidden = await getCustomerOrders(
+      new Request(`${origin}/api/customer/orders?user_id=999`), env, deps,
+    )
+    expect(forbidden.status).toBe(400)
+    const invalidPage = await getCustomerOrders(
+      new Request(`${origin}/api/customer/orders?page=0&limit=100`), env, deps,
+    )
+    expect(invalidPage.status).toBe(400)
+    expect(observedUserIds).toEqual([])
+  })
+
+  it('bounds pagination and returns no customer identifiers', async () => {
+    const response = await getCustomerOrders(
+      new Request(`${origin}/api/customer/orders?page=2&limit=10`), env, deps,
+    )
+    expect(response.status).toBe(200)
+    expect(observedUserIds).toEqual([71])
+    const serialized = JSON.stringify(await response.json())
+    expect(serialized).not.toContain('userId')
+    expect(serialized).not.toContain('telegram')
+  })
+
+  it('serves every C1 read endpoint without creating a mutation surface', async () => {
+    const handlers = [getCustomerCashback, getCustomerWithdrawals, getCustomerAccount]
+    for (const [index, handler] of handlers.entries()) {
+      const paths = ['cashback', 'withdrawals', 'account']
+      const response = await handler(new Request(`${origin}/api/customer/${paths[index]}`), env, deps)
+      expect(response.status).toBe(200)
+    }
+    expect(observedUserIds).toEqual([71, 71, 71, 71])
+  })
+
+  it('does not leak raw failures or exception text', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    deps.services!.getBalance = async () => { throw new Error('sensitive-database-detail') }
+    const response = await getCustomerCashback(new Request(`${origin}/api/customer/cashback`), env, deps)
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'unavailable' })
+    expect(JSON.stringify(log.mock.calls)).not.toContain('sensitive-database-detail')
+    log.mockRestore()
+  })
+})
