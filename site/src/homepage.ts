@@ -1,30 +1,6 @@
-import { publicSiteConfig, telegramAuthHref } from './config'
+import { publicSiteConfig } from './config'
 import { localeDirection, publicText, type PublicLocale, type TranslationKey } from './i18n'
-
-const external = 'target="_blank" rel="noopener noreferrer"'
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>'"]/g, (character) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
-  })[character]!)
-}
-
-function icon(name: 'arrow' | 'bag' | 'cashback' | 'wallet' | 'history' | 'globe' | 'telegram' | 'shield' | 'sparkle' | 'menu' | 'play'): string {
-  const paths = {
-    arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
-    bag: '<path d="M6 8h12l-1 11H7L6 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/>',
-    cashback: '<path d="M6.5 8A6 6 0 1 1 6 15"/><path d="M6.5 4v4h4"/><path d="M12 8v8m2-6.5c-.6-1-4-1-4 .7s4 1.1 4 2.8-3.4 1.7-4 .5"/>',
-    wallet: '<path d="M4 7.5h15v11H4a2 2 0 0 1-2-2v-11a2 2 0 0 1 2-2h12v4"/><path d="M14 11h7v4h-7a2 2 0 0 1 0-4Z"/>',
-    history: '<path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6"/><path d="M4 4v4.6h4.6M12 8v5l3 2"/>',
-    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
-    telegram: '<path d="m21 3-4 18-6-5-4 3 1-6 9-7-11 5-5-2 20-6Z"/>',
-    shield: '<path d="M12 3 4.5 6v5.5c0 4.5 3 7.8 7.5 9.5 4.5-1.7 7.5-5 7.5-9.5V6L12 3Z"/><path d="m9 12 2 2 4-4"/>',
-    sparkle: '<path d="m12 2 1.5 5.5L19 9l-5.5 1.5L12 16l-1.5-5.5L5 9l5.5-1.5L12 2ZM19 16l.6 2.4L22 19l-2.4.6L19 22l-.6-2.4L16 19l2.4-.6L19 16Z"/>',
-    menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
-    play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4V8Z"/>',
-  }
-  return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`
-}
+import { escapeHtml, external, icon, renderAuthToast, renderFooter, renderHeader } from './shared'
 
 function moneyBagAccent(): string {
   return `<span class="money-bag-accent" aria-hidden="true">
@@ -70,43 +46,13 @@ function channelLink(href: string, label: string, type: string): string {
 export function renderHomepage(locale: PublicLocale, currentPath = '/'): string {
   const t = (key: TranslationKey) => escapeHtml(publicText(locale, key))
   const direction = localeDirection(locale)
-  const authHref = telegramAuthHref(currentPath)
-  const authDisabled = !publicSiteConfig.telegramLoginEnabled
   const faqKeys: Array<[TranslationKey, TranslationKey]> = [
     ['faqOneQ', 'faqOneA'], ['faqTwoQ', 'faqTwoA'], ['faqThreeQ', 'faqThreeA'],
     ['faqFourQ', 'faqFourA'], ['faqFiveQ', 'faqFiveA'], ['faqSixQ', 'faqSixA'],
   ]
   return `<div class="site-shell" lang="${locale}" dir="${direction}" data-locale="${locale}">
     <a class="skip-link" href="#main">${t('skip')}</a>
-    <header class="site-header" data-header>
-      <nav class="nav container" aria-label="${t('navHow')}">
-        <a class="brand" href="#top" aria-label="Cashly home">
-          <img src="/assets/cashly_neon_cashback_logo.png" width="181" height="60" alt="Cashly" fetchpriority="high" />
-        </a>
-        <div class="nav-links" data-desktop-nav>
-          <a href="#how">${t('navHow')}</a><a href="#cashback">${t('navCashback')}</a>
-          <a href="#withdrawals">${t('navWithdrawals')}</a><a href="#faq">${t('navFaq')}</a>
-        </div>
-        <div class="nav-actions">
-          <label class="language-control">
-            <span class="sr-only">${t('language')}</span>
-            ${icon('globe')}
-            <select data-language aria-label="${t('language')}">
-              <option value="ar"${locale === 'ar' ? ' selected' : ''}>&#1575;&#1604;&#1593;&#1585;&#1576;&#1610;&#1577;</option>
-              <option value="en"${locale === 'en' ? ' selected' : ''}>English</option>
-              <option value="fr"${locale === 'fr' ? ' selected' : ''}>Fran&ccedil;ais</option>
-            </select>
-          </label>
-          <a class="button button-small button-auth${authDisabled ? ' is-disabled' : ''}" data-auth-cta href="${authHref}" aria-disabled="${authDisabled}"${authDisabled ? ` title="${t('loginUnavailable')}"` : ''}>${icon('telegram')}<span>${t('login')}</span></a>
-          <button class="menu-button" type="button" data-menu-button aria-expanded="false" aria-controls="mobile-navigation" aria-label="${t('menuOpen')}">${icon('menu')}</button>
-        </div>
-      </nav>
-      <div class="mobile-nav" id="mobile-navigation" data-mobile-nav hidden>
-        <a href="#how">${t('navHow')}</a><a href="#cashback">${t('navCashback')}</a>
-        <a href="#withdrawals">${t('navWithdrawals')}</a><a href="#faq">${t('navFaq')}</a>
-        <a class="button button-auth${authDisabled ? ' is-disabled' : ''}" data-auth-cta href="${authHref}" aria-disabled="${authDisabled}">${icon('telegram')}<span>${t('login')}</span></a>
-      </div>
-    </header>
+    ${renderHeader(locale, '/', currentPath)}
 
     <main id="main">
       <section class="hero section" id="top">
@@ -136,7 +82,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
               <span class="visual-sparkles" aria-hidden="true"><i></i><i></i><i></i></span>
               <div class="mascot-slot" data-production-asset="/assets/cheerful_winking_robot_coin_mascot.png">
                 <span class="mascot-halo"></span>
-                <img class="mascot-art" src="/assets/cheerful_winking_robot_coin_mascot.png" width="1122" height="1402" alt="${t('mascotAlt')}" fetchpriority="high" decoding="async" />
+                <picture class="mascot-picture"><source srcset="/assets/cashly-mascot-medium.webp" type="image/webp" /><img class="mascot-art" src="/assets/cheerful_winking_robot_coin_mascot.png" width="1122" height="1402" alt="${t('mascotAlt')}" fetchpriority="high" decoding="async" /></picture>
               </div>
               <div class="floating-card card-shop" data-demo-card><span class="floating-icon">${icon('bag')}</span><div><small>${t('previewShop')}</small><strong>AliExpress</strong></div></div>
               <div class="floating-card card-cashback" data-demo-card><span class="floating-icon">${icon('cashback')}</span><div><small>${t('previewEarn')}</small><strong>$24.50</strong><i class="mini-trend" aria-hidden="true"></i></div></div>
@@ -206,21 +152,13 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
 
       <section class="section final-section">
         <div class="container final-card reveal">
-          <img class="final-logo" src="/assets/cashly_neon_cashback_logo.png" width="181" height="60" alt="Cashly" loading="lazy" decoding="async" />
+          <picture><source srcset="/assets/cashly-neon-logo.webp" type="image/webp" /><img class="final-logo" src="/assets/cashly_neon_cashback_logo.png" width="181" height="60" alt="Cashly" loading="lazy" decoding="async" /></picture>
           <div><h2>${t('finalTitle')}</h2><p>${t('finalLead')}</p></div>
           <a class="button button-primary" href="${publicSiteConfig.links.bot}" ${external}>${icon('telegram')}<span>${t('start')}</span>${icon('arrow')}</a>
         </div>
       </section>
     </main>
 
-    <footer class="site-footer">
-      <div class="container footer-grid">
-        <div class="footer-brand"><a class="brand" href="#top" aria-label="Cashly home"><img src="/assets/cashly_neon_cashback_logo.png" width="181" height="60" alt="Cashly" loading="lazy" decoding="async" /></a><p>${t('footerTagline')}</p></div>
-        <div><h2>${t('footerNavigate')}</h2><a href="#how">${t('navHow')}</a><a href="#cashback">${t('navCashback')}</a><a href="#withdrawals">${t('navWithdrawals')}</a><a href="#faq">${t('navFaq')}</a></div>
-        <div><h2>${t('footerCommunity')}</h2><a href="${publicSiteConfig.links.bot}" ${external}>${t('bot')}</a><a href="${publicSiteConfig.links.official}" ${external}>${t('official')}</a><a href="${publicSiteConfig.links.activity}" ${external}>${t('activity')}</a><a href="${publicSiteConfig.links.deals}" ${external}>${t('deals')}</a></div>
-      </div>
-      <div class="container footer-bottom"><span>&copy; ${new Date().getUTCFullYear()} Cashly</span><span>${t('footerNote')}</span></div>
-    </footer>
-    <div class="toast" data-auth-toast role="status" aria-live="polite" hidden>${t('loginUnavailable')}</div>
+    ${renderFooter(locale, '/')}${renderAuthToast(locale)}
   </div>`
 }

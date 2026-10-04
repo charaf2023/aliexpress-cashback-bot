@@ -1,6 +1,7 @@
 export const publicSiteConfig = {
   telegramLoginEnabled: false,
   telegramAuthStartPath: '/auth/telegram/start',
+  currentMinimumWithdrawalUsd: '5.00',
   links: {
     bot: 'https://t.me/AliCashbackDZBot',
     official: 'https://t.me/CashlyOfficialDZ',

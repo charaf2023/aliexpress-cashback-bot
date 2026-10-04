@@ -2,6 +2,8 @@ import './styles.css'
 import { publicSiteConfig } from './config'
 import { normalizePublicLocale, publicText, type PublicLocale } from './i18n'
 import { renderHomepage } from './homepage'
+import { normalizePublicPath, type PublicRoute } from './public-pages-content'
+import { metadataForRoute, renderPublicPage } from './public-pages'
 
 const storageKey = 'cashly_public_locale'
 const rootElement = document.querySelector<HTMLElement>('#app')
@@ -20,13 +22,16 @@ function persistLocale(locale: PublicLocale): void {
   try { localStorage.setItem(storageKey, locale) } catch { /* Preference storage is optional. */ }
 }
 
-function setMetadata(locale: PublicLocale): void {
+function setMetadata(locale: PublicLocale, route: PublicRoute | null): void {
+  const metadata = metadataForRoute(locale, route)
   document.documentElement.lang = locale
   document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
-  document.title = publicText(locale, 'pageTitle')
-  document.querySelector<HTMLMetaElement>('meta[name="description"]')?.setAttribute('content', publicText(locale, 'pageDescription'))
-  document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.setAttribute('content', publicText(locale, 'pageTitle'))
-  document.querySelector<HTMLMetaElement>('meta[property="og:description"]')?.setAttribute('content', publicText(locale, 'pageDescription'))
+  document.documentElement.dataset.canonicalPath = route ?? location.pathname
+  document.title = metadata.title
+  document.querySelector<HTMLMetaElement>('meta[name="description"]')?.setAttribute('content', metadata.description)
+  document.querySelector<HTMLMetaElement>('meta[name="robots"]')?.setAttribute('content', metadata.robots)
+  document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.setAttribute('content', metadata.title)
+  document.querySelector<HTMLMetaElement>('meta[property="og:description"]')?.setAttribute('content', metadata.description)
   document.querySelector<HTMLMetaElement>('meta[property="og:locale"]')?.setAttribute('content', locale === 'ar' ? 'ar_DZ' : locale === 'fr' ? 'fr_FR' : 'en_US')
 }
 
@@ -48,9 +53,10 @@ function installRevealMotion(): void {
 }
 
 function render(locale: PublicLocale): void {
-  setMetadata(locale)
+  const route = normalizePublicPath(location.pathname)
+  setMetadata(locale, route)
   const returnTarget = `${location.pathname}${location.search}${location.hash}`
-  root.innerHTML = renderHomepage(locale, returnTarget)
+  root.innerHTML = route === '/' ? renderHomepage(locale, returnTarget) : renderPublicPage(locale, route, returnTarget)
 
   root.querySelector<HTMLSelectElement>('[data-language]')?.addEventListener('change', (event) => {
     const next = normalizePublicLocale((event.currentTarget as HTMLSelectElement).value)
@@ -88,6 +94,20 @@ function render(locale: PublicLocale): void {
       toast.hidden = false
       window.setTimeout(() => { toast.hidden = true }, 3200)
     })
+  })
+
+  const faqSearch = root.querySelector<HTMLInputElement>('[data-faq-search]')
+  const faqItems = [...root.querySelectorAll<HTMLElement>('[data-faq-item]')]
+  const faqEmpty = root.querySelector<HTMLElement>('[data-faq-empty]')
+  faqSearch?.addEventListener('input', () => {
+    const query = faqSearch.value.trim().toLocaleLowerCase(locale)
+    let visible = 0
+    for (const item of faqItems) {
+      const matches = !query || (item.dataset.search ?? '').includes(query)
+      item.hidden = !matches
+      if (matches) visible += 1
+    }
+    if (faqEmpty) faqEmpty.hidden = visible !== 0
   })
   installRevealMotion()
 }
