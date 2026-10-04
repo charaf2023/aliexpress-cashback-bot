@@ -1,0 +1,95 @@
+import './styles.css'
+import { publicSiteConfig } from './config'
+import { normalizePublicLocale, publicText, type PublicLocale } from './i18n'
+import { renderHomepage } from './homepage'
+
+const storageKey = 'cashly_public_locale'
+const rootElement = document.querySelector<HTMLElement>('#app')
+if (!rootElement) throw new Error('Cashly site root is unavailable.')
+const root: HTMLElement = rootElement
+
+function storedLocale(): PublicLocale {
+  try {
+    return normalizePublicLocale(localStorage.getItem(storageKey))
+  } catch {
+    return 'ar'
+  }
+}
+
+function persistLocale(locale: PublicLocale): void {
+  try { localStorage.setItem(storageKey, locale) } catch { /* Preference storage is optional. */ }
+}
+
+function setMetadata(locale: PublicLocale): void {
+  document.documentElement.lang = locale
+  document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+  document.title = publicText(locale, 'pageTitle')
+  document.querySelector<HTMLMetaElement>('meta[name="description"]')?.setAttribute('content', publicText(locale, 'pageDescription'))
+  document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.setAttribute('content', publicText(locale, 'pageTitle'))
+  document.querySelector<HTMLMetaElement>('meta[property="og:description"]')?.setAttribute('content', publicText(locale, 'pageDescription'))
+  document.querySelector<HTMLMetaElement>('meta[property="og:locale"]')?.setAttribute('content', locale === 'ar' ? 'ar_DZ' : locale === 'fr' ? 'fr_FR' : 'en_US')
+}
+
+function installRevealMotion(): void {
+  const elements = root.querySelectorAll<HTMLElement>('.reveal')
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !('IntersectionObserver' in window)) {
+    elements.forEach((element) => element.classList.add('is-visible'))
+    return
+  }
+  const observer = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) {
+        entry.target.classList.add('is-visible')
+        observer.unobserve(entry.target)
+      }
+    }
+  }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 })
+  elements.forEach((element) => observer.observe(element))
+}
+
+function render(locale: PublicLocale): void {
+  setMetadata(locale)
+  const returnTarget = `${location.pathname}${location.search}${location.hash}`
+  root.innerHTML = renderHomepage(locale, returnTarget)
+
+  root.querySelector<HTMLSelectElement>('[data-language]')?.addEventListener('change', (event) => {
+    const next = normalizePublicLocale((event.currentTarget as HTMLSelectElement).value)
+    persistLocale(next)
+    render(next)
+  })
+
+  const menuButton = root.querySelector<HTMLButtonElement>('[data-menu-button]')
+  const mobileNavigation = root.querySelector<HTMLElement>('[data-mobile-nav]')
+  const closeMenu = () => {
+    if (!menuButton || !mobileNavigation) return
+    mobileNavigation.hidden = true
+    menuButton.setAttribute('aria-expanded', 'false')
+    menuButton.setAttribute('aria-label', publicText(locale, 'menuOpen'))
+    document.body.classList.remove('menu-open')
+  }
+  menuButton?.addEventListener('click', () => {
+    if (!mobileNavigation) return
+    const willOpen = mobileNavigation.hidden !== false
+    mobileNavigation.hidden = !willOpen
+    menuButton.setAttribute('aria-expanded', String(willOpen))
+    menuButton.setAttribute('aria-label', publicText(locale, willOpen ? 'menuClose' : 'menuOpen'))
+    document.body.classList.toggle('menu-open', willOpen)
+    if (willOpen) mobileNavigation.querySelector<HTMLAnchorElement>('a')?.focus()
+  })
+  mobileNavigation?.querySelectorAll('a').forEach((link) => link.addEventListener('click', closeMenu))
+  document.onkeydown = (event) => { if (event.key === 'Escape') closeMenu() }
+
+  root.querySelectorAll<HTMLAnchorElement>('[data-auth-cta]').forEach((link) => {
+    if (publicSiteConfig.telegramLoginEnabled) return
+    link.addEventListener('click', (event) => {
+      event.preventDefault()
+      const toast = root.querySelector<HTMLElement>('[data-auth-toast]')
+      if (!toast) return
+      toast.hidden = false
+      window.setTimeout(() => { toast.hidden = true }, 3200)
+    })
+  })
+  installRevealMotion()
+}
+
+render(storedLocale())

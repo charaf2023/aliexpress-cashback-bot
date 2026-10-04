@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Cashly</title>
+  <defs>
+    <linearGradient id="ring" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4DE7FF"/><stop offset=".48" stop-color="#35A7FF"/><stop offset="1" stop-color="#33F59A"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="19" fill="#0E1520" stroke="#28445D"/>
+  <path d="M44.5 20.2a17 17 0 1 0 1.1 22.4" fill="none" stroke="url(#ring)" stroke-width="7" stroke-linecap="round" filter="url(#glow)"/>
+  <path d="m43.8 35.5 3.5 8.7-9.2-1.8" fill="#33F59A"/>
+  <path d="m49.5 10.8 1.2 4.2 4.2 1.2-4.2 1.2-1.2 4.2-1.2-4.2-4.2-1.2 4.2-1.2 1.2-4.2Z" fill="#FFC95C"/>
+</svg>
