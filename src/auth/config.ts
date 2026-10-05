@@ -14,26 +14,29 @@ export type CustomerAuthConfig = {
   clientSecret: string
 }
 
-export function requireCustomerAuthConfig(env: CustomerAuthEnv): CustomerAuthConfig {
+export function requireCustomerWebOrigin(env: Pick<CustomerAuthEnv, 'CASHLY_WEB_ORIGIN'>): string {
   const rawOrigin = env.CASHLY_WEB_ORIGIN?.trim()
-  const clientId = env.TELEGRAM_OIDC_CLIENT_ID?.trim()
-  const clientSecret = env.TELEGRAM_OIDC_CLIENT_SECRET?.trim()
-  const rawCallbackUrl = env.TELEGRAM_OIDC_CALLBACK_URL?.trim()
-  if (!rawOrigin || !clientId || !clientSecret || !rawCallbackUrl) {
-    throw new Error('Customer web authentication is not configured.')
-  }
+  if (!rawOrigin) throw new Error('Customer web origin is not configured.')
   let origin: URL
-  try {
-    origin = new URL(rawOrigin)
-  } catch {
-    throw new Error('Customer web authentication origin is invalid.')
-  }
+  try { origin = new URL(rawOrigin) } catch { throw new Error('Customer web origin is invalid.') }
   const localDevelopment = origin.hostname === 'localhost' || origin.hostname === '127.0.0.1'
   if ((origin.protocol !== 'https:' && !(localDevelopment && origin.protocol === 'http:'))
     || origin.username || origin.password || origin.pathname !== '/'
     || origin.search || origin.hash || origin.origin !== rawOrigin.replace(/\/$/, '')) {
-    throw new Error('Customer web authentication origin is invalid.')
+    throw new Error('Customer web origin is invalid.')
   }
+  return origin.origin
+}
+
+export function requireCustomerAuthConfig(env: CustomerAuthEnv): CustomerAuthConfig {
+  const clientId = env.TELEGRAM_OIDC_CLIENT_ID?.trim()
+  const clientSecret = env.TELEGRAM_OIDC_CLIENT_SECRET?.trim()
+  const rawCallbackUrl = env.TELEGRAM_OIDC_CALLBACK_URL?.trim()
+  if (!clientId || !clientSecret || !rawCallbackUrl) {
+    throw new Error('Customer web authentication is not configured.')
+  }
+  const webOrigin = requireCustomerWebOrigin(env)
+  const origin = new URL(webOrigin)
   let callback: URL
   try {
     callback = new URL(rawCallbackUrl)

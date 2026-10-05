@@ -1,5 +1,5 @@
 import type { CustomerLocale } from '../i18n/customer'
-import { requireCustomerAuthConfig, safeInternalReturnPath, type CustomerAuthEnv } from './config'
+import { requireCustomerAuthConfig, requireCustomerWebOrigin, safeInternalReturnPath, type CustomerAuthEnv } from './config'
 import {
   createOpaqueToken,
   createPkceChallenge,
@@ -20,6 +20,7 @@ const SESSION_COOKIE = '__Host-cashly_session'
 const CSRF_COOKIE = '__Host-cashly_csrf'
 const FLOW_SECONDS = 10 * 60
 const SESSION_SECONDS = 30 * 24 * 60 * 60
+const HANDOFF_SECONDS = 3 * 60
 
 type AuthDependencies = {
   store: CustomerAuthStore
@@ -215,6 +216,70 @@ export async function completeTelegramWebLogin(
   }
 }
 
+export async function createCustomerWebHandoff(
+  userId: number,
+  env: CustomerAuthEnv,
+  returnPath = '/app',
+  overrides?: Partial<AuthDependencies>,
+): Promise<string> {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('Customer is invalid.')
+  const webOrigin = requireCustomerWebOrigin(env)
+  const deps = dependencies(env, overrides)
+  const now = deps.now()
+  const token = deps.randomToken()
+  await deps.store.createHandoff({
+    userId,
+    tokenHash: await sha256Base64Url(token),
+    returnPath: safeInternalReturnPath(returnPath),
+    createdAt: now,
+    expiresAt: new Date(now.getTime() + HANDOFF_SECONDS * 1000),
+  })
+  return `${webOrigin}/auth/handoff/${token}`
+}
+
+export async function consumeCustomerWebHandoff(
+  request: Request,
+  token: string,
+  env: CustomerAuthEnv,
+  overrides?: Partial<AuthDependencies>,
+): Promise<Response> {
+  let webOrigin: string
+  try { webOrigin = requireCustomerWebOrigin(env) } catch { return configurationError() }
+  if (!configuredRequestOrigin(request, webOrigin)
+    || !/^[A-Za-z0-9_-]{43,128}$/.test(token)) {
+    return json({ error: 'invalid_handoff' }, 400)
+  }
+  const deps = dependencies(env, overrides)
+  const now = deps.now()
+  try {
+    const handoff = await deps.store.claimHandoff(await sha256Base64Url(token), now)
+    if (!handoff) return json({ error: 'invalid_or_expired_handoff' }, 400)
+    const existingSession = cookieValue(request, SESSION_COOKIE)
+    if (existingSession) await deps.store.revokeSession(await sha256Base64Url(existingSession), now)
+    const sessionToken = deps.randomToken()
+    const csrfToken = deps.randomToken()
+    await deps.store.createSession({
+      userId: handoff.userId,
+      tokenHash: await sha256Base64Url(sessionToken),
+      csrfHash: await sha256Base64Url(csrfToken),
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + SESSION_SECONDS * 1000),
+    })
+    const headers = new Headers({
+      location: `${webOrigin}${safeInternalReturnPath(handoff.returnPath)}`,
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'x-robots-tag': 'noindex, nofollow',
+    })
+    headers.append('set-cookie', hostCookie(SESSION_COOKIE, sessionToken, SESSION_SECONDS, true, 'Lax'))
+    headers.append('set-cookie', hostCookie(CSRF_COOKIE, csrfToken, SESSION_SECONDS, false, 'Strict'))
+    return new Response(null, { status: 303, headers })
+  } catch {
+    console.error('Customer handoff failed.', { error_category: 'handoff_storage' })
+    return configurationError()
+  }
+}
+
 async function currentSession(
   request: Request,
   store: CustomerAuthStore,
@@ -241,6 +306,8 @@ export type CustomerSessionResolution =
   | { ok: true; session: CustomerSessionContext }
   | { ok: false; error: 'authentication_unavailable' | 'invalid_origin' | 'unauthenticated' }
 
+export type CustomerMutationResolution = CustomerSessionResolution
+
 /**
  * Resolves browser authority exclusively from the server-side session cookie.
  * Customer HTTP readers use this boundary instead of accepting any browser-
@@ -266,6 +333,39 @@ export async function resolveCustomerSession(
     return session
       ? { ok: true, session: { userId: session.userId, locale: session.locale } }
       : { ok: false, error: 'unauthenticated' }
+  } catch {
+    return { ok: false, error: 'authentication_unavailable' }
+  }
+}
+
+export async function resolveCustomerMutation(
+  request: Request,
+  env: CustomerAuthEnv,
+  overrides?: Partial<AuthDependencies>,
+): Promise<CustomerMutationResolution | { ok: false; error: 'invalid_csrf' | 'invalid_request' }> {
+  let webOrigin: string
+  try { webOrigin = requireCustomerWebOrigin(env) } catch {
+    return { ok: false, error: 'authentication_unavailable' }
+  }
+  if (!configuredRequestOrigin(request, webOrigin) || request.headers.get('origin') !== webOrigin) {
+    return { ok: false, error: 'invalid_origin' }
+  }
+  if (request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+    return { ok: false, error: 'invalid_request' }
+  }
+  const csrfCookie = cookieValue(request, CSRF_COOKIE)
+  const csrfHeader = request.headers.get('x-csrf-token')
+  if (!csrfCookie || !csrfHeader || !/^[A-Za-z0-9_-]{43,128}$/.test(csrfHeader)
+    || !timingSafeEqualText(csrfCookie, csrfHeader)) {
+    return { ok: false, error: 'invalid_csrf' }
+  }
+  const deps = dependencies(env, overrides)
+  try {
+    const session = await currentSession(request, deps.store, deps.now())
+    if (!session || !timingSafeEqualText(await sha256Base64Url(csrfHeader), session.csrfHash)) {
+      return { ok: false, error: 'unauthenticated' }
+    }
+    return { ok: true, session: { userId: session.userId, locale: session.locale } }
   } catch {
     return { ok: false, error: 'authentication_unavailable' }
   }

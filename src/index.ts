@@ -14,6 +14,7 @@ import { createDatabase } from './db/client'
 import { sql } from 'drizzle-orm'
 import {
   completeTelegramWebLogin,
+  consumeCustomerWebHandoff,
   getCustomerSession,
   logoutCustomerSession,
   startTelegramWebLogin,
@@ -26,6 +27,19 @@ import {
   getCustomerOrders,
   getCustomerWithdrawals,
 } from './customer-web/http'
+import {
+  getCustomerOrderDetailHttp,
+  getCustomerReplacementOptionsHttp,
+  getCustomerSupportDetailHttp,
+  getCustomerSupportListHttp,
+  getCustomerWithdrawalOptionsHttp,
+  postCustomerLocale,
+  postCustomerReplacement,
+  postCustomerShop,
+  postCustomerSupport,
+  postCustomerSupportReply,
+  postCustomerWithdrawal,
+} from './customer-web/actions-http'
 
 type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv
 
@@ -39,6 +53,7 @@ app.get('/health', (c) => c.json({ status: 'ok' }))
 
 app.get('/auth/telegram/start', (c) => startTelegramWebLogin(c.req.raw, c.env))
 app.get('/auth/telegram/callback', (c) => completeTelegramWebLogin(c.req.raw, c.env))
+app.get('/auth/handoff/:token', (c) => consumeCustomerWebHandoff(c.req.raw, c.req.param('token'), c.env))
 app.post('/auth/logout', (c) => logoutCustomerSession(c.req.raw, c.env))
 app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env))
 app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
@@ -46,6 +61,17 @@ app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
 app.get('/api/customer/cashback', (c) => getCustomerCashback(c.req.raw, c.env))
 app.get('/api/customer/withdrawals', (c) => getCustomerWithdrawals(c.req.raw, c.env))
 app.get('/api/customer/account', (c) => getCustomerAccount(c.req.raw, c.env))
+app.post('/api/customer/shop', (c) => postCustomerShop(c.req.raw, c.env))
+app.get('/api/customer/orders/:reference', (c) => getCustomerOrderDetailHttp(c.req.raw, c.req.param('reference'), c.env))
+app.get('/api/customer/withdrawal-options', (c) => getCustomerWithdrawalOptionsHttp(c.req.raw, c.env))
+app.post('/api/customer/withdrawals', (c) => postCustomerWithdrawal(c.req.raw, c.env))
+app.get('/api/customer/replacements', (c) => getCustomerReplacementOptionsHttp(c.req.raw, c.env))
+app.post('/api/customer/replacements/:reference', (c) => postCustomerReplacement(c.req.raw, c.req.param('reference'), c.env))
+app.post('/api/customer/locale', (c) => postCustomerLocale(c.req.raw, c.env))
+app.get('/api/customer/support', (c) => getCustomerSupportListHttp(c.req.raw, c.env))
+app.post('/api/customer/support', (c) => postCustomerSupport(c.req.raw, c.env))
+app.get('/api/customer/support/:reference', (c) => getCustomerSupportDetailHttp(c.req.raw, c.req.param('reference'), c.env))
+app.post('/api/customer/support/:reference/messages', (c) => postCustomerSupportReply(c.req.raw, c.req.param('reference'), c.env))
 
 app.post('/telegram/webhook', async (c) => {
   try {

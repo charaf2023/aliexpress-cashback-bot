@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { publicContent, publicRoutes } from './src/public-pages-content.ts'
 
 const outputDirectory = `${import.meta.dirname}/dist`
-const customerAppRoutes = ['/app', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/account'] as const
+const customerAppRoutes = ['/app', '/app/shop', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'] as const
 
 function escapeAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

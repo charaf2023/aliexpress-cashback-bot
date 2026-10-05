@@ -103,6 +103,7 @@ export async function listCustomerOrders(
   const claims = await db.select({
     id: cashbackClaims.id,
     orderId: cashbackClaims.orderId,
+    webReference: cashbackClaims.webReference,
     status: cashbackClaims.status,
     claimedAt: cashbackClaims.claimedAt,
   }).from(cashbackClaims).where(eq(cashbackClaims.userId, userId)).orderBy(desc(cashbackClaims.claimedAt)).limit(10)
@@ -126,7 +127,7 @@ export async function listCustomerOrders(
     const status = claimItems.length === 0
       ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order'
       : claimItems.length > 1 ? 'mixed' : claimItems[0].status
-    return { orderId: claim.orderId, date: formatDate(claim.claimedAt), status, items: claimItems, summary: summaryForItems(claimItems) }
+    return { orderId: claim.orderId, webReference: claim.webReference, date: formatDate(claim.claimedAt), status, items: claimItems, summary: summaryForItems(claimItems) }
   })
 }
 
@@ -149,6 +150,7 @@ export async function listCustomerOrdersPage(
   const claims = await db.select({
       id: cashbackClaims.id,
       orderId: cashbackClaims.orderId,
+      webReference: cashbackClaims.webReference,
       status: cashbackClaims.status,
       claimedAt: cashbackClaims.claimedAt,
     }).from(cashbackClaims)
@@ -175,7 +177,7 @@ export async function listCustomerOrdersPage(
       const status = claimItems.length === 0
         ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order'
         : claimItems.length > 1 ? 'mixed' : claimItems[0].status
-      return { orderId: claim.orderId, date: formatDate(claim.claimedAt, locale), status, items: claimItems, summary: summaryForItems(claimItems) }
+      return { orderId: claim.orderId, webReference: claim.webReference, date: formatDate(claim.claimedAt, locale), status, items: claimItems, summary: summaryForItems(claimItems) }
     }),
     page: safePage,
     totalPages,
@@ -196,12 +198,39 @@ export async function getCustomerOrder(
   return claim ? getCustomerOrderFromClaim(claim, db) : null
 }
 
-async function getCustomerOrderFromClaim(claim: { id: number; orderId: string; status: string; claimedAt: Date }, db: ReturnType<typeof createDatabase>): Promise<CustomerOrderHistoryItem> {
+export async function getCustomerOrderByWebReference(
+  userId: number,
+  reference: string,
+  locale: CustomerLocale,
+  env: CustomerHistoryEnv,
+): Promise<CustomerOrderHistoryItem | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reference)) {
+    return null
+  }
+  const db = createDatabase(env)
+  const [claim] = await db.select({
+    id: cashbackClaims.id,
+    orderId: cashbackClaims.orderId,
+    webReference: cashbackClaims.webReference,
+    status: cashbackClaims.status,
+    claimedAt: cashbackClaims.claimedAt,
+  }).from(cashbackClaims).where(and(
+    eq(cashbackClaims.userId, userId),
+    eq(cashbackClaims.webReference, reference.toLowerCase()),
+  )).limit(1)
+  return claim ? getCustomerOrderFromClaim(claim, db, locale) : null
+}
+
+async function getCustomerOrderFromClaim(
+  claim: { id: number; orderId: string; webReference?: string; status: string; claimedAt: Date },
+  db: ReturnType<typeof createDatabase>,
+  locale: CustomerLocale = 'en',
+): Promise<CustomerOrderHistoryItem> {
   const rows = await db.select({ state: cashbackItems.state, amount: cashbackItems.cashbackAmount, currency: cashbackItems.sourceCurrency })
     .from(cashbackItems).where(eq(cashbackItems.claimId, claim.id))
   const items = rows.map((item) => ({ status: itemState(item.state), amount: item.currency === 'USD' ? normalizeDecimal(item.amount) : undefined }))
   const status = items.length === 0 ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order' : items.length > 1 ? 'mixed' : items[0].status
-  return { orderId: claim.orderId, date: formatDate(claim.claimedAt), status, items, summary: summaryForItems(items) }
+  return { orderId: claim.orderId, webReference: claim.webReference, date: formatDate(claim.claimedAt, locale), status, items, summary: summaryForItems(items) }
 }
 
 export async function listCustomerWithdrawals(

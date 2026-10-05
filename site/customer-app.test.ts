@@ -17,7 +17,7 @@ const zeroBalance = {
 
 describe('Cashly authenticated customer web app', () => {
   it('covers every authenticated route and preserves Arabic RTL by default', () => {
-    expect(customerAppRoutes).toEqual(['/app', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/account'])
+    expect(customerAppRoutes).toEqual(['/app', '/app/shop', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'])
     expect(normalizeCustomerAppRoute('/app/unknown')).toBe('/app')
     const html = renderCustomerAppPage('/app', 'ar', {
       locale: 'ar', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
@@ -52,14 +52,18 @@ describe('Cashly authenticated customer web app', () => {
     expect(`${orders}${cashback}${withdrawals}`).not.toMatch(/testimonial|live activity|provider order|wallet address/i)
   })
 
-  it('keeps withdrawals read-only and delegates tracked shopping to the existing Cashly bot', () => {
+  it('renders website-native shopping, withdrawal, support, and language action surfaces', () => {
     const dashboard = renderCustomerAppPage('/app', 'en', {
       locale: 'en', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
     })
-    const withdrawals = renderCustomerAppPage('/app/withdrawals', 'en', { locale: 'en', items: [] })
-    expect(dashboard).toContain('https://t.me/AliCashbackDZBot')
-    expect(withdrawals).toContain('disabled')
-    expect(withdrawals).not.toMatch(/api\/customer\/withdraw|method="post"/i)
+    const shop = renderCustomerAppPage('/app/shop', 'en', {})
+    const withdrawals = renderCustomerAppPage('/app/withdrawals', 'en', { locale: 'en', items: [], options: { availableUsd: '5.00', minimumUsd: '5.00', canRequest: true, remainingUsd: '0', methods: [{ id: 1, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Network and wallet' }] } })
+    const support = renderCustomerAppPage('/app/support', 'fr', { items: [] })
+    expect(dashboard).toContain('href="/app/shop"')
+    expect(shop).toContain('data-shop-form')
+    expect(withdrawals).toContain('data-withdraw-form')
+    expect(withdrawals).not.toContain('name="amount"')
+    expect(support).toContain('data-support-create')
   })
 
   it('contains no public-data query, polling loop, or client customer authority', () => {
@@ -72,6 +76,31 @@ describe('Cashly authenticated customer web app', () => {
     expect(source).toContain("fetch('/api/me'")
     expect(source).toContain("method: 'POST'")
     expect(source).toContain("'/auth/logout'")
+  })
+
+  it('locks withdrawal submission and reuses one request key across safe retries', () => {
+    const source = readFileSync('site/src/customer-app.ts', 'utf8')
+    expect(source).toContain("form.dataset.submitting === 'true'")
+    expect(source).toContain('form.dataset.idempotencyKey ?? crypto.randomUUID()')
+    expect(source).toContain('if (!successful && submit) submit.disabled = false')
+    expect(source).toContain('methodLabel')
+  })
+
+  it('renders an owner-safe localized allocation replacement action without amount or internal IDs', () => {
+    const html = renderCustomerAppPage('/app/withdrawals', 'en', {
+      locale: 'en', items: [],
+      replacements: {
+        requests: [{ reference: '123e4567-e89b-42d3-a456-426614174000', amountUsd: '2.27', status: 'pending_customer', expiresAt: '2026-10-05T12:00:00Z' }],
+        methods: [{ id: 2, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', destinationType: 'usdt_wallet' }],
+      },
+    })
+    expect(html).toContain('Update a failed payout destination')
+    expect(html).toContain('data-replacement-form')
+    expect(html).toContain('$2.27')
+    expect(html).not.toContain('allocationId')
+    expect(html).not.toContain('withdrawalId')
+    expect(html).not.toContain('name="amount"')
+    expect(customerAppTranslationsComplete()).toBe(true)
   })
 
   it('ships accessible responsive portal styles and noindexes app route shells', () => {

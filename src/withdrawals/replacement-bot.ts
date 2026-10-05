@@ -12,6 +12,13 @@ export interface ReplacementRequestState {
   expiresAt: string
 }
 
+export interface CustomerReplacementRequest {
+  reference: string
+  amountUsd: string
+  status: 'pending_customer'
+  expiresAt: string
+}
+
 export interface ReplacementMethod {
   id: number
   code: string
@@ -68,6 +75,22 @@ export async function listEnabledReplacementMethods(env: ReplacementBotEnv): Pro
   }))
 }
 
+export async function listReplacementRequestsForUser(
+  userId: number,
+  env: ReplacementBotEnv,
+): Promise<CustomerReplacementRequest[]> {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('invalid_customer')
+  const rows = await client(env)`select * from bot_actions_api.list_replacement_requests_for_customer_id(${userId}::integer)`
+  return rows.map((row) => {
+    const status = String(row.status)
+    const reference = String(row.web_reference)
+    if (status !== 'pending_customer' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference)) {
+      throw new Error('Invalid customer replacement request.')
+    }
+    return { reference, amountUsd: String(row.amount_usd), status, expiresAt: asDate(row.expires_at) }
+  })
+}
+
 export async function saveReplacementDraft(
   requestId: number,
   telegramReference: string,
@@ -119,4 +142,19 @@ export async function confirmReplacement(
   const rows = await client(env)`select * from bot_actions_api.confirm_allocation_replacement(${requestId}::integer, ${telegramReference}::text, ${paymentMethodId}::integer, ${JSON.stringify(destinationData)}::jsonb, ${confirmationReference}::text)`
   const row = rows[0] as Record<string, unknown> | undefined
   return { code: String(row?.result_code ?? 'conflict'), allocationId: row?.replacement_allocation_id == null ? null : Number(row.replacement_allocation_id) }
+}
+
+export async function confirmReplacementForUser(
+  userId: number,
+  reference: string,
+  paymentMethodId: number,
+  destinationData: Record<string, string>,
+  confirmationReference: string,
+  env: ReplacementBotEnv,
+): Promise<{ code: string; state: string | null }> {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('invalid_customer')
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reference)) throw new Error('invalid_reference')
+  const rows = await client(env)`select * from bot_actions_api.confirm_allocation_replacement_for_customer_id(${userId}::integer, ${reference}::uuid, ${paymentMethodId}::integer, ${JSON.stringify(destinationData)}::jsonb, ${confirmationReference}::text)`
+  const row = rows[0] as Record<string, unknown> | undefined
+  return { code: String(row?.result_code ?? 'conflict'), state: row?.resulting_state == null ? null : String(row.resulting_state) }
 }

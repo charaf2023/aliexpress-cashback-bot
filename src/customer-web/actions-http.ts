@@ -1,0 +1,272 @@
+import { resolveCustomerMutation, resolveCustomerSession } from '../auth/http'
+import type { CustomerAuthEnv } from '../auth/config'
+import type { WithdrawalAllocationInput } from '../withdrawals/service'
+import {
+  createCustomerShoppingOffers,
+  createCustomerWebSupport,
+  getCustomerOrderDetail,
+  getCustomerReplacementOptions,
+  getCustomerWebSupport,
+  getCustomerWithdrawalOptions,
+  listCustomerWebSupport,
+  replyCustomerWebSupport,
+  submitCustomerWithdrawal,
+  submitCustomerReplacement,
+  updateCustomerLocale,
+  type CustomerActionEnv,
+} from './actions'
+
+export type CustomerActionHttpEnv = CustomerAuthEnv & CustomerActionEnv
+
+function response(body: object, status: number): Response {
+  return Response.json(body, { status, headers: {
+    'cache-control': 'private, no-store',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+  } })
+}
+
+function keysExactly(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  const keys = Object.keys(value)
+  return keys.length === allowed.length && keys.every((key) => allowed.includes(key))
+}
+
+async function jsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  const statedLength = Number(request.headers.get('content-length') ?? '0')
+  if (Number.isFinite(statedLength) && statedLength > 16_384) return null
+  try {
+    const text = await request.text()
+    if (text.length > 16_384) return null
+    const value: unknown = JSON.parse(text)
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? value as Record<string, unknown> : null
+  } catch { return null }
+}
+
+function idempotencyKey(value: unknown): string | null {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value) ? value : null
+}
+
+function opaqueReference(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+}
+
+async function mutationContext(request: Request, env: CustomerActionHttpEnv) {
+  const resolution = await resolveCustomerMutation(request, env)
+  if (resolution.ok) return resolution
+  const status = resolution.error === 'unauthenticated' ? 401
+    : resolution.error === 'authentication_unavailable' ? 503
+      : resolution.error === 'invalid_request' ? 415 : 403
+  return { response: response({ error: resolution.error }, status) }
+}
+
+async function readContext(request: Request, env: CustomerActionHttpEnv) {
+  const resolution = await resolveCustomerSession(request, env)
+  if (resolution.ok) return resolution
+  const status = resolution.error === 'unauthenticated' ? 401
+    : resolution.error === 'authentication_unavailable' ? 503 : 403
+  return { response: response({ error: resolution.error }, status) }
+}
+
+export async function postCustomerShop(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await mutationContext(request, env)
+  if ('response' in context) return context.response
+  const body = await jsonObject(request)
+  if (!body || !keysExactly(body, ['productUrl']) || typeof body.productUrl !== 'string') {
+    return response({ error: 'invalid_request' }, 400)
+  }
+  try {
+    const offers = await createCustomerShoppingOffers(context.session.userId, body.productUrl, env)
+    return response({ offers }, 200)
+  } catch (error) {
+    const category = error instanceof Error ? error.message : 'temporary_failure'
+    if (category === 'invalid_link' || category === 'non_affiliate') return response({ error: category }, 422)
+    console.error('Customer shopping-link generation failed.', { error_category: 'affiliate_unavailable' })
+    return response({ error: 'unavailable' }, 503)
+  }
+}
+
+export async function getCustomerOrderDetailHttp(
+  request: Request, reference: string, env: CustomerActionHttpEnv,
+): Promise<Response> {
+  const context = await readContext(request, env)
+  if ('response' in context) return context.response
+  if (new URL(request.url).searchParams.size > 0) return response({ error: 'invalid_request' }, 400)
+  try {
+    const order = await getCustomerOrderDetail(context.session.userId, context.session.locale, reference, env)
+    return order ? response(order, 200) : response({ error: 'not_found' }, 404)
+  } catch {
+    console.error('Customer order detail failed.', { error_category: 'customer_order_unavailable' })
+    return response({ error: 'unavailable' }, 503)
+  }
+}
+
+export async function getCustomerWithdrawalOptionsHttp(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await readContext(request, env)
+  if ('response' in context) return context.response
+  if (new URL(request.url).searchParams.size > 0) return response({ error: 'invalid_request' }, 400)
+  try { return response(await getCustomerWithdrawalOptions(context.session.userId, env), 200) }
+  catch { return response({ error: 'unavailable' }, 503) }
+}
+
+function withdrawalAllocations(value: unknown): WithdrawalAllocationInput[] | null {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 5) return null
+  const result: WithdrawalAllocationInput[] = []
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+    const row = item as Record<string, unknown>
+    if (!keysExactly(row, ['paymentMethodId', 'amountUsd', 'destinationType', 'destinationData'])
+      || !Number.isSafeInteger(row.paymentMethodId) || (row.paymentMethodId as number) <= 0
+      || typeof row.amountUsd !== 'string'
+      || (row.destinationType !== 'usdt_wallet' && row.destinationType !== 'mobile_topup')
+      || !row.destinationData || typeof row.destinationData !== 'object' || Array.isArray(row.destinationData)) return null
+    const destination = row.destinationData as Record<string, unknown>
+    const destinationKeys = row.destinationType === 'usdt_wallet'
+      ? ['walletAddress', 'walletNetwork'] : ['phoneNumber', 'mobileOperator']
+    if (!keysExactly(destination, destinationKeys)
+      || Object.values(destination).some((part) => typeof part !== 'string')) return null
+    result.push({
+      paymentMethodId: row.paymentMethodId as number,
+      amountUsd: row.amountUsd,
+      destinationType: row.destinationType,
+      destinationData: destination as Record<string, string>,
+    })
+  }
+  return result
+}
+
+export async function postCustomerWithdrawal(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await mutationContext(request, env)
+  if ('response' in context) return context.response
+  const body = await jsonObject(request)
+  if (!body || !keysExactly(body, ['expectedAmountUsd', 'allocations', 'idempotencyKey', 'confirmed'])
+    || typeof body.expectedAmountUsd !== 'string' || body.confirmed !== true) {
+    return response({ error: 'invalid_request' }, 400)
+  }
+  const allocations = withdrawalAllocations(body.allocations)
+  const key = idempotencyKey(body.idempotencyKey)
+  if (!allocations || !key) return response({ error: 'invalid_request' }, 400)
+  try {
+    const result = await submitCustomerWithdrawal({
+      userId: context.session.userId,
+      expectedAmountUsd: body.expectedAmountUsd,
+      allocations,
+      idempotencyKey: key,
+    }, env)
+    return response(result, result.successful ? 201 : 409)
+  } catch {
+    console.error('Customer withdrawal request failed.', { error_category: 'withdrawal_validation_or_storage' })
+    return response({ error: 'invalid_or_unavailable' }, 422)
+  }
+}
+
+export async function getCustomerReplacementOptionsHttp(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await readContext(request, env)
+  if ('response' in context) return context.response
+  if (new URL(request.url).searchParams.size > 0) return response({ error: 'invalid_request' }, 400)
+  try { return response(await getCustomerReplacementOptions(context.session.userId, env), 200) }
+  catch { return response({ error: 'unavailable' }, 503) }
+}
+
+export async function postCustomerReplacement(
+  request: Request,
+  reference: string,
+  env: CustomerActionHttpEnv,
+): Promise<Response> {
+  const context = await mutationContext(request, env)
+  if ('response' in context) return context.response
+  if (!opaqueReference(reference)) return response({ error: 'not_found' }, 404)
+  const body = await jsonObject(request)
+  if (!body || !keysExactly(body, ['paymentMethodId', 'destinationType', 'destinationData', 'idempotencyKey', 'confirmed'])
+    || !Number.isSafeInteger(body.paymentMethodId) || (body.paymentMethodId as number) <= 0
+    || (body.destinationType !== 'usdt_wallet' && body.destinationType !== 'mobile_topup')
+    || body.confirmed !== true
+    || !body.destinationData || typeof body.destinationData !== 'object' || Array.isArray(body.destinationData)) {
+    return response({ error: 'invalid_request' }, 400)
+  }
+  const destinationData = body.destinationData as Record<string, unknown>
+  const destinationKeys = body.destinationType === 'usdt_wallet'
+    ? ['walletAddress', 'walletNetwork'] : ['phoneNumber', 'mobileOperator']
+  const key = idempotencyKey(body.idempotencyKey)
+  if (!key || !keysExactly(destinationData, destinationKeys)
+    || Object.values(destinationData).some((part) => typeof part !== 'string')) {
+    return response({ error: 'invalid_request' }, 400)
+  }
+  try {
+    const result = await submitCustomerReplacement({
+      userId: context.session.userId,
+      reference,
+      paymentMethodId: body.paymentMethodId as number,
+      destinationData: destinationData as Record<string, string>,
+      idempotencyKey: key,
+    }, env)
+    if (result.code === 'not_found' || result.code === 'forbidden') return response({ error: 'not_found' }, 404)
+    if (result.code === 'created') return response({ result: 'created', state: result.state }, 201)
+    if (result.code === 'duplicate') return response({ result: 'duplicate', state: result.state }, 200)
+    return response({ error: 'replacement_not_available' }, 409)
+  } catch {
+    return response({ error: 'invalid_or_unavailable' }, 422)
+  }
+}
+
+export async function postCustomerLocale(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await mutationContext(request, env)
+  if ('response' in context) return context.response
+  const body = await jsonObject(request)
+  if (!body || !keysExactly(body, ['locale'])) return response({ error: 'invalid_request' }, 400)
+  try { return response(await updateCustomerLocale(context.session.userId, body.locale, env), 200) }
+  catch { return response({ error: 'invalid_locale' }, 400) }
+}
+
+export async function getCustomerSupportListHttp(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await readContext(request, env)
+  if ('response' in context) return context.response
+  if (new URL(request.url).searchParams.size > 0) return response({ error: 'invalid_request' }, 400)
+  try { return response(await listCustomerWebSupport(context.session.userId, env), 200) }
+  catch { return response({ error: 'unavailable' }, 503) }
+}
+
+export async function getCustomerSupportDetailHttp(
+  request: Request, reference: string, env: CustomerActionHttpEnv,
+): Promise<Response> {
+  const context = await readContext(request, env)
+  if ('response' in context) return context.response
+  try {
+    const ticket = await getCustomerWebSupport(context.session.userId, reference, env)
+    return ticket ? response(ticket, 200) : response({ error: 'not_found' }, 404)
+  } catch { return response({ error: 'not_found' }, 404) }
+}
+
+export async function postCustomerSupport(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await mutationContext(request, env)
+  if ('response' in context) return context.response
+  const body = await jsonObject(request)
+  if (!body || !keysExactly(body, ['category', 'message', 'idempotencyKey'])
+    || typeof body.category !== 'string' || typeof body.message !== 'string') return response({ error: 'invalid_request' }, 400)
+  const key = idempotencyKey(body.idempotencyKey)
+  if (!key) return response({ error: 'invalid_request' }, 400)
+  try {
+    return response(await createCustomerWebSupport({
+      userId: context.session.userId, locale: context.session.locale,
+      category: body.category, body: body.message, idempotencyKey: key,
+    }, env), 201)
+  } catch { return response({ error: 'invalid_or_active_ticket' }, 409) }
+}
+
+export async function postCustomerSupportReply(
+  request: Request, reference: string, env: CustomerActionHttpEnv,
+): Promise<Response> {
+  const context = await mutationContext(request, env)
+  if ('response' in context) return context.response
+  const body = await jsonObject(request)
+  if (!body || !keysExactly(body, ['message', 'idempotencyKey']) || typeof body.message !== 'string') {
+    return response({ error: 'invalid_request' }, 400)
+  }
+  const key = idempotencyKey(body.idempotencyKey)
+  if (!key) return response({ error: 'invalid_request' }, 400)
+  try {
+    return response(await replyCustomerWebSupport({
+      userId: context.session.userId, reference, body: body.message, idempotencyKey: key,
+    }, env), 201)
+  } catch { return response({ error: 'not_found_or_closed' }, 409) }
+}

@@ -1,0 +1,187 @@
+import { generateSmartAffiliateOffers, SmartAffiliateLinkError, type AffiliateLinkEnv } from '../aliexpress/affiliate-links'
+import { getUserUsdCashbackBalance } from '../cashback/balance'
+import type { DatabaseEnv } from '../db/client'
+import { isCustomerLocale, type CustomerLocale } from '../i18n/customer'
+import {
+  createCustomerWebSupportTicket,
+  getCustomerSupportTicket,
+  isSupportCategory,
+  listCustomerSupportTickets,
+  recordCustomerWebSupportReply,
+  type SupportCategory,
+} from '../support/service'
+import { setTelegramUserLocale } from '../users/service'
+import { listEnabledPaymentMethods } from '../withdrawals/payment-methods'
+import {
+  confirmReplacementForUser,
+  listEnabledReplacementMethods,
+  listReplacementRequestsForUser,
+  type ReplacementBotEnv,
+} from '../withdrawals/replacement-bot'
+import {
+  createWithdrawalRequest,
+  type WithdrawalAllocationInput,
+  type WithdrawalEnv,
+} from '../withdrawals/service'
+import { getCustomerWebOrderDetail } from './service'
+
+export type CustomerActionEnv = DatabaseEnv & AffiliateLinkEnv & WithdrawalEnv & ReplacementBotEnv
+
+export async function createCustomerShoppingOffers(
+  userId: number,
+  productUrl: string,
+  env: CustomerActionEnv,
+) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('invalid_customer')
+  if (typeof productUrl !== 'string' || productUrl.length > 2048) throw new Error('invalid_link')
+  try {
+    const offers = await generateSmartAffiliateOffers(productUrl, env)
+    return offers.map((offer) => {
+      const url = new URL(offer.affiliateUrl)
+      if (url.protocol !== 'https:'
+        || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) {
+        throw new Error('temporary_failure')
+      }
+      return { key: offer.key, label: offer.label, url: url.href }
+    })
+  } catch (error) {
+    if (error instanceof SmartAffiliateLinkError) throw new Error(error.reason)
+    throw new Error('temporary_failure')
+  }
+}
+
+export async function getCustomerOrderDetail(
+  userId: number,
+  locale: CustomerLocale,
+  reference: string,
+  env: CustomerActionEnv,
+) {
+  return getCustomerWebOrderDetail(userId, locale, reference, env)
+}
+
+export async function getCustomerWithdrawalOptions(userId: number, env: CustomerActionEnv) {
+  const [balance, methods] = await Promise.all([
+    getUserUsdCashbackBalance(userId, env),
+    listEnabledPaymentMethods(env),
+  ])
+  return {
+    availableUsd: balance.availableUsd,
+    minimumUsd: balance.minimumWithdrawalUsd,
+    canRequest: balance.canRequestWithdrawal,
+    remainingUsd: balance.remainingToMinimumUsd,
+    methods: methods.map((method) => ({
+      id: method.id,
+      code: method.code,
+      displayName: method.displayName,
+      payoutCurrency: method.payoutCurrency,
+      minimumAllocationUsd: method.minimumAllocationUsd,
+      maximumAllocationUsd: method.maximumAllocationUsd,
+      destinationType: method.destinationType,
+      customerInstructions: method.customerInstructions,
+    })),
+  }
+}
+
+export async function submitCustomerWithdrawal(
+  input: {
+    userId: number
+    expectedAmountUsd: string
+    allocations: readonly WithdrawalAllocationInput[]
+    idempotencyKey: string
+  },
+  env: CustomerActionEnv,
+) {
+  const result = await createWithdrawalRequest({
+    userId: input.userId,
+    expectedAmountUsd: input.expectedAmountUsd,
+    allocations: input.allocations,
+    idempotencyKey: input.idempotencyKey,
+  }, env)
+  return {
+    successful: result.successful,
+    result: result.result,
+    requestedAmountUsd: result.requestedAmountUsd,
+    availableUsd: result.availableUsd,
+    minimumUsd: result.minimumUsd,
+    remainingUsd: result.remainingUsd,
+  }
+}
+
+export async function getCustomerReplacementOptions(userId: number, env: CustomerActionEnv) {
+  const [requests, methods] = await Promise.all([
+    listReplacementRequestsForUser(userId, env),
+    listEnabledReplacementMethods(env),
+  ])
+  return {
+    requests,
+    methods: methods.map((method) => ({
+      id: method.id,
+      code: method.code,
+      displayName: method.displayName,
+      payoutCurrency: method.payoutCurrency,
+      destinationType: method.destinationType,
+    })),
+  }
+}
+
+export async function submitCustomerReplacement(
+  input: {
+    userId: number
+    reference: string
+    paymentMethodId: number
+    destinationData: Record<string, string>
+    idempotencyKey: string
+  },
+  env: CustomerActionEnv,
+) {
+  return confirmReplacementForUser(
+    input.userId,
+    input.reference,
+    input.paymentMethodId,
+    input.destinationData,
+    input.idempotencyKey,
+    env,
+  )
+}
+
+export async function updateCustomerLocale(
+  userId: number,
+  locale: unknown,
+  env: CustomerActionEnv,
+): Promise<{ locale: CustomerLocale }> {
+  if (!isCustomerLocale(locale)) throw new Error('invalid_locale')
+  const user = await setTelegramUserLocale(userId, locale, env)
+  return { locale: user.locale as CustomerLocale }
+}
+
+export async function listCustomerWebSupport(userId: number, env: CustomerActionEnv) {
+  return { items: await listCustomerSupportTickets(userId, env) }
+}
+
+export async function getCustomerWebSupport(
+  userId: number,
+  reference: string,
+  env: CustomerActionEnv,
+) {
+  return getCustomerSupportTicket(userId, reference, env)
+}
+
+export async function createCustomerWebSupport(
+  input: {
+    userId: number; locale: CustomerLocale; category: string; body: string; idempotencyKey: string
+  },
+  env: CustomerActionEnv,
+) {
+  if (!isSupportCategory(input.category)) throw new Error('invalid_category')
+  return createCustomerWebSupportTicket({
+    ...input,
+    category: input.category as SupportCategory,
+  }, env)
+}
+
+export async function replyCustomerWebSupport(
+  input: { userId: number; reference: string; body: string; idempotencyKey: string },
+  env: CustomerActionEnv,
+) {
+  return recordCustomerWebSupportReply(input, env)
+}

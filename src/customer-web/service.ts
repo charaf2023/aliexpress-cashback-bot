@@ -6,6 +6,7 @@ import {
 } from '../cashback/balance'
 import {
   getCustomerActivityCounts,
+  getCustomerOrderByWebReference,
   listCustomerOrdersPage,
   listCustomerWithdrawals,
   type CustomerActivityCounts,
@@ -54,6 +55,7 @@ export interface CustomerWebOrderItem {
 export interface CustomerWebOrder {
   merchant: 'AliExpress'
   reference: string
+  detailReference?: string
   date: string
   status: CustomerSafeOrderStatus
   items: CustomerWebOrderItem[]
@@ -156,6 +158,7 @@ function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
   return {
     merchant: 'AliExpress',
     reference: maskedOrderReference(order.orderId),
+    ...(order.webReference ? { detailReference: order.webReference } : {}),
     date: order.date,
     status: safeOrderStatus(order.status),
     items: (order.items ?? []).map((item) => ({
@@ -169,6 +172,16 @@ function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
       ...(summary.paid ? { withdrawnUsd: summary.paid } : {}),
     },
   }
+}
+
+export async function getCustomerWebOrderDetail(
+  userId: number,
+  locale: CustomerLocale,
+  reference: string,
+  env: CustomerWebEnv,
+): Promise<CustomerWebOrder | null> {
+  const order = await getCustomerOrderByWebReference(userId, reference, locale, env)
+  return order ? safeOrder(order) : null
 }
 
 function safeWithdrawalStatus(status: CustomerWithdrawalHistoryItem['status']): CustomerSafeWithdrawalStatus {

@@ -483,6 +483,7 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-button { min-height: 46px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 17px; color: #eafdff; border: 1px solid rgba(77,231,255,.36); border-radius: 14px; background: rgba(12,23,36,.74); cursor: pointer; transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease, filter .2s ease; }
 .customer-button:hover:not(:disabled), .customer-button:focus-visible:not(:disabled) { transform: translateY(-2px); filter: brightness(1.1); border-color: rgba(77,231,255,.7); box-shadow: 0 0 25px rgba(53,167,255,.2); }
 .customer-button--primary { color: #05130d; border-color: rgba(172,255,218,.72); background: linear-gradient(135deg, #18d980, var(--cashly-green), #7dffc3); box-shadow: 0 0 25px rgba(51,245,154,.2), inset 0 1px 0 rgba(255,255,255,.34); font-weight: 700; }
+.customer-button--orange { color: #130a02; border-color: rgba(255,221,145,.88); background: linear-gradient(135deg, #e86818, #ff9f2e 48%, #ffd166); box-shadow: 0 0 30px rgba(255,145,34,.28), inset 0 1px 0 rgba(255,255,255,.45); font-weight: 750; }
 .customer-button.is-disabled, .customer-button:disabled { opacity: .5; cursor: not-allowed; pointer-events: none; }
 .customer-menu-button { display: none; width: 44px; height: 44px; place-items: center; color: var(--cashly-cyan); border: 1px solid rgba(77,231,255,.34); border-radius: 13px; background: rgba(14,25,40,.86); }
 .customer-order-list, .customer-withdrawal-list { display: grid; gap: 17px; }
@@ -526,6 +527,35 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-account-grid p { margin: 13px 0 0; font-size: .8rem; }
 .customer-account-privacy { display: flex; align-items: center; gap: 15px; }
 .customer-account-privacy > span { font-size: 2rem; filter: drop-shadow(0 0 8px rgba(51,245,154,.4)); }
+.customer-form-card, .customer-withdraw-box, .customer-conversation { margin-bottom: 24px; padding: clamp(22px, 3vw, 34px); border-radius: 24px; }
+.customer-form-card form, .customer-withdraw-box form, .customer-reply-form { display: grid; gap: 17px; }
+.customer-form-card label, .customer-withdraw-box label, .customer-reply-form label { display: grid; gap: 8px; color: #b8c9da; font-size: .78rem; font-weight: 650; }
+.customer-form-card input, .customer-form-card select, .customer-form-card textarea, .customer-withdraw-box input, .customer-account-language select, .customer-reply-form textarea { width: 100%; min-height: 48px; padding: 11px 13px; color: #f4fbff; border: 1px solid rgba(77,231,255,.4); border-radius: 13px; outline: 0; background: rgba(5,12,22,.82); box-shadow: inset 0 0 16px rgba(53,167,255,.045); }
+.customer-form-card textarea, .customer-reply-form textarea { min-height: 120px; resize: vertical; }
+.customer-form-card input:focus, .customer-form-card select:focus, .customer-form-card textarea:focus, .customer-withdraw-box input:focus, .customer-account-language select:focus, .customer-reply-form textarea:focus { border-color: var(--cashly-cyan); box-shadow: 0 0 0 3px rgba(77,231,255,.12), 0 0 20px rgba(53,167,255,.13); }
+.customer-result { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; color: var(--cashly-warning); }
+.customer-back { margin-bottom: 18px; }
+.customer-withdraw-box > div:first-child { display: grid; gap: 7px; margin-bottom: 24px; }
+.customer-withdraw-box > div:first-child > strong { color: var(--cashly-green); font-size: 2.25rem; text-shadow: 0 0 18px rgba(51,245,154,.28); }
+.customer-withdraw-box > div:first-child small { color: #91a7bd; }
+.customer-method { display: grid; grid-template-columns: minmax(190px, 1fr) repeat(3, minmax(120px, .75fr)); gap: 13px; padding: 17px; border-radius: 18px; }
+.customer-method-toggle { align-content: center; grid-template-columns: auto 1fr; }
+.customer-method-toggle input { width: 20px; min-height: 20px; accent-color: var(--cashly-green); }
+.customer-method-toggle strong, .customer-method-toggle small { grid-column: 2; }
+.customer-method-toggle small { color: #7f96ac; font-weight: 400; }
+.customer-financial-notice { padding: 13px; color: #ffd68b; border-inline-start: 3px solid var(--cashly-gold); background: rgba(255,184,74,.055); }
+.customer-account-language form { display: flex; gap: 10px; margin-top: 14px; }
+.customer-ticket-list { display: grid; gap: 14px; }
+.customer-ticket { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 15px; padding: 19px; border-radius: 19px; }
+.customer-ticket > .app-icon { width: 34px; color: var(--cashly-cyan); filter: drop-shadow(0 0 9px rgba(77,231,255,.5)); }
+.customer-ticket span { display: grid; gap: 5px; }
+.customer-ticket small { color: #8399af; }
+.customer-messages { display: grid; gap: 13px; margin-bottom: 22px; }
+.customer-message { max-width: min(78%, 680px); padding: 14px 16px; border: 1px solid rgba(77,231,255,.25); border-radius: 17px; background: rgba(53,167,255,.07); }
+.customer-message--staff { justify-self: start; border-color: rgba(139,92,246,.45); background: rgba(139,92,246,.08); }
+.customer-message--customer { justify-self: end; border-color: rgba(51,245,154,.35); background: rgba(51,245,154,.055); }
+.customer-message p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.customer-message time { color: #738ba3; font-size: .67rem; }
 .customer-loading { min-height: 60vh; display: grid; place-items: center; align-content: center; gap: 18px; }
 .customer-loader { width: 46px; height: 46px; border: 2px solid rgba(77,231,255,.2); border-top-color: var(--cashly-cyan); border-radius: 50%; animation: customer-spin .8s linear infinite; box-shadow: 0 0 20px rgba(53,167,255,.2); }
 @keyframes customer-spin { to { transform: rotate(1turn); } }
@@ -566,6 +596,8 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .customer-metrics--four .customer-metric:last-child { grid-column: auto; }
   .customer-action-grid { grid-template-columns: 1fr; }
   .customer-withdrawal { grid-template-columns: 1fr; }
+  .customer-method { grid-template-columns: 1fr 1fr; }
+  .customer-method-toggle { grid-column: 1 / -1; }
 }
 
 @media (max-width: 520px) {
@@ -585,6 +617,9 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .customer-pagination .customer-button { min-width: 0; padding-inline: 11px; font-size: .7rem; }
   .customer-withdrawal dl { grid-template-columns: 1fr 1fr; }
   .customer-account-grid { grid-template-columns: 1fr; }
+  .customer-method { grid-template-columns: 1fr; }
+  .customer-method-toggle { grid-column: auto; }
+  .customer-message { max-width: 92%; }
   .customer-skeleton-grid { grid-template-columns: 1fr; }
   .customer-skeleton-grid span:not(:first-child) { display: none; }
 }

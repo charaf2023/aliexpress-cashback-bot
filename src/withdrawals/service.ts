@@ -45,6 +45,7 @@ export interface CreateWithdrawalRequestInput {
   destination?: WithdrawalDestination
   allocations?: readonly WithdrawalAllocationInput[]
   expectedAmountUsd?: string
+  idempotencyKey?: string
 }
 
 export interface WithdrawalAllocationInput {
@@ -351,6 +352,36 @@ function isZeroDecimal(value: string): boolean {
   return /^0+(?:\.0+)?$/.test(value.trim())
 }
 
+function normalizeCustomerIdempotencyKey(value: unknown): string | null {
+  if (value === undefined) return null
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(value)) {
+    throw new Error('idempotencyKey is invalid.')
+  }
+  return value
+}
+
+async function existingIdempotentWithdrawal(
+  userId: number,
+  idempotencyKey: string | null,
+  env: DatabaseEnv,
+): Promise<ReservationRow | null> {
+  if (!idempotencyKey) return null
+  const db = createDatabase(env)
+  const result = await db.execute<ReservationRow>(sql`
+    select request.id as withdrawal_request_id, request.status,
+      request.requested_amount_usd,
+      count(mapping.id)::integer as item_count
+    from public.withdrawal_requests request
+    left join public.withdrawal_request_items mapping
+      on mapping.withdrawal_request_id = request.id
+    where request.user_id = ${userId}
+      and request.customer_idempotency_key = ${idempotencyKey}
+    group by request.id, request.status, request.requested_amount_usd
+    limit 1
+  `)
+  return result.rows[0] ?? null
+}
+
 export async function createWithdrawalRequest(
   input: CreateWithdrawalRequestInput,
   env: WithdrawalEnv,
@@ -371,10 +402,24 @@ export async function createWithdrawalRequest(
     input.expectedAmountUsd === undefined
       ? null
       : normalizeWithdrawalExpectedAmountUsd(input.expectedAmountUsd)
+  const idempotencyKey = normalizeCustomerIdempotencyKey(input.idempotencyKey)
   const db = createDatabase(env)
   const business = await getCashbackBusinessConfig(env, db)
   const minimumUsd = business.customerMinimumWithdrawalUsd
   const minimumVersionId = business.minimumWithdrawalVersionId
+  const replay = await existingIdempotentWithdrawal(userId, idempotencyKey, env)
+  if (replay) {
+    return {
+      successful: true,
+      result: 'requested',
+      withdrawalRequestId: replay.withdrawal_request_id,
+      requestedAmountUsd: replay.requested_amount_usd,
+      reservedItemCount: replay.item_count,
+      availableUsd: '0',
+      minimumUsd,
+      remainingUsd: '0',
+    }
+  }
   const activeBeforeReservation = await hasActiveWithdrawalRequest(
     userId,
     env,
@@ -529,10 +574,12 @@ export async function createWithdrawalRequest(
           allocation_model,
           requested_amount_usd,
           payout_method,
-          minimum_withdrawal_setting_version_id
+          minimum_withdrawal_setting_version_id,
+          customer_idempotency_key
         )
         select ${userId}, 'requested', 'split',
-          guard.requested_amount_usd, 'allocations', guard.minimum_setting_version_id
+          guard.requested_amount_usd, 'allocations', guard.minimum_setting_version_id,
+          ${idempotencyKey}
         from reservation_guard guard
         returning id, status, requested_amount_usd
       ),
@@ -668,7 +715,8 @@ export async function createWithdrawalRequest(
         wallet_network,
         phone_number,
         mobile_operator,
-        minimum_withdrawal_setting_version_id
+        minimum_withdrawal_setting_version_id,
+        customer_idempotency_key
       )
       select
         ${userId},
@@ -679,7 +727,8 @@ export async function createWithdrawalRequest(
         ${destination.walletNetwork},
         ${destination.phoneNumber},
         ${destination.mobileOperator},
-        guard.minimum_setting_version_id
+        guard.minimum_setting_version_id,
+        ${idempotencyKey}
       from reservation_guard guard
       returning id, status, requested_amount_usd
     ),
@@ -731,6 +780,19 @@ export async function createWithdrawalRequest(
     `)
     }
   } catch (error) {
+    const replayAfterConflict = await existingIdempotentWithdrawal(userId, idempotencyKey, env)
+    if (replayAfterConflict) {
+      return {
+        successful: true,
+        result: 'requested',
+        withdrawalRequestId: replayAfterConflict.withdrawal_request_id,
+        requestedAmountUsd: replayAfterConflict.requested_amount_usd,
+        reservedItemCount: replayAfterConflict.item_count,
+        availableUsd: '0',
+        minimumUsd,
+        remainingUsd: '0',
+      }
+    }
     if (await hasActiveWithdrawalRequest(userId, env)) {
       const balance = await getUserUsdCashbackBalance(userId, env)
       return {

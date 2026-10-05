@@ -1,12 +1,15 @@
+import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { execute, update } = vi.hoisted(() => ({ execute: vi.fn(), update: vi.fn() }))
 vi.mock('../db/client', () => ({ createDatabase: () => ({ execute, update }) }))
 
 import {
+  createCustomerWebSupportTicket,
   deliverSupportOutbox,
   isSupportStaff,
   recordCustomerSupportMessage,
+  recordCustomerWebSupportReply,
   recordStaffSupportMessage,
 } from './service'
 import { TelegramClientError } from '../telegram/client'
@@ -40,6 +43,30 @@ describe('durable support relay', () => {
     await expect(recordStaffSupportMessage({
       topicThreadId: 501, sourceMessageId: 92, body: 'Please send a masked reference.',
     }, env)).resolves.toEqual({ ticketId: 1042, recorded: false })
+  })
+
+  it('routes Web-created tickets into the same durable Telegram topic outbox', async () => {
+    execute.mockResolvedValueOnce({ rows: [{ web_reference: '10000000-0000-4000-8000-000000000001', created: true }] })
+    await expect(createCustomerWebSupportTicket({
+      userId: 7, locale: 'ar', category: 'order', body: 'Order help', idempotencyKey: 'web_support_key_01',
+    }, env)).resolves.toEqual({ reference: '10000000-0000-4000-8000-000000000001', created: true })
+    const source = readFileSync('src/support/service.ts', 'utf8')
+    expect(source).toContain("'create_topic'")
+    expect(source).toContain("'customer_to_staff'")
+    expect(source).not.toContain('select topic_thread_id from public.support_tickets where web_reference')
+  })
+
+  it('serializes Web replies, preserves idempotent replay, and limits new bursts', async () => {
+    execute.mockResolvedValueOnce({ rows: [{ recorded: true }] })
+    await expect(recordCustomerWebSupportReply({
+      userId: 7, reference: '10000000-0000-4000-8000-000000000001',
+      body: 'Additional detail', idempotencyKey: 'web_support_reply_01',
+    }, env)).resolves.toEqual({ recorded: true })
+    const source = readFileSync('src/support/service.ts', 'utf8')
+    expect(source).toContain("hashtextextended('support-web-user:'")
+    expect(source).toContain("now() - interval '1 minute'")
+    expect(source).toContain(') < 10')
+    expect(source).toContain('existing_message as materialized')
   })
 
   it('creates a privacy-safe topic then relays to that exact topic', async () => {

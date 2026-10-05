@@ -14,6 +14,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  uuid,
 } from 'drizzle-orm/pg-core'
 
 export const adminActionsApi = pgSchema('admin_actions_api')
@@ -126,6 +127,20 @@ export const customerWebSessions = pgTable('customer_web_sessions', {
     .where(sql`${table.revokedAt} is null`),
 ])
 
+export const customerWebHandoffs = pgTable('customer_web_handoffs', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').notNull().references(() => users.id),
+  tokenHash: text('token_hash').notNull().unique(),
+  returnPath: text('return_path').default('/app').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+}, (table) => [
+  index('customer_web_handoffs_expiry_idx')
+    .on(table.expiresAt)
+    .where(sql`${table.consumedAt} is null`),
+])
+
 export const cashbackClaims = pgTable(
   'cashback_claims',
   {
@@ -134,6 +149,7 @@ export const cashbackClaims = pgTable(
     userId: integer('user_id')
       .notNull()
       .references(() => users.id),
+    webReference: uuid('web_reference').defaultRandom().notNull(),
     status: text('status').default('awaiting_order').notNull(),
     verificationExpiresAt: timestamp('verification_expires_at', {
       withTimezone: true,
@@ -388,6 +404,7 @@ export const withdrawalRequests = pgTable(
       .defaultNow()
       .notNull(),
     adminNote: text('admin_note'),
+    customerIdempotencyKey: text('customer_idempotency_key'),
   },
   (table) => [
     uniqueIndex('withdrawal_requests_active_user_unique')
@@ -400,6 +417,9 @@ export const withdrawalRequests = pgTable(
     index('withdrawal_requests_requested_at_idx').on(
       table.requestedAt,
     ),
+    uniqueIndex('withdrawal_requests_customer_idempotency_unique')
+      .on(table.userId, table.customerIdempotencyKey)
+      .where(sql`${table.customerIdempotencyKey} is not null`),
   ],
 )
 
@@ -758,6 +778,7 @@ export const supportTickets = pgTable(
   {
     id: serial('id').primaryKey(),
     userId: integer('user_id').notNull().references(() => users.id),
+    webReference: uuid('web_reference').defaultRandom().notNull(),
     category: text('category').notNull(),
     status: text('status').default('waiting_staff').notNull(),
     locale: text('locale').default('ar').notNull(),
@@ -773,6 +794,7 @@ export const supportTickets = pgTable(
     check('support_tickets_locale_valid', sql`${table.locale} in ('ar','en','fr')`),
     check('support_tickets_topic_state_valid', sql`${table.topicState} in ('pending','provisioning','ready','failed','manual_review')`),
     uniqueIndex('support_tickets_one_active_per_user').on(table.userId).where(sql`${table.status} <> 'closed'`),
+    uniqueIndex('support_tickets_web_reference_unique').on(table.webReference),
     index('support_tickets_topic_lookup_idx').on(table.topicThreadId).where(sql`${table.topicThreadId} is not null`),
   ],
 )
@@ -797,7 +819,8 @@ export const supportTicketMessages = pgTable(
     id: serial('id').primaryKey(),
     ticketId: integer('ticket_id').notNull().references(() => supportTickets.id),
     direction: text('direction').notNull(),
-    sourceMessageId: integer('source_message_id').notNull(),
+    sourceMessageId: integer('source_message_id'),
+    sourceReference: text('source_reference'),
     body: text('body').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
@@ -805,6 +828,9 @@ export const supportTicketMessages = pgTable(
     check('support_ticket_messages_direction_valid', sql`${table.direction} in ('customer_to_staff','staff_to_customer')`),
     check('support_ticket_messages_body_valid', sql`length(${table.body}) between 1 and 3000`),
     uniqueIndex('support_ticket_messages_source_unique').on(table.ticketId, table.direction, table.sourceMessageId),
+    uniqueIndex('support_ticket_messages_web_source_unique')
+      .on(table.ticketId, table.direction, table.sourceReference)
+      .where(sql`${table.sourceReference} is not null`),
     index('support_ticket_messages_ticket_idx').on(table.ticketId, table.id),
   ],
 )

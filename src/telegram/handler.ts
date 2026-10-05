@@ -36,6 +36,8 @@ import {
   type ClaimOrderResult,
 } from '../claims/service'
 import type { DatabaseEnv } from '../db/client'
+import { createCustomerWebHandoff } from '../auth/http'
+import type { CustomerAuthEnv } from '../auth/config'
 import type { WithdrawalDraft } from '../db/schema'
 import {
   findOrCreateTelegramUser,
@@ -268,7 +270,8 @@ export type TelegramHandlerEnv = TelegramEnv &
   WithdrawalEnv &
   TelegramAdminEnv &
   TelegramChannelEnv &
-  SupportEnv
+  SupportEnv &
+  CustomerAuthEnv
 
 export interface TelegramMessageTransport {
   sendMessage(
@@ -1712,6 +1715,16 @@ export async function handleTelegramUpdate(
         t(locale, 'account.available', { amount: `$${formatUsdForDisplay(balance.availableUsd)}` }),
         t(locale, 'account.withdrawals', { count: counts.withdrawalCount }),
       ].join('\n\n'), { replyMarkup: createMainReplyKeyboard(locale) })
+      if (env.CASHLY_WEB_ORIGIN?.trim()) {
+        try {
+          const handoffUrl = await createCustomerWebHandoff(telegramUser.id, env)
+          await messageTransport.sendMessage(chatId, t(locale, 'account.open_web'), {
+            replyMarkup: { inline_keyboard: [[{ text: t(locale, 'account.open_web'), url: handoffUrl }]] },
+          })
+        } catch {
+          console.error('Customer web handoff could not be created.', { error_category: 'handoff_unavailable' })
+        }
+      }
       return result('account')
     } catch {
       await messageTransport.sendMessage(chatId, t(locale, 'common.error'), {

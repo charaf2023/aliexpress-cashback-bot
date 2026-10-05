@@ -40,6 +40,8 @@ export interface CustomerAuthStore {
   }): Promise<void>
   getSession(tokenHash: string, now: Date): Promise<CustomerSessionRecord | null>
   revokeSession(tokenHash: string, now: Date): Promise<void>
+  createHandoff(input: { userId: number; tokenHash: string; returnPath: string; createdAt: Date; expiresAt: Date }): Promise<void>
+  claimHandoff(tokenHash: string, now: Date): Promise<{ userId: number; returnPath: string } | null>
 }
 
 type FlowRow = {
@@ -160,6 +162,28 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
         set revoked_at = ${now}
         where token_hash = ${tokenHash} and revoked_at is null
       `)
+    },
+    async createHandoff(input) {
+      await db.execute(sql`
+        insert into public.customer_web_handoffs(
+          user_id, token_hash, return_path, created_at, expires_at
+        ) values (
+          ${input.userId}, ${input.tokenHash}, ${input.returnPath},
+          ${input.createdAt}, ${input.expiresAt}
+        )
+      `)
+    },
+    async claimHandoff(tokenHash, now) {
+      const result = await db.execute<{ user_id: number; return_path: string }>(sql`
+        update public.customer_web_handoffs
+        set consumed_at = ${now}
+        where token_hash = ${tokenHash}
+          and consumed_at is null
+          and expires_at > ${now}
+        returning user_id, return_path
+      `)
+      const row = result.rows[0]
+      return row ? { userId: row.user_id, returnPath: row.return_path } : null
     },
   }
 }

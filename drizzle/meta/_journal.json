@@ -358,6 +358,13 @@
       "when": 1792418400000,
       "tag": "0050_customer_read_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1792422000000,
+      "tag": "0051_customer_web_actions",
+      "breakpoints": true
     }
   ]
 }

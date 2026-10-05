@@ -107,6 +107,18 @@ function makeSplitProcessingFixture(type: 'usdt_wallet' | 'mobile_topup' = 'usdt
       5.1250003, 'processing', now()
     ); commit;`)
 }
+function makeEligibleWebReplacementFixture() {
+  query("update public.withdrawal_payment_methods set enabled=true where code='usdt_wallet';")
+  makeSplitProcessingFixture()
+  query("select setval(pg_get_serial_sequence('public.withdrawal_payout_allocations','id'),(select max(id) from public.withdrawal_payout_allocations),true);")
+  expect(query(markFailedCall('replacement-failure-key-0001')).output).toBe('failed_recorded')
+  query(`insert into admin_actions_api.withdrawal_allocation_replacement_requests(
+    withdrawal_id,original_allocation_id,customer_id,exact_amount_usd,status,requested_by_actor_type,
+    requested_by_actor_reference,finance_reason,expires_at,request_reference
+  ) values(1,1,1,5.1250003,'pending_customer','cloudflare_access','fixture-finance',
+    'Eligible isolated replacement fixture',now()+interval '1 hour','web-replacement-request-0001');`)
+  return query("select web_reference::text from admin_actions_api.withdrawal_allocation_replacement_requests where request_reference='web-replacement-request-0001';").output
+}
 const fixture = `
 truncate public.users cascade;
 delete from public.affiliate_orders;
@@ -985,6 +997,45 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select count(*) from admin_actions_api.withdrawal_allocation_replacement_requests where status='pending_customer';").output).toBe('1')
     expect(query(finalizeCall()).output).toBe('conflict')
     expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+  })
+  it('replaces an eligible failed allocation through the owner-scoped Web adapter exactly once', () => {
+    const reference = makeEligibleWebReplacementFixture()
+    const methodId = query("select id from public.withdrawal_payment_methods where code='usdt_wallet';").output
+    expect(query("set role bot_replacement_actions; select web_reference::text||'|'||amount_usd::text from bot_actions_api.list_replacement_requests_for_customer_id(1); reset role;").output).toBe(`${reference}|5.1250003`)
+    expect(query("set role bot_replacement_actions; select count(*) from bot_actions_api.list_replacement_requests_for_customer_id(2); reset role;").output).toBe('0')
+    const replacementCall = `set role bot_replacement_actions; select coalesce((select result_code||'|'||resulting_state from bot_actions_api.confirm_allocation_replacement_for_customer_id(1,'${reference}'::uuid,${methodId},'{"walletAddress":"SYNTHETIC-REPLACEMENT-WALLET","walletNetwork":"TRC20"}'::jsonb,'web-replacement-key-0001')),'no_row'); reset role;`
+    expect(query(replacementCall).output).toBe('created|processing')
+    expect(query('select count(*) from public.withdrawal_payout_allocations;').output).toBe('2')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_supersessions;').output).toBe('1')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_failure_events;').output).toBe('1')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query(replacementCall).output).toBe('duplicate|processing')
+    const requestId = query(`select id from admin_actions_api.withdrawal_allocation_replacement_requests where web_reference='${reference}';`).output
+    expect(query(`set role bot_replacement_actions; select status from bot_actions_api.get_replacement_request_for_customer(${requestId},'SYNTHETIC-USER-1'); reset role;`).output).toBe('completed')
+    expect(query("set role bot_replacement_actions; select count(*) from bot_actions_api.list_replacement_requests_for_customer_id(1); reset role;").output).toBe('0')
+  })
+  it('serializes concurrent replacement confirmation in the shared authoritative state machine', async () => {
+    makeEligibleWebReplacementFixture()
+    const requestId = query("select id from admin_actions_api.withdrawal_allocation_replacement_requests where request_reference='web-replacement-request-0001';").output
+    const methodId = query("select id from public.withdrawal_payment_methods where code='usdt_wallet';").output
+    const call = `set role bot_replacement_actions; select result_code from bot_actions_api.confirm_allocation_replacement(${requestId},'SYNTHETIC-USER-1',${methodId},'{"walletAddress":"SYNTHETIC-REPLACEMENT-WALLET","walletNetwork":"TRC20"}'::jsonb,'web-replacement-race-001'); reset role;`
+    await Promise.all([concurrentQuery(call), concurrentQuery(call)])
+    expect(query('select count(*) from public.withdrawal_payout_allocations;').output).toBe('2')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_supersessions;').output).toBe('1')
+    expect(query(`set role bot_replacement_actions; select result_code from bot_actions_api.confirm_allocation_replacement(${requestId},'SYNTHETIC-USER-1',${methodId},'{"walletAddress":"SYNTHETIC-REPLACEMENT-WALLET","walletNetwork":"TRC20"}'::jsonb,'web-replacement-race-001'); reset role;`).output).toBe('duplicate')
+  })
+  it('fails closed for foreign, ineligible, disabled-method, and invalid-destination Web replacements', () => {
+    let reference = makeEligibleWebReplacementFixture()
+    const methodId = query("select id from public.withdrawal_payment_methods where code='usdt_wallet';").output
+    const call = (user:number,method:string,destination:string,key:string) => `set role bot_replacement_actions; select result_code from bot_actions_api.confirm_allocation_replacement_for_customer_id(${user},'${reference}'::uuid,${method},'${destination}'::jsonb,'${key}'); reset role;`
+    expect(query(call(2,methodId,'{"walletAddress":"SYNTHETIC-REPLACEMENT-WALLET","walletNetwork":"TRC20"}','web-replacement-foreign-01')).output).toBe('not_found')
+    expect(query(call(1,methodId,'{"walletAddress":"short","walletNetwork":"TRC20"}','web-replacement-invalid-01')).output).toBe('conflict')
+    query("update public.withdrawal_payment_methods set enabled=false where code='usdt_wallet';")
+    expect(query(call(1,methodId,'{"walletAddress":"SYNTHETIC-REPLACEMENT-WALLET","walletNetwork":"TRC20"}','web-replacement-disabled01')).output).toBe('conflict')
+    expect(query('select count(*) from public.withdrawal_payout_allocations;').output).toBe('1')
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_supersessions;').output).toBe('0')
+    query("update public.withdrawal_payment_methods set enabled=true where code='usdt_wallet'; update public.withdrawal_payout_allocations set state='processing' where id=1;")
+    expect(query(call(1,methodId,'{"walletAddress":"SYNTHETIC-REPLACEMENT-WALLET","walletNetwork":"TRC20"}','web-replacement-ineligible1')).output).toBe('conflict')
   })
   it('rolls back when the success notification cannot be enqueued', () => {
     makeFinalizationFixture()

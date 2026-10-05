@@ -4,6 +4,7 @@ import { formatUsdForDisplay } from '../cashback/balance'
 
 export interface CustomerOrderHistoryItem {
   orderId: string
+  webReference?: string
   date: string
   status:
     | 'pending'

@@ -8,13 +8,15 @@ import type {
   CustomerOrderResponseItem,
   CustomerOrdersResponse,
   CustomerOrderStatus,
+  CustomerSupportDetailResponse,
+  CustomerSupportListResponse,
   CustomerWithdrawalsResponse,
   CustomerWithdrawalStatus,
 } from './customer-app-types'
 import { normalizePublicLocale, type PublicLocale } from './i18n'
 
-export const customerAppRoutes = ['/app', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/account'] as const
-export type CustomerAppRoute = typeof customerAppRoutes[number]
+export const customerAppRoutes = ['/app', '/app/shop', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'] as const
+export type CustomerAppRoute = typeof customerAppRoutes[number] | `/app/orders/${string}` | `/app/support/${string}`
 
 function escapeHtml(value: string | number): string {
   return String(value).replace(/[&<>'"]/g, (character) => ({
@@ -24,7 +26,9 @@ function escapeHtml(value: string | number): string {
 
 export function normalizeCustomerAppRoute(pathname: string): CustomerAppRoute {
   const normalized = pathname !== '/app' && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname
-  return customerAppRoutes.includes(normalized as CustomerAppRoute) ? normalized as CustomerAppRoute : '/app'
+  if (/^\/app\/orders\/[0-9a-f-]{36}$/i.test(normalized)) return normalized as `/app/orders/${string}`
+  if (/^\/app\/support\/[0-9a-f-]{36}$/i.test(normalized)) return normalized as `/app/support/${string}`
+  return customerAppRoutes.includes(normalized as (typeof customerAppRoutes)[number]) ? normalized as CustomerAppRoute : '/app'
 }
 
 export function formatCustomerUsd(value: string): string {
@@ -37,7 +41,7 @@ export function formatCustomerUsd(value: string): string {
   return `$${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`
 }
 
-const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'shop' | 'logout' | 'menu') => {
+const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'shop' | 'support' | 'logout' | 'menu') => {
   const paths = {
     home: '<path d="M3 11.5 12 4l9 7.5v8a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
     orders: '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2z"/><path d="M8 8h8M8 12h8"/>',
@@ -45,6 +49,7 @@ const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' |
     withdrawals: '<path d="M12 3v12m0 0 5-5m-5 5-5-5M4 21h16"/>',
     account: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
     shop: '<path d="M4 8h16l-1 13H5zM8 8a4 4 0 0 1 8 0"/>',
+    support: '<path d="M4 5h16v12H8l-4 4z"/><path d="M8 9h8M8 13h5"/>',
     logout: '<path d="M10 5H5v14h5M14 8l4 4-4 4m4-4H9"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   } as const
@@ -53,10 +58,13 @@ const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' |
 
 function navigation(locale: PublicLocale, active: CustomerAppRoute): string {
   const links: Array<[CustomerAppRoute, CustomerAppTextKey, Parameters<typeof icon>[0]]> = [
-    ['/app', 'dashboard', 'home'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
-    ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/account', 'account', 'account'],
+    ['/app', 'dashboard', 'home'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
+    ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
   ]
-  return links.map(([href, key, iconName]) => `<a href="${href}" class="customer-nav-link${active === href ? ' is-active' : ''}"${active === href ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`).join('')
+  return links.map(([href, key, iconName]) => {
+    const selected = active === href || (href !== '/app' && active.startsWith(`${href}/`))
+    return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`
+  }).join('')
 }
 
 function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, preview = false): string {
@@ -116,7 +124,7 @@ function renderDashboard(locale: PublicLocale, data: CustomerDashboardResponse):
       <a class="customer-action customer-neon-card" href="/app/orders">${icon('orders')}<span><strong>${appText(locale, 'myOrders')}</strong><small>${data.counts.trackedOrderCount}</small></span><b>${appText(locale, 'view')}</b></a>
       <a class="customer-action customer-neon-card" href="/app/cashback">${icon('cashback')}<span><strong>${appText(locale, 'myCashback')}</strong><small dir="ltr">${formatCustomerUsd(data.balance.availableUsd)}</small></span><b>${appText(locale, 'view')}</b></a>
       <a class="customer-action customer-neon-card" href="/app/withdrawals">${icon('withdrawals')}<span><strong>${appText(locale, 'myWithdrawals')}</strong><small>${data.counts.withdrawalCount}</small></span><b>${appText(locale, 'view')}</b></a>
-      <a class="customer-action customer-action--shop customer-neon-card" href="${publicSiteConfig.links.bot}" target="_blank" rel="noopener noreferrer">${icon('shop')}<span><strong>${appText(locale, 'shop')}</strong><small>${appText(locale, 'shopHint')}</small></span></a>
+      <a class="customer-action customer-action--shop customer-neon-card" href="/app/shop">${icon('shop')}<span><strong>${appText(locale, 'shop')}</strong><small>${appText(locale, 'shopIntro')}</small></span></a>
     </section>`
 }
 
@@ -126,15 +134,26 @@ function orderStatus(locale: PublicLocale, status: CustomerOrderStatus): string 
 
 function renderOrder(locale: PublicLocale, order: CustomerOrderResponseItem): string {
   const summary = Object.entries(order.summary).map(([key, amount]) => amount ? `<li><span>${escapeHtml(orderStatus(locale, key === 'availableUsd' ? 'available' : key === 'withdrawalInProgressUsd' ? 'withdrawal_in_progress' : key === 'withdrawnUsd' ? 'withdrawn' : 'processing'))}</span><strong dir="ltr">${formatCustomerUsd(amount)}</strong></li>` : '').join('')
-  return `<article class="customer-order customer-neon-card"><div class="customer-order-head"><span>${icon('orders')}</span><div><h2>${appText(locale, 'order')}</h2><p>${appText(locale, 'reference')}: <b dir="ltr">${escapeHtml(order.reference)}</b></p></div><span class="customer-status customer-status-${order.status}">${escapeHtml(orderStatus(locale, order.status))}</span></div><p class="customer-order-date">${appText(locale, 'orderDate')}: ${escapeHtml(order.date)}</p>${summary ? `<ul class="customer-order-summary">${summary}</ul>` : ''}</article>`
+  const content = `<div class="customer-order-head"><span>${icon('orders')}</span><div><h2>${appText(locale, 'order')}</h2><p>${appText(locale, 'reference')}: <b dir="ltr">${escapeHtml(order.reference)}</b></p></div><span class="customer-status customer-status-${order.status}">${escapeHtml(orderStatus(locale, order.status))}</span></div><p class="customer-order-date">${appText(locale, 'orderDate')}: ${escapeHtml(order.date)}</p>${summary ? `<ul class="customer-order-summary">${summary}</ul>` : ''}`
+  return order.detailReference
+    ? `<a class="customer-order customer-neon-card" href="/app/orders/${encodeURIComponent(order.detailReference)}">${content}</a>`
+    : `<article class="customer-order customer-neon-card">${content}</article>`
 }
 
 function renderOrders(locale: PublicLocale, data: CustomerOrdersResponse): string {
   const body = data.items.length
     ? `<div class="customer-order-list">${data.items.map((item) => renderOrder(locale, item)).join('')}</div>`
-    : `<div class="customer-empty customer-neon-card">${icon('orders')}<h2>${appText(locale, 'emptyOrders')}</h2><a class="customer-button customer-button--primary" href="${publicSiteConfig.links.bot}" target="_blank" rel="noopener noreferrer">${appText(locale, 'shop')}</a></div>`
+    : `<div class="customer-empty customer-neon-card">${icon('orders')}<h2>${appText(locale, 'emptyOrders')}</h2><a class="customer-button customer-button--primary" href="/app/shop">${appText(locale, 'shop')}</a></div>`
   const pagination = data.totalPages > 1 ? `<nav class="customer-pagination" aria-label="${appText(locale, 'orders')}"><a class="customer-button customer-button--ghost${data.page <= 1 ? ' is-disabled' : ''}" href="/app/orders?page=${data.page - 1}"${data.page <= 1 ? ' aria-disabled="true"' : ''}>${appText(locale, 'previous')}</a><span>${appText(locale, 'page')} ${data.page} ${appText(locale, 'of')} ${data.totalPages}</span><a class="customer-button customer-button--ghost${data.page >= data.totalPages ? ' is-disabled' : ''}" href="/app/orders?page=${data.page + 1}"${data.page >= data.totalPages ? ' aria-disabled="true"' : ''}>${appText(locale, 'next')}</a></nav>` : ''
   return `${pageHeading(appText(locale, 'ordersTitle'), appText(locale, 'ordersIntro'))}${body}${pagination}`
+}
+
+function renderOrderDetail(locale: PublicLocale, data: CustomerOrderResponseItem): string {
+  return `${pageHeading(appText(locale, 'orderDetails'), appText(locale, 'ordersIntro'))}<a class="customer-button customer-button--ghost customer-back" href="/app/orders">${appText(locale, 'backOrders')}</a>${renderOrder(locale, { ...data, detailReference: undefined })}`
+}
+
+function renderShop(locale: PublicLocale): string {
+  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-form-card customer-neon-card"><form data-shop-form><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange" type="submit">${icon('shop')} ${appText(locale, 'createOffers')}</button></form><div class="customer-result" data-shop-result aria-live="polite"></div></section>`
 }
 
 function renderCashback(locale: PublicLocale, data: CustomerCashbackResponse): string {
@@ -148,11 +167,32 @@ function withdrawalStatus(locale: PublicLocale, status: CustomerWithdrawalStatus
 
 function renderWithdrawals(locale: PublicLocale, data: CustomerWithdrawalsResponse): string {
   const body = data.items.length ? `<div class="customer-withdrawal-list">${data.items.map((item) => `<article class="customer-withdrawal customer-neon-card"><div>${icon('withdrawals')}<strong dir="ltr">${formatCustomerUsd(item.amountUsd)}</strong></div><dl><div><dt>${appText(locale, 'status')}</dt><dd class="customer-status customer-status-${item.status}">${withdrawalStatus(locale, item.status)}</dd></div><div><dt>${appText(locale, 'method')}</dt><dd>${appText(locale, `method_${item.method}` as CustomerAppTextKey)}${item.methodContext ? ` · ${escapeHtml(item.methodContext)}` : ''}</dd></div><div><dt>${appText(locale, 'requestedDate')}</dt><dd>${escapeHtml(item.requestedDate)}</dd></div></dl></article>`).join('')}</div>` : `<div class="customer-empty customer-neon-card">${icon('withdrawals')}<h2>${appText(locale, 'emptyWithdrawals')}</h2></div>`
-  return `${pageHeading(appText(locale, 'withdrawalsTitle'), appText(locale, 'withdrawalsIntro'))}${body}<button class="customer-button customer-button--primary customer-disabled-action" type="button" disabled>${appText(locale, 'withdrawComing')}</button>`
+  const options = data.options
+  const methodCards = options?.methods.map((method) => `<fieldset class="customer-method customer-neon-card" data-method-card><label class="customer-method-toggle"><input type="checkbox" data-method-enabled value="${method.id}"><strong>${escapeHtml(method.displayName)}</strong><small>${escapeHtml(method.customerInstructions)}</small></label><label>${appText(locale, 'allocationAmount')}<input data-allocation-amount inputmode="decimal" autocomplete="off" placeholder="0.00"></label>${method.destinationType === 'usdt_wallet' ? `<label>${appText(locale, 'network')}<input data-destination="walletNetwork" maxlength="64" autocomplete="off"></label><label>${appText(locale, 'wallet')}<input data-destination="walletAddress" maxlength="256" autocomplete="off"></label>` : `<label>${appText(locale, 'phone')}<input data-destination="phoneNumber" maxlength="32" autocomplete="off"></label><label>${appText(locale, 'operator')}<input data-destination="mobileOperator" maxlength="100" autocomplete="off"></label>`}<input type="hidden" data-destination-type value="${method.destinationType}"></fieldset>`).join('') ?? ''
+  const form = options ? `<section class="customer-withdraw-box customer-neon-card"><div><h2>${appText(locale, 'requestWithdrawal')}</h2><p>${appText(locale, 'withdrawalFormIntro')}</p><strong dir="ltr">${formatCustomerUsd(options.availableUsd)}</strong><small>${appText(locale, 'minimum')}: <b dir="ltr">${formatCustomerUsd(options.minimumUsd)}</b></small></div>${options.methods.length ? `<form data-withdraw-form data-expected="${escapeHtml(options.availableUsd)}">${methodCards}<p class="customer-financial-notice">${appText(locale, 'fullBalanceNotice')}</p><button class="customer-button customer-button--orange" type="submit"${options.canRequest ? '' : ' disabled'}>${appText(locale, 'reviewWithdrawal')}</button></form>` : `<p>${appText(locale, 'noMethods')}</p>`}<div data-withdraw-result aria-live="polite"></div></section>` : ''
+  const replacementMethods = data.replacements?.methods ?? []
+  const replacements = data.replacements?.requests.map((request) => {
+    const methods = replacementMethods.map((method, index) => `<fieldset class="customer-method customer-neon-card" data-replacement-method-card><label class="customer-method-toggle"><input type="radio" name="replacement-method-${escapeHtml(request.reference)}" data-replacement-method value="${method.id}"${index === 0 ? ' checked' : ''}><strong>${escapeHtml(method.displayName)}</strong><small>${escapeHtml(method.payoutCurrency)}</small></label>${method.destinationType === 'usdt_wallet' ? `<label>${appText(locale, 'network')}<input data-replacement-destination="walletNetwork" maxlength="64" autocomplete="off"></label><label>${appText(locale, 'wallet')}<input data-replacement-destination="walletAddress" maxlength="256" autocomplete="off"></label>` : `<label>${appText(locale, 'phone')}<input data-replacement-destination="phoneNumber" maxlength="32" autocomplete="off"></label><label>${appText(locale, 'operator')}<input data-replacement-destination="mobileOperator" maxlength="100" autocomplete="off"></label>`}<input type="hidden" data-replacement-destination-type value="${method.destinationType}"></fieldset>`).join('')
+    return `<article class="customer-withdraw-box customer-neon-card"><div><h2>${appText(locale, 'replacementTitle')}</h2><p>${appText(locale, 'replacementIntro')}</p>${request.maskedDestination ? `<p><span>${appText(locale, 'replacementPrevious')}</span><br><b>${escapeHtml(request.previousMethodName ?? '')} · <span dir="ltr">${escapeHtml(request.maskedDestination)}</span></b></p>` : ''}<span>${appText(locale, 'replacementAmount')}</span><strong dir="ltr">${formatCustomerUsd(request.amountUsd)}</strong><small>${appText(locale, 'replacementExpiry')}: ${escapeHtml(new Date(request.expiresAt).toLocaleString(locale))}</small></div>${replacementMethods.length ? `<form data-replacement-form data-reference="${escapeHtml(request.reference)}" data-amount="${escapeHtml(request.amountUsd)}"><p>${appText(locale, 'replacementMethod')}</p>${methods}<button class="customer-button customer-button--orange" type="submit">${appText(locale, 'replacementConfirm')}</button></form>` : `<p>${appText(locale, 'noMethods')}</p>`}<div data-replacement-result aria-live="polite"></div></article>`
+  }).join('') ?? ''
+  return `${pageHeading(appText(locale, 'withdrawalsTitle'), appText(locale, 'withdrawalsIntro'))}${replacements}${form}${body}`
 }
 
 function renderAccount(locale: PublicLocale, data: CustomerAccountResponse): string {
-  return `${pageHeading(appText(locale, 'accountTitle'), appText(locale, 'accountIntro'))}<section class="customer-account-grid"><article class="customer-neon-card customer-account-language">${icon('account')}<span>${appText(locale, 'language')}</span><strong>${appText(locale, 'languageValue')}</strong><p>${appText(locale, 'languageNote')}</p></article><article class="customer-neon-card customer-account-stat">${icon('orders')}<span>${appText(locale, 'orderCount')}</span><strong>${data.counts.trackedOrderCount}</strong></article><article class="customer-neon-card customer-account-stat">${icon('withdrawals')}<span>${appText(locale, 'withdrawalCount')}</span><strong>${data.counts.withdrawalCount}</strong></article><article class="customer-neon-card customer-account-privacy"><span>🛡️</span><p>${appText(locale, 'noPrivateData')}</p></article></section>`
+  return `${pageHeading(appText(locale, 'accountTitle'), appText(locale, 'accountIntro'))}<section class="customer-account-grid"><article class="customer-neon-card customer-account-language">${icon('account')}<span>${appText(locale, 'language')}</span><form data-locale-form><select name="locale" aria-label="${appText(locale, 'language')}"><option value="ar"${locale === 'ar' ? ' selected' : ''}>العربية</option><option value="en"${locale === 'en' ? ' selected' : ''}>English</option><option value="fr"${locale === 'fr' ? ' selected' : ''}>Français</option></select><button class="customer-button customer-button--ghost" type="submit">${appText(locale, 'saveLanguage')}</button></form><p>${appText(locale, 'languageNote')}</p><div data-locale-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-stat">${icon('orders')}<span>${appText(locale, 'orderCount')}</span><strong>${data.counts.trackedOrderCount}</strong></article><article class="customer-neon-card customer-account-stat">${icon('withdrawals')}<span>${appText(locale, 'withdrawalCount')}</span><strong>${data.counts.withdrawalCount}</strong></article><article class="customer-neon-card customer-account-privacy"><span>🛡️</span><p>${appText(locale, 'noPrivateData')}</p></article></section>`
+}
+
+function supportStatus(locale: PublicLocale, status: string): string { return appText(locale, `support_${status}` as CustomerAppTextKey) }
+
+function renderSupport(locale: PublicLocale, data: CustomerSupportListResponse): string {
+  const tickets = data.items.length ? `<div class="customer-ticket-list">${data.items.map((ticket) => `<a class="customer-ticket customer-neon-card" href="/app/support/${encodeURIComponent(ticket.reference)}">${icon('support')}<span><strong>${appText(locale, `category_${ticket.category}` as CustomerAppTextKey)}</strong><small>${escapeHtml(new Date(ticket.updatedAt).toLocaleDateString(locale))}</small></span><b class="customer-status">${supportStatus(locale, ticket.status)}</b></a>`).join('')}</div>` : `<div class="customer-empty customer-neon-card">${icon('support')}<h2>${appText(locale, 'emptySupport')}</h2></div>`
+  return `${pageHeading(appText(locale, 'supportTitle'), appText(locale, 'supportIntro'))}<section class="customer-form-card customer-neon-card"><h2>${appText(locale, 'newTicket')}</h2><form data-support-create><label>${appText(locale, 'category')}<select name="category"><option value="order">${appText(locale, 'category_order')}</option><option value="cashback">${appText(locale, 'category_cashback')}</option><option value="withdrawal">${appText(locale, 'category_withdrawal')}</option><option value="other">${appText(locale, 'category_other')}</option></select></label><label>${appText(locale, 'message')}<textarea name="message" minlength="1" maxlength="3000" required></textarea></label><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'send')}</button></form><div data-support-result aria-live="polite"></div></section>${tickets}`
+}
+
+function renderSupportDetail(locale: PublicLocale, data: CustomerSupportDetailResponse): string {
+  const messages = data.messages.map((message) => `<article class="customer-message customer-message--${message.direction}"><strong>${message.direction === 'staff' ? 'Cashly' : appText(locale, 'account')}</strong><p>${escapeHtml(message.body)}</p><time>${escapeHtml(new Date(message.createdAt).toLocaleString(locale))}</time></article>`).join('')
+  const reply = data.ticket.status === 'closed' ? '' : `<form class="customer-reply-form" data-support-reply data-reference="${escapeHtml(data.ticket.reference)}"><label>${appText(locale, 'message')}<textarea name="message" minlength="1" maxlength="3000" required></textarea></label><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'reply')}</button></form>`
+  return `${pageHeading(appText(locale, `category_${data.ticket.category}` as CustomerAppTextKey), supportStatus(locale, data.ticket.status))}<section class="customer-conversation customer-neon-card"><div class="customer-messages">${messages}</div>${reply}<div data-support-result aria-live="polite"></div></section>`
 }
 
 function renderError(locale: PublicLocale, route: CustomerAppRoute): string {
@@ -163,19 +203,38 @@ function zeroBalance() {
   return { availableUsd: '0', processingUsd: '0', totalUsd: '0', paidUsd: '0', minimumWithdrawalUsd: '5.00', canRequestWithdrawal: false, remainingToMinimumUsd: '5.00', excludedNonUsdItemCount: 0 }
 }
 
-function previewData(route: CustomerAppRoute, locale: PublicLocale) {
+function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string | null = null) {
   if (route === '/app') return { locale, balance: zeroBalance(), counts: { trackedOrderCount: 0, withdrawalCount: 0 } }
   if (route === '/app/orders') return { items: [], page: 1, totalPages: 1, total: 0 }
   if (route === '/app/cashback') return { locale, balance: zeroBalance() }
-  if (route === '/app/withdrawals') return { locale, items: [] }
+  if (route === '/app/shop') return {}
+  if (route === '/app/withdrawals' && mode === 'replacement') return {
+    locale,
+    items: [{ amountUsd: '18.40', status: 'processing', method: 'split', methodContext: 'USDT · ••••7K9Q', requestedDate: '2026-10-04' }],
+    replacements: {
+      requests: [{ reference: '123e4567-e89b-42d3-a456-426614174000', amountUsd: '8.40', status: 'pending_customer', expiresAt: '2026-10-06T18:00:00Z', previousMethodName: 'USDT', maskedDestination: '••••7K9Q' }],
+      methods: [
+        { id: 1, code: 'usdt_wallet', displayName: 'USDT', payoutCurrency: 'USDT', destinationType: 'usdt_wallet' },
+        { id: 2, code: 'mobile_topup', displayName: locale === 'ar' ? 'تعبئة الهاتف' : locale === 'fr' ? 'Recharge mobile' : 'Mobile top-up', payoutCurrency: 'DZD', destinationType: 'mobile_topup' },
+      ],
+    },
+  }
+  if (route === '/app/withdrawals') return { locale, items: [], options: { availableUsd: '0', minimumUsd: '5.00', canRequest: false, remainingUsd: '5.00', methods: [] }, replacements: { requests: [], methods: [] } }
+  if (route === '/app/support') return { items: [] }
+  if (route.startsWith('/app/support/')) return { ticket: { reference: route.split('/').at(-1)!, category: 'order', status: 'waiting_staff', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() }, messages: [] }
+  if (route.startsWith('/app/orders/')) return { merchant: 'AliExpress', reference: '••••0000', date: '—', status: 'processing', items: [], summary: {} }
   return { locale, counts: { trackedOrderCount: 0, withdrawalCount: 0 }, cashback: zeroBalance() }
 }
 
 function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown): string {
   if (route === '/app') return renderDashboard(locale, data as CustomerDashboardResponse)
+  if (route === '/app/shop') return renderShop(locale)
   if (route === '/app/orders') return renderOrders(locale, data as CustomerOrdersResponse)
+  if (route.startsWith('/app/orders/')) return renderOrderDetail(locale, data as CustomerOrderResponseItem)
   if (route === '/app/cashback') return renderCashback(locale, data as CustomerCashbackResponse)
   if (route === '/app/withdrawals') return renderWithdrawals(locale, data as CustomerWithdrawalsResponse)
+  if (route === '/app/support') return renderSupport(locale, data as CustomerSupportListResponse)
+  if (route.startsWith('/app/support/')) return renderSupportDetail(locale, data as CustomerSupportDetailResponse)
   return renderAccount(locale, data as CustomerAccountResponse)
 }
 
@@ -190,6 +249,9 @@ export function renderCustomerAppPage(
 
 function endpointFor(route: CustomerAppRoute): string {
   if (route === '/app') return '/api/customer/dashboard'
+  if (route === '/app/shop') return '/api/customer/account'
+  if (route.startsWith('/app/orders/')) return `/api/customer/orders/${encodeURIComponent(route.slice('/app/orders/'.length))}`
+  if (route.startsWith('/app/support/')) return `/api/customer/support/${encodeURIComponent(route.slice('/app/support/'.length))}`
   const page = route === '/app/orders' ? new URLSearchParams(location.search).get('page') : null
   return `/api/customer/${route.slice('/app/'.length)}${page ? `?page=${encodeURIComponent(page)}` : ''}`
 }
@@ -202,7 +264,17 @@ function csrfCookie(): string | null {
   return null
 }
 
-function installCustomerInteractions(root: HTMLElement, rerender: () => void): void {
+async function postCustomerJson(path: string, body: object): Promise<Response> {
+  const csrf = csrfCookie()
+  if (!csrf) return new Response(null, { status: 401 })
+  return fetch(path, {
+    method: 'POST', credentials: 'same-origin', cache: 'no-store',
+    headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+    body: JSON.stringify(body),
+  })
+}
+
+function installCustomerInteractions(root: HTMLElement, rerender: () => void, locale: PublicLocale = 'ar', preview = false, replacementPreview = false): void {
   const menu = root.querySelector<HTMLButtonElement>('[data-customer-menu]')
   const mobile = root.querySelector<HTMLElement>('[data-customer-mobile-nav]')
   const close = () => {
@@ -225,13 +297,157 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void): v
   }))
   root.querySelector<HTMLElement>('[data-customer-retry]')?.addEventListener('click', rerender)
   root.querySelector<HTMLAnchorElement>('[data-customer-login][aria-disabled="true"]')?.addEventListener('click', (event) => event.preventDefault())
+  if (replacementPreview) {
+    root.querySelectorAll<HTMLFormElement>('[data-replacement-form]').forEach((form) => form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      const selected = form.querySelector<HTMLInputElement>('[data-replacement-method]:checked')
+      const card = selected?.closest<HTMLElement>('[data-replacement-method-card]')
+      const destination = [...(card?.querySelectorAll<HTMLInputElement>('[data-replacement-destination]') ?? [])].map((input) => input.value).filter(Boolean).at(-1) ?? ''
+      const method = card?.querySelector('strong')?.textContent?.trim() ?? ''
+      if (!selected || !destination || !window.confirm(`${appText(locale, 'replacementConfirm')}\n${formatCustomerUsd(form.dataset.amount ?? '')}\n${method} · ••••${destination.slice(-4)}`)) return
+      const result = form.parentElement?.querySelector<HTMLElement>('[data-replacement-result]')
+      if (result) result.textContent = appText(locale, 'replacementSuccess')
+      form.hidden = true
+    }))
+  }
+  if (!preview) {
+    root.querySelector<HTMLFormElement>('[data-shop-form]')?.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      const form = event.currentTarget as HTMLFormElement
+      const result = root.querySelector<HTMLElement>('[data-shop-result]')
+      const productUrl = new FormData(form).get('productUrl')
+      const response = await postCustomerJson('/api/customer/shop', { productUrl })
+      if (!result) return
+      if (!response.ok) { result.textContent = appText(locale, 'actionError'); return }
+      const data = await response.json() as { offers: Array<{ key: string; label: string; url: string }> }
+      result.innerHTML = data.offers.map((offer) => {
+        try {
+          const url = new URL(offer.url)
+          if (url.protocol !== 'https:' || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) return ''
+          return `<a class="customer-button customer-button--primary" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(offer.label)} · ${appText(locale, 'openOffer')}</a>`
+        } catch { return '' }
+      }).join('')
+    })
+
+    root.querySelector<HTMLFormElement>('[data-withdraw-form]')?.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      const form = event.currentTarget as HTMLFormElement
+      if (form.dataset.submitting === 'true') return
+      const draftAllocations = [...form.querySelectorAll<HTMLElement>('[data-method-card]')].flatMap((card) => {
+        const enabled = card.querySelector<HTMLInputElement>('[data-method-enabled]')
+        if (!enabled?.checked) return []
+        const destinationType = card.querySelector<HTMLInputElement>('[data-destination-type]')?.value
+        const destinationData = Object.fromEntries([...card.querySelectorAll<HTMLInputElement>('[data-destination]')].map((input) => [input.dataset.destination!, input.value]))
+        return [{
+          paymentMethodId: Number(enabled.value),
+          amountUsd: card.querySelector<HTMLInputElement>('[data-allocation-amount]')?.value ?? '',
+          destinationType,
+          destinationData,
+          methodLabel: card.querySelector('strong')?.textContent?.trim() ?? '',
+        }]
+      })
+      const expectedAmountUsd = form.dataset.expected ?? ''
+      const masked = draftAllocations.map((allocation) => {
+        const destination = Object.values(allocation.destinationData).at(-1) ?? ''
+        return `${allocation.methodLabel} · ${allocation.amountUsd} · ••••${destination.slice(-4)}`
+      }).join('\n')
+      if (!window.confirm(`${appText(locale, 'confirmWithdrawal')}\n${formatCustomerUsd(expectedAmountUsd)}\n${masked}`)) return
+      const result = root.querySelector<HTMLElement>('[data-withdraw-result]')
+      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+      form.dataset.submitting = 'true'
+      if (submit) submit.disabled = true
+      const requestKey = form.dataset.idempotencyKey ?? crypto.randomUUID()
+      form.dataset.idempotencyKey = requestKey
+      let successful = false
+      try {
+        const allocations = draftAllocations.map(({ methodLabel: _methodLabel, ...allocation }) => allocation)
+        const response = await postCustomerJson('/api/customer/withdrawals', {
+          expectedAmountUsd, allocations, idempotencyKey: requestKey, confirmed: true,
+        })
+        successful = response.ok
+        if (successful) {
+          if (result) result.textContent = appText(locale, 'withdrawalSuccess')
+          window.setTimeout(rerender, 700)
+        } else if (result) result.textContent = appText(locale, 'actionError')
+      } catch {
+        if (result) result.textContent = appText(locale, 'actionError')
+      } finally {
+        form.dataset.submitting = 'false'
+        if (!successful && submit) submit.disabled = false
+      }
+    })
+
+    root.querySelectorAll<HTMLFormElement>('[data-replacement-form]').forEach((form) => form.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      if (form.dataset.submitting === 'true') return
+      const selected = form.querySelector<HTMLInputElement>('[data-replacement-method]:checked')
+      const card = selected?.closest<HTMLElement>('[data-replacement-method-card]')
+      const destinationType = card?.querySelector<HTMLInputElement>('[data-replacement-destination-type]')?.value
+      const destinationData = Object.fromEntries([...(card?.querySelectorAll<HTMLInputElement>('[data-replacement-destination]') ?? [])].map((input) => [input.dataset.replacementDestination!, input.value]))
+      if (!selected || !card || (destinationType !== 'usdt_wallet' && destinationType !== 'mobile_topup')) return
+      const destination = Object.values(destinationData).at(-1) ?? ''
+      const method = card.querySelector('strong')?.textContent?.trim() ?? ''
+      if (!window.confirm(`${appText(locale, 'replacementConfirm')}\n${formatCustomerUsd(form.dataset.amount ?? '')}\n${method} · ••••${destination.slice(-4)}`)) return
+      const result = form.parentElement?.querySelector<HTMLElement>('[data-replacement-result]')
+      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+      form.dataset.submitting = 'true'
+      if (submit) submit.disabled = true
+      const key = form.dataset.idempotencyKey ?? crypto.randomUUID()
+      form.dataset.idempotencyKey = key
+      let successful = false
+      try {
+        const response = await postCustomerJson(`/api/customer/replacements/${encodeURIComponent(form.dataset.reference ?? '')}`, {
+          paymentMethodId: Number(selected.value), destinationType, destinationData,
+          idempotencyKey: key, confirmed: true,
+        })
+        successful = response.ok
+        if (successful) {
+          if (result) result.textContent = appText(locale, 'replacementSuccess')
+          window.setTimeout(rerender, 700)
+        } else if (result) result.textContent = response.status === 409
+          ? appText(locale, 'replacementUnavailable') : appText(locale, 'actionError')
+      } catch {
+        if (result) result.textContent = appText(locale, 'actionError')
+      } finally {
+        form.dataset.submitting = 'false'
+        if (!successful && submit) submit.disabled = false
+      }
+    }))
+
+    root.querySelector<HTMLFormElement>('[data-locale-form]')?.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      const form = event.currentTarget as HTMLFormElement
+      const response = await postCustomerJson('/api/customer/locale', { locale: new FormData(form).get('locale') })
+      if (response.ok) rerender()
+      else { const result = root.querySelector<HTMLElement>('[data-locale-result]'); if (result) result.textContent = appText(locale, 'actionError') }
+    })
+
+    const submitSupport = async (form: HTMLFormElement, path: string) => {
+      const values = new FormData(form)
+      const response = await postCustomerJson(path, {
+        ...(values.get('category') ? { category: values.get('category') } : {}),
+        message: values.get('message'), idempotencyKey: crypto.randomUUID(),
+      })
+      if (response.ok) rerender()
+      else { const result = root.querySelector<HTMLElement>('[data-support-result]'); if (result) result.textContent = appText(locale, 'actionError') }
+    }
+    root.querySelector<HTMLFormElement>('[data-support-create]')?.addEventListener('submit', (event) => {
+      event.preventDefault(); void submitSupport(event.currentTarget as HTMLFormElement, '/api/customer/support')
+    })
+    root.querySelector<HTMLFormElement>('[data-support-reply]')?.addEventListener('submit', (event) => {
+      event.preventDefault(); const form = event.currentTarget as HTMLFormElement
+      void submitSupport(form, `/api/customer/support/${encodeURIComponent(form.dataset.reference ?? '')}/messages`)
+    })
+  }
   document.onkeydown = (event) => { if (event.key === 'Escape') close() }
 }
 
 export async function initializeCustomerApp(root: HTMLElement, pathname = location.pathname): Promise<void> {
   const route = normalizeCustomerAppRoute(pathname)
   const query = new URLSearchParams(location.search)
-  const preview = import.meta.env.DEV && query.get('cashly_preview') === 'empty'
+  const previewMode = import.meta.env.DEV ? query.get('cashly_preview') : null
+  const preview = import.meta.env.DEV && (previewMode === 'empty' || previewMode === 'replacement')
+  const replacementPreview = import.meta.env.DEV && previewMode === 'replacement'
 
   const run = async () => {
     let locale: PublicLocale = preview ? normalizePublicLocale(query.get('locale')) : 'ar'
@@ -240,16 +456,16 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
     document.querySelector<HTMLMetaElement>('meta[name="robots"]')?.setAttribute('content', 'noindex,nofollow')
     document.title = `Cashly · ${appText(locale, 'appName')}`
     root.innerHTML = renderCustomerLoading(locale, route)
-    installCustomerInteractions(root, run)
+    installCustomerInteractions(root, run, locale, preview, replacementPreview)
     try {
       let data: unknown
       if (preview) {
-        data = previewData(route, locale)
+        data = previewData(route, locale, previewMode)
       } else {
         const meResponse = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
         if (meResponse.status === 401) {
           root.innerHTML = renderCustomerLogin(locale)
-          installCustomerInteractions(root, run)
+          installCustomerInteractions(root, run, locale, preview, replacementPreview)
           return
         }
         if (!meResponse.ok) throw new Error('session unavailable')
@@ -260,17 +476,25 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         const response = await fetch(endpointFor(route), { credentials: 'same-origin', cache: 'no-store' })
         if (response.status === 401) {
           root.innerHTML = renderCustomerLogin(locale)
-          installCustomerInteractions(root, run)
+          installCustomerInteractions(root, run, locale, preview, replacementPreview)
           return
         }
         if (!response.ok) throw new Error('customer read unavailable')
         data = await response.json()
+        if (route === '/app/withdrawals') {
+          const [optionsResponse, replacementsResponse] = await Promise.all([
+            fetch('/api/customer/withdrawal-options', { credentials: 'same-origin', cache: 'no-store' }),
+            fetch('/api/customer/replacements', { credentials: 'same-origin', cache: 'no-store' }),
+          ])
+          if (!optionsResponse.ok || !replacementsResponse.ok) throw new Error('withdrawal options unavailable')
+          data = { ...(data as object), options: await optionsResponse.json(), replacements: await replacementsResponse.json() }
+        }
       }
       root.innerHTML = renderCustomerAppPage(route, locale, data, preview)
-      installCustomerInteractions(root, run)
+      installCustomerInteractions(root, run, locale, preview, replacementPreview)
     } catch {
       root.innerHTML = renderError(locale, route)
-      installCustomerInteractions(root, run)
+      installCustomerInteractions(root, run, locale, preview, replacementPreview)
     }
   }
   await run()

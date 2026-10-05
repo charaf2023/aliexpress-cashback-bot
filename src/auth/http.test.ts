@@ -3,10 +3,13 @@ import type { CustomerAuthEnv } from './config'
 import { sha256Base64Url } from './crypto'
 import {
   completeTelegramWebLogin,
+  consumeCustomerWebHandoff,
+  createCustomerWebHandoff,
   customerAuthCookieNames,
   getCustomerSession,
   logoutCustomerSession,
   resolveCustomerSession,
+  resolveCustomerMutation,
   startTelegramWebLogin,
   type AuthDependencies,
 } from './http'
@@ -27,6 +30,7 @@ class FakeStore implements CustomerAuthStore {
   sessions = new Map<string, CustomerSessionRecord>()
   resolutions: number[] = []
   revoked: string[] = []
+  handoffs = new Map<string, { userId: number; returnPath: string; expiresAt: Date; consumed: boolean }>()
   conflict = false
   async cleanupExpired() {}
   async createFlow(input: Parameters<CustomerAuthStore['createFlow']>[0]) {
@@ -65,6 +69,15 @@ class FakeStore implements CustomerAuthStore {
   async revokeSession(tokenHash: string) {
     this.revoked.push(tokenHash)
     this.sessions.delete(tokenHash)
+  }
+  async createHandoff(input: Parameters<CustomerAuthStore['createHandoff']>[0]) {
+    this.handoffs.set(input.tokenHash, { userId: input.userId, returnPath: input.returnPath, expiresAt: input.expiresAt, consumed: false })
+  }
+  async claimHandoff(tokenHash: string, at: Date) {
+    const handoff = this.handoffs.get(tokenHash)
+    if (!handoff || handoff.consumed || handoff.expiresAt <= at) return null
+    handoff.consumed = true
+    return { userId: handoff.userId, returnPath: handoff.returnPath }
   }
 }
 
@@ -122,6 +135,57 @@ describe('customer web authentication HTTP foundation', () => {
     expect(store.flow?.returnPath).toBe('/')
     const authorization = new URL(response.headers.get('location')!)
     expect(authorization.searchParams.get('scope')).toBe('openid profile')
+  })
+
+  it('creates hash-only one-time handoffs and rejects replay', async () => {
+    tokens = [sessionToken]
+    const link = await createCustomerWebHandoff(7, env, '/app/orders', deps)
+    expect(link).toBe(`${origin}/auth/handoff/${sessionToken}`)
+    expect([...store.handoffs.keys()]).toEqual([await sha256Base64Url(sessionToken)])
+    expect(JSON.stringify([...store.handoffs.entries()])).not.toContain(sessionToken)
+
+    tokens = ['u'.repeat(43), 'x'.repeat(43)]
+    const first = await consumeCustomerWebHandoff(
+      new Request(link), sessionToken, env, deps,
+    )
+    expect(first.status).toBe(303)
+    expect(first.headers.get('location')).toBe(`${origin}/app/orders`)
+    expect(first.headers.get('set-cookie')).toContain(customerAuthCookieNames.session)
+    const replay = await consumeCustomerWebHandoff(new Request(link), sessionToken, env, deps)
+    expect(replay.status).toBe(400)
+  })
+
+  it('expires handoffs quickly and normalizes unsafe return paths', async () => {
+    tokens = [sessionToken]
+    const link = await createCustomerWebHandoff(7, env, 'https://attacker.invalid/steal', deps)
+    const stored = store.handoffs.get(await sha256Base64Url(sessionToken))!
+    expect(stored.returnPath).toBe('/')
+    expect(stored.expiresAt.getTime() - now.getTime()).toBe(3 * 60 * 1000)
+    stored.expiresAt = now
+    tokens = ['u'.repeat(43), 'x'.repeat(43)]
+    const expired = await consumeCustomerWebHandoff(new Request(link), sessionToken, env, deps)
+    expect(expired.status).toBe(400)
+    expect(store.sessions.size).toBe(0)
+  })
+
+  it('requires exact origin, JSON, session and matching double-submit CSRF for mutations', async () => {
+    const tokenHash = await sha256Base64Url(sessionToken)
+    store.sessions.set(tokenHash, {
+      userId: 7, locale: 'ar', csrfHash: await sha256Base64Url(csrfToken),
+      expiresAt: new Date(now.getTime() + 60_000),
+    })
+    const valid = await resolveCustomerMutation(new Request(`${origin}/api/customer/locale`, {
+      method: 'POST', headers: {
+        origin, 'content-type': 'application/json',
+        cookie: `${customerAuthCookieNames.session}=${sessionToken}; ${customerAuthCookieNames.csrf}=${csrfToken}`,
+        'x-csrf-token': csrfToken,
+      }, body: '{}',
+    }), env, deps)
+    expect(valid).toEqual({ ok: true, session: { userId: 7, locale: 'ar' } })
+    const badOrigin = await resolveCustomerMutation(new Request(`${origin}/api/customer/locale`, {
+      method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: '{}',
+    }), env, deps)
+    expect(badOrigin).toEqual({ ok: false, error: 'invalid_origin' })
   })
 
   it('rejects a callback URL outside the configured website origin', async () => {

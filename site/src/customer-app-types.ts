@@ -27,6 +27,7 @@ export type CustomerOrderStatus = 'processing' | 'available' | 'withdrawal_in_pr
 export interface CustomerOrderResponseItem {
   merchant: 'AliExpress'
   reference: string
+  detailReference?: string
   date: string
   status: CustomerOrderStatus
   items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; amountUsd?: string }>
@@ -36,6 +37,36 @@ export interface CustomerOrderResponseItem {
     withdrawalInProgressUsd?: string
     withdrawnUsd?: string
   }
+}
+
+export interface CustomerWithdrawalOptions {
+  availableUsd: string
+  minimumUsd: string
+  canRequest: boolean
+  remainingUsd: string
+  methods: Array<{
+    id: number; code: string; displayName: string; payoutCurrency: string
+    minimumAllocationUsd: string; maximumAllocationUsd: string | null
+    destinationType: 'usdt_wallet' | 'mobile_topup'; customerInstructions: string
+  }>
+}
+
+export interface CustomerReplacementOptions {
+  requests: Array<{
+    reference: string
+    amountUsd: string
+    status: 'pending_customer'
+    expiresAt: string
+    previousMethodName?: string
+    maskedDestination?: string
+  }>
+  methods: Array<{
+    id: number
+    code: string
+    displayName: string
+    payoutCurrency: string
+    destinationType: 'usdt_wallet' | 'mobile_topup'
+  }>
 }
 
 export interface CustomerOrdersResponse {
@@ -61,6 +92,8 @@ export interface CustomerWithdrawalsResponse {
     methodContext?: string
     requestedDate: string
   }>
+  options?: CustomerWithdrawalOptions
+  replacements?: CustomerReplacementOptions
 }
 
 export interface CustomerAccountResponse {
@@ -72,4 +105,16 @@ export interface CustomerAccountResponse {
 export interface CustomerMeResponse {
   authenticated: true
   locale: PublicLocale
+}
+
+export type CustomerSupportStatus = 'open' | 'waiting_customer' | 'waiting_staff' | 'closed'
+export type CustomerSupportCategory = 'order' | 'cashback' | 'withdrawal' | 'other'
+export interface CustomerSupportTicket {
+  reference: string; category: CustomerSupportCategory; status: CustomerSupportStatus
+  createdAt: string; updatedAt: string
+}
+export interface CustomerSupportListResponse { items: CustomerSupportTicket[] }
+export interface CustomerSupportDetailResponse {
+  ticket: CustomerSupportTicket
+  messages: Array<{ direction: 'customer' | 'staff'; body: string; createdAt: string }>
 }
