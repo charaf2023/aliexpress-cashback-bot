@@ -40,18 +40,29 @@ export type AffiliateEligibility =
   | { kind: 'non_affiliate' }
   | { kind: 'temporary_failure' }
 
-export async function checkAffiliateEligibility(
+export function affiliateProductDetailParameters(
   productId: string,
   env: AffiliateProductDetailEnv,
-): Promise<AffiliateEligibility> {
-  const parameters: AliExpressBusinessParameters = {
+  destinationCountryCode: string,
+): AliExpressBusinessParameters | null {
+  if (!/^[A-Z]{2}$/.test(destinationCountryCode)) return null
+  return {
     product_ids: productId,
     target_currency: 'USD',
     target_language: 'EN',
     tracking_id: env.ALIEXPRESS_TRACKING_ID?.trim() || 'bot',
-    country: 'DZ',
+    country: destinationCountryCode,
     fields: 'product_id,product_title,promotion_link,commission_rate,hot_product_commission_rate,target_sale_price,target_sale_price_currency',
   }
+}
+
+export async function checkAffiliateEligibility(
+  productId: string,
+  env: AffiliateProductDetailEnv,
+  destinationCountryCode = 'DZ',
+): Promise<AffiliateEligibility> {
+  const parameters = affiliateProductDetailParameters(productId, env, destinationCountryCode)
+  if (!parameters) return { kind: 'temporary_failure' }
 
   let result: AliExpressApiResult<AffiliateProductDetailResponse>
   try {

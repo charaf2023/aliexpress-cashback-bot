@@ -29,11 +29,13 @@ import {
 } from './customer-web/http'
 import {
   getCustomerOrderDetailHttp,
+  getCustomerCountryHttp,
   getCustomerReplacementOptionsHttp,
   getCustomerSupportDetailHttp,
   getCustomerSupportListHttp,
   getCustomerWithdrawalOptionsHttp,
   postCustomerLocale,
+  postCustomerCountry,
   postCustomerReplacement,
   postCustomerShop,
   postCustomerSupport,
@@ -68,6 +70,8 @@ app.post('/api/customer/withdrawals', (c) => postCustomerWithdrawal(c.req.raw, c
 app.get('/api/customer/replacements', (c) => getCustomerReplacementOptionsHttp(c.req.raw, c.env))
 app.post('/api/customer/replacements/:reference', (c) => postCustomerReplacement(c.req.raw, c.req.param('reference'), c.env))
 app.post('/api/customer/locale', (c) => postCustomerLocale(c.req.raw, c.env))
+app.get('/api/customer/country', (c) => getCustomerCountryHttp(c.req.raw, c.env))
+app.post('/api/customer/country', (c) => postCustomerCountry(c.req.raw, c.env))
 app.get('/api/customer/support', (c) => getCustomerSupportListHttp(c.req.raw, c.env))
 app.post('/api/customer/support', (c) => postCustomerSupport(c.req.raw, c.env))
 app.get('/api/customer/support/:reference', (c) => getCustomerSupportDetailHttp(c.req.raw, c.req.param('reference'), c.env))

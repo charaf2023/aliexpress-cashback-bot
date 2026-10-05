@@ -49,6 +49,7 @@ let operationsUpgradeAppliedFromPreviousVersion = false
 let localeUpgradeAppliedFromPreviousVersion = false
 let supportActivityUpgradeAppliedFromPreviousVersion = false
 let identityUpgradeAppliedFromPreviousVersion = false
+let destinationCountryUpgradeAppliedFromPreviousVersion = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -216,6 +217,11 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         const present=query("select (to_regclass('public.customer_identities') is not null and to_regclass('public.customer_web_sessions') is not null)::text;").output
         const backfilled=query("select count(*) from public.customer_identities ci join public.users u on u.id=ci.user_id where ci.provider='telegram' and ci.provider_user_id=u.telegram_user_id;").output
         identityUpgradeAppliedFromPreviousVersion=absent==='true'&&present==='true'&&Number(backfilled)>=1
+      }else if(entry.tag==='0052_customer_destination_country'){
+        const existingUsers=query('select count(*) from public.users;').output
+        query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+        const backfilled=query("select count(*) from public.users where destination_country_code='DZ' and destination_country_confirmed_at is not null;").output
+        destinationCountryUpgradeAppliedFromPreviousVersion=Number(existingUsers)>0&&backfilled===existingUsers
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -1652,6 +1658,26 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select resolution||'|'||user_id::text from public.resolve_verified_telegram_identity('oidc-subject-existing','3001001','updated_name');").output).toBe('existing|3001')
     expect(query("select count(*)::text||'|'||min(id)::text from public.users where telegram_user_id='3001001';").output).toBe(before)
     expect(query("select count(*) from public.customer_identities where user_id=3001 and provider='telegram' and provider_subject='oidc-subject-existing' and provider_user_id='3001001';").output).toBe('1')
+  })
+  it('preserves existing customers as confirmed DZ while new customers must confirm destination',()=>{
+    expect(destinationCountryUpgradeAppliedFromPreviousVersion).toBe(true)
+    query("insert into public.users(id,telegram_user_id) values(3052,'SYNTHETIC-NEW-COUNTRY');")
+    expect(query("select destination_country_code||'|'||(destination_country_confirmed_at is null)::text from public.users where id=3052;").output).toBe('DZ|true')
+    expect(query("update public.users set destination_country_code='fr' where id=3052;",true).status).not.toBe(0)
+    expect(query("update public.users set destination_country_code='FRA' where id=3052;",true).status).not.toBe(0)
+  })
+  it('keeps locale, destination, financial state, and historical order country independent',()=>{
+    query("insert into public.users(id,telegram_user_id) values(3052,'SYNTHETIC-COUNTRY-HISTORY');")
+    query("update public.users set locale='fr',destination_country_code='DZ',destination_country_confirmed_at=now() where id=3052;")
+    query("insert into public.cashback_claims(id,order_id,user_id,status) values(3052,'COUNTRY-HISTORY-ORDER',3052,'pending');")
+    query("insert into public.affiliate_orders(sub_order_id,order_id,tracking_id,ship_to_country,order_status) values('COUNTRY-HISTORY-SUB','COUNTRY-HISTORY-ORDER','bot','DZ','Payment Completed');")
+    const beforeFinancial=query("select count(*) from public.withdrawal_requests where user_id=3052;").output
+    query("update public.users set destination_country_code='FR' where id=3052;")
+    expect(query("select locale||'|'||destination_country_code from public.users where id=3052;").output).toBe('fr|FR')
+    expect(query("select ship_to_country from public.affiliate_orders where sub_order_id='COUNTRY-HISTORY-SUB';").output).toBe('DZ')
+    expect(query("select count(*) from public.withdrawal_requests where user_id=3052;").output).toBe(beforeFinancial)
+    query("update public.users set locale='en' where id=3052;")
+    expect(query("select locale||'|'||destination_country_code from public.users where id=3052;").output).toBe('en|FR')
   })
   it('creates one canonical customer under concurrent first Telegram web login',async()=>{
     query("select setval(pg_get_serial_sequence('public.users','id'),greatest((select coalesce(max(id),1) from public.users),1),true);")

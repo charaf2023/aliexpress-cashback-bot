@@ -78,6 +78,13 @@ describe('single-order resync service', () => {
       .toEqual(['123456789012','223456789012'])
   })
 
+  it('preserves a provider-verified non-DZ historical destination during resync', async () => {
+    const deps = dependencies()
+    deps.fetchOrder.mockResolvedValue(response([providerOrder({ ship_to_country:'FR' })]))
+    await resyncKnownOrder(input, env, deps)
+    expect(deps.complete).toHaveBeenCalledWith(expect.objectContaining({ expectedShipToCountry:'FR' }), env)
+  })
+
   it.each([
     [new AliExpressClientError('timeout','timeout'), 'PROVIDER_UNAVAILABLE'],
     [new AliExpressClientError('rate_limited','limited',429), 'RATE_LIMITED'],

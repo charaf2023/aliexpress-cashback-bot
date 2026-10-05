@@ -14,6 +14,11 @@ import type {
   CustomerWithdrawalStatus,
 } from './customer-app-types'
 import { normalizePublicLocale, type PublicLocale } from './i18n'
+import {
+  DESTINATION_COUNTRIES,
+  destinationCountryFlag,
+  destinationCountryName,
+} from '../../src/countries/catalog'
 
 export const customerAppRoutes = ['/app', '/app/shop', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'] as const
 export type CustomerAppRoute = typeof customerAppRoutes[number] | `/app/orders/${string}` | `/app/support/${string}`
@@ -179,7 +184,8 @@ function renderWithdrawals(locale: PublicLocale, data: CustomerWithdrawalsRespon
 }
 
 function renderAccount(locale: PublicLocale, data: CustomerAccountResponse): string {
-  return `${pageHeading(appText(locale, 'accountTitle'), appText(locale, 'accountIntro'))}<section class="customer-account-grid"><article class="customer-neon-card customer-account-language">${icon('account')}<span>${appText(locale, 'language')}</span><form data-locale-form><select name="locale" aria-label="${appText(locale, 'language')}"><option value="ar"${locale === 'ar' ? ' selected' : ''}>العربية</option><option value="en"${locale === 'en' ? ' selected' : ''}>English</option><option value="fr"${locale === 'fr' ? ' selected' : ''}>Français</option></select><button class="customer-button customer-button--ghost" type="submit">${appText(locale, 'saveLanguage')}</button></form><p>${appText(locale, 'languageNote')}</p><div data-locale-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-stat">${icon('orders')}<span>${appText(locale, 'orderCount')}</span><strong>${data.counts.trackedOrderCount}</strong></article><article class="customer-neon-card customer-account-stat">${icon('withdrawals')}<span>${appText(locale, 'withdrawalCount')}</span><strong>${data.counts.withdrawalCount}</strong></article><article class="customer-neon-card customer-account-privacy"><span>🛡️</span><p>${appText(locale, 'noPrivateData')}</p></article></section>`
+  const countryOptions = DESTINATION_COUNTRIES.map((country) => `<option value="${country.code}"${country.code === data.destination.code ? ' selected' : ''}${country.enabled && country.providerVerified ? '' : ' disabled'}>${destinationCountryFlag(country.code)} ${escapeHtml(destinationCountryName(country.code, locale))}${country.enabled && country.providerVerified ? '' : ` · ${escapeHtml(appText(locale, 'destinationUnavailable'))}`}</option>`).join('')
+  return `${pageHeading(appText(locale, 'accountTitle'), appText(locale, 'accountIntro'))}<section class="customer-account-grid"><article class="customer-neon-card customer-account-language">${icon('account')}<span>${appText(locale, 'language')}</span><form data-locale-form><select name="locale" aria-label="${appText(locale, 'language')}"><option value="ar"${locale === 'ar' ? ' selected' : ''}>العربية</option><option value="en"${locale === 'en' ? ' selected' : ''}>English</option><option value="fr"${locale === 'fr' ? ' selected' : ''}>Français</option></select><button class="customer-button customer-button--ghost" type="submit">${appText(locale, 'saveLanguage')}</button></form><p>${appText(locale, 'languageNote')}</p><div data-locale-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-country"><span>🌍</span><h2>${appText(locale, data.destination.confirmed ? 'destination' : 'destinationChoose')}</h2><p>${appText(locale, 'destinationNote')}</p><form data-country-form><select name="countryCode" aria-label="${appText(locale, 'destinationChoose')}">${countryOptions}</select><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'destinationSave')}</button></form><div data-country-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-stat">${icon('orders')}<span>${appText(locale, 'orderCount')}</span><strong>${data.counts.trackedOrderCount}</strong></article><article class="customer-neon-card customer-account-stat">${icon('withdrawals')}<span>${appText(locale, 'withdrawalCount')}</span><strong>${data.counts.withdrawalCount}</strong></article><article class="customer-neon-card customer-account-privacy"><span>🛡️</span><p>${appText(locale, 'noPrivateData')}</p></article></section>`
 }
 
 function supportStatus(locale: PublicLocale, status: string): string { return appText(locale, `support_${status}` as CustomerAppTextKey) }
@@ -204,7 +210,7 @@ function zeroBalance() {
 }
 
 function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string | null = null) {
-  if (route === '/app') return { locale, balance: zeroBalance(), counts: { trackedOrderCount: 0, withdrawalCount: 0 } }
+  if (route === '/app') return { locale, balance: zeroBalance(), counts: { trackedOrderCount: 0, withdrawalCount: 0 }, destination: { code: 'DZ', confirmed: true } }
   if (route === '/app/orders') return { items: [], page: 1, totalPages: 1, total: 0 }
   if (route === '/app/cashback') return { locale, balance: zeroBalance() }
   if (route === '/app/shop') return {}
@@ -223,7 +229,7 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
   if (route === '/app/support') return { items: [] }
   if (route.startsWith('/app/support/')) return { ticket: { reference: route.split('/').at(-1)!, category: 'order', status: 'waiting_staff', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() }, messages: [] }
   if (route.startsWith('/app/orders/')) return { merchant: 'AliExpress', reference: '••••0000', date: '—', status: 'processing', items: [], summary: {} }
-  return { locale, counts: { trackedOrderCount: 0, withdrawalCount: 0 }, cashback: zeroBalance() }
+  return { locale, counts: { trackedOrderCount: 0, withdrawalCount: 0 }, cashback: zeroBalance(), destination: { code: 'DZ', confirmed: true } }
 }
 
 function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown): string {
@@ -318,7 +324,15 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       const productUrl = new FormData(form).get('productUrl')
       const response = await postCustomerJson('/api/customer/shop', { productUrl })
       if (!result) return
-      if (!response.ok) { result.textContent = appText(locale, 'actionError'); return }
+      if (!response.ok) {
+        const error = await response.json().catch(() => null) as { error?: string } | null
+        result.textContent = error?.error === 'destination_required'
+          ? appText(locale, 'destinationRequired')
+          : error?.error === 'destination_unavailable'
+            ? appText(locale, 'destinationUnavailable')
+            : appText(locale, 'actionError')
+        return
+      }
       const data = await response.json() as { offers: Array<{ key: string; label: string; url: string }> }
       result.innerHTML = data.offers.map((offer) => {
         try {
@@ -422,6 +436,21 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       else { const result = root.querySelector<HTMLElement>('[data-locale-result]'); if (result) result.textContent = appText(locale, 'actionError') }
     })
 
+    root.querySelector<HTMLFormElement>('[data-country-form]')?.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      const form = event.currentTarget as HTMLFormElement
+      const response = await postCustomerJson('/api/customer/country', {
+        countryCode: new FormData(form).get('countryCode'),
+      })
+      if (response.ok) rerender()
+      else {
+        const result = root.querySelector<HTMLElement>('[data-country-result]')
+        if (result) result.textContent = response.status === 422
+          ? appText(locale, 'destinationUnavailable')
+          : appText(locale, 'actionError')
+      }
+    })
+
     const submitSupport = async (form: HTMLFormElement, path: string) => {
       const values = new FormData(form)
       const response = await postCustomerJson(path, {
@@ -473,6 +502,10 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         locale = normalizePublicLocale(me.locale)
         document.documentElement.lang = locale
         document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+        if (!me.destinationCountryConfirmed && route !== '/app/account') {
+          location.replace('/app/account?onboarding=country')
+          return
+        }
         const response = await fetch(endpointFor(route), { credentials: 'same-origin', cache: 'no-store' })
         if (response.status === 401) {
           root.innerHTML = renderCustomerLogin(locale)

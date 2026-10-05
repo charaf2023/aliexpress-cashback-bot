@@ -20,6 +20,14 @@ export interface CustomerDashboardResponse {
   locale: PublicLocale
   balance: CustomerWebBalance
   counts: CustomerWebCounts
+  destination: CustomerDestinationResponse
+}
+
+export interface CustomerDestinationResponse {
+  code: string
+  confirmed: boolean
+  providerSupported: boolean
+  confirmedAt?: string | null
 }
 
 export type CustomerOrderStatus = 'processing' | 'available' | 'withdrawal_in_progress' | 'withdrawn' | 'not_eligible' | 'mixed'
@@ -100,11 +108,14 @@ export interface CustomerAccountResponse {
   locale: PublicLocale
   counts: CustomerWebCounts
   cashback: CustomerWebBalance
+  destination: CustomerDestinationResponse
 }
 
 export interface CustomerMeResponse {
   authenticated: true
   locale: PublicLocale
+  destinationCountryCode: string
+  destinationCountryConfirmed: boolean
 }
 
 export type CustomerSupportStatus = 'open' | 'waiting_customer' | 'waiting_staff' | 'closed'

@@ -13,6 +13,8 @@ export type CustomerSessionRecord = {
   locale: CustomerLocale
   csrfHash: string
   expiresAt: Date
+  destinationCountryCode: string
+  destinationCountryConfirmed: boolean
 }
 
 export interface CustomerAuthStore {
@@ -55,6 +57,8 @@ type SessionRow = {
   locale: string
   csrf_hash: string
   expires_at: Date | string
+  destination_country_code: string
+  destination_country_confirmed_at: Date | string | null
 }
 
 function asDate(value: Date | string): Date {
@@ -140,7 +144,8 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
     },
     async getSession(tokenHash, now) {
       const result = await db.execute<SessionRow>(sql`
-        select s.user_id, u.locale, s.csrf_hash, s.expires_at
+        select s.user_id, u.locale, s.csrf_hash, s.expires_at,
+          u.destination_country_code, u.destination_country_confirmed_at
         from public.customer_web_sessions s
         join public.users u on u.id = s.user_id
         where s.token_hash = ${tokenHash}
@@ -154,6 +159,8 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
         locale: normalizeCustomerLocale(row.locale),
         csrfHash: row.csrf_hash,
         expiresAt: asDate(row.expires_at),
+        destinationCountryCode: row.destination_country_code,
+        destinationCountryConfirmed: row.destination_country_confirmed_at !== null,
       } : null
     },
     async revokeSession(tokenHash, now) {

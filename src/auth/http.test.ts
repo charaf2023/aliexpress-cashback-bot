@@ -58,6 +58,8 @@ class FakeStore implements CustomerAuthStore {
     this.sessions.set(input.tokenHash, {
       userId: input.userId,
       locale: 'ar',
+      destinationCountryCode: 'DZ',
+      destinationCountryConfirmed: true,
       csrfHash: input.csrfHash,
       expiresAt: input.expiresAt,
     })
@@ -171,7 +173,7 @@ describe('customer web authentication HTTP foundation', () => {
   it('requires exact origin, JSON, session and matching double-submit CSRF for mutations', async () => {
     const tokenHash = await sha256Base64Url(sessionToken)
     store.sessions.set(tokenHash, {
-      userId: 7, locale: 'ar', csrfHash: await sha256Base64Url(csrfToken),
+      userId: 7, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true, csrfHash: await sha256Base64Url(csrfToken),
       expiresAt: new Date(now.getTime() + 60_000),
     })
     const valid = await resolveCustomerMutation(new Request(`${origin}/api/customer/locale`, {
@@ -181,7 +183,7 @@ describe('customer web authentication HTTP foundation', () => {
         'x-csrf-token': csrfToken,
       }, body: '{}',
     }), env, deps)
-    expect(valid).toEqual({ ok: true, session: { userId: 7, locale: 'ar' } })
+    expect(valid).toEqual({ ok: true, session: { userId: 7, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true } })
     const badOrigin = await resolveCustomerMutation(new Request(`${origin}/api/customer/locale`, {
       method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' }, body: '{}',
     }), env, deps)
@@ -202,7 +204,7 @@ describe('customer web authentication HTTP foundation', () => {
     await start()
     const oldToken = 'o'.repeat(43)
     store.sessions.set(await sha256Base64Url(oldToken), {
-      userId: 7, locale: 'ar', csrfHash: await sha256Base64Url('x'.repeat(43)),
+      userId: 7, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true, csrfHash: await sha256Base64Url('x'.repeat(43)),
       expiresAt: new Date(now.getTime() + 60_000),
     })
     const response = await callback(verifier, state, `; ${customerAuthCookieNames.session}=${oldToken}`)
@@ -222,7 +224,7 @@ describe('customer web authentication HTTP foundation', () => {
       headers: { cookie: `${customerAuthCookieNames.session}=${sessionToken}` },
     }), env, deps)
     expect(me.status).toBe(200)
-    expect(await me.json()).toEqual({ authenticated: true, locale: 'ar' })
+    expect(await me.json()).toEqual({ authenticated: true, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true })
   })
 
   it('rejects callback replay, invalid state and invalid PKCE binding', async () => {
@@ -260,7 +262,7 @@ describe('customer web authentication HTTP foundation', () => {
   it('rejects tampered and expired sessions', async () => {
     const tokenHash = await sha256Base64Url(sessionToken)
     store.sessions.set(tokenHash, {
-      userId: 7, locale: 'ar', csrfHash: await sha256Base64Url(csrfToken),
+      userId: 7, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true, csrfHash: await sha256Base64Url(csrfToken),
       expiresAt: new Date(now.getTime() - 1),
     })
     const expired = await getCustomerSession(new Request(`${origin}/api/me`, {
@@ -276,19 +278,19 @@ describe('customer web authentication HTTP foundation', () => {
   it('resolves internal customer authority from the server-side session only', async () => {
     const tokenHash = await sha256Base64Url(sessionToken)
     store.sessions.set(tokenHash, {
-      userId: 71, locale: 'fr', csrfHash: await sha256Base64Url(csrfToken),
+      userId: 71, locale: 'fr', destinationCountryCode: 'DZ', destinationCountryConfirmed: true, csrfHash: await sha256Base64Url(csrfToken),
       expiresAt: new Date(now.getTime() + 60_000),
     })
     const resolution = await resolveCustomerSession(new Request(`${origin}/api/customer/dashboard`, {
       headers: { cookie: `${customerAuthCookieNames.session}=${sessionToken}` },
     }), env, deps)
-    expect(resolution).toEqual({ ok: true, session: { userId: 71, locale: 'fr' } })
+    expect(resolution).toEqual({ ok: true, session: { userId: 71, locale: 'fr', destinationCountryCode: 'DZ', destinationCountryConfirmed: true } })
   })
 
   it('requires strict Origin, JSON and double-submit CSRF before logout', async () => {
     const tokenHash = await sha256Base64Url(sessionToken)
     store.sessions.set(tokenHash, {
-      userId: 7, locale: 'ar', csrfHash: await sha256Base64Url(csrfToken),
+      userId: 7, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true, csrfHash: await sha256Base64Url(csrfToken),
       expiresAt: new Date(now.getTime() + 60_000),
     })
     const headers = {

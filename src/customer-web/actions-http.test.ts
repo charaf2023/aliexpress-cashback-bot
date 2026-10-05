@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   options: vi.fn(), withdrawal: vi.fn(), locale: vi.fn(), listSupport: vi.fn(),
   getSupport: vi.fn(), createSupport: vi.fn(), replySupport: vi.fn(),
   replacementOptions: vi.fn(), replacement: vi.fn(),
+  getCountry: vi.fn(), updateCountry: vi.fn(),
 }))
 
 vi.mock('../auth/http', () => ({
@@ -19,6 +20,8 @@ vi.mock('./actions', () => ({
   getCustomerReplacementOptions: mocks.replacementOptions,
   submitCustomerReplacement: mocks.replacement,
   updateCustomerLocale: mocks.locale,
+  getCustomerCountry: mocks.getCountry,
+  updateCustomerCountry: mocks.updateCountry,
   listCustomerWebSupport: mocks.listSupport,
   getCustomerWebSupport: mocks.getSupport,
   createCustomerWebSupport: mocks.createSupport,
@@ -28,6 +31,8 @@ vi.mock('./actions', () => ({
 import {
   getCustomerOrderDetailHttp,
   getCustomerReplacementOptionsHttp,
+  getCustomerCountryHttp,
+  postCustomerCountry,
   postCustomerLocale,
   postCustomerShop,
   postCustomerReplacement,
@@ -37,7 +42,7 @@ import {
 
 const origin = 'https://cashly.example'
 const env = { DATABASE_URL: 'unused', CASHLY_WEB_ORIGIN: origin } as never
-const session = { ok: true, session: { userId: 71, locale: 'ar' } }
+const session = { ok: true, session: { userId: 71, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true } }
 const request = (path: string, body: object) => new Request(`${origin}${path}`, {
   method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
@@ -61,6 +66,17 @@ describe('C2 customer action HTTP boundary', () => {
     const result = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
     expect(result.status).toBe(200)
     expect(mocks.shop).toHaveBeenCalledWith(71, 'https://www.aliexpress.com/item/1.html', env)
+  })
+
+  it('fails safely when destination onboarding or provider support is unavailable', async () => {
+    mocks.shop.mockRejectedValueOnce(new Error('onboarding_required'))
+    const onboarding = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
+    expect(onboarding.status).toBe(409)
+    expect(await onboarding.json()).toEqual({ error: 'destination_required' })
+    mocks.shop.mockRejectedValueOnce(new Error('unsupported'))
+    const unsupported = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
+    expect(unsupported.status).toBe(422)
+    expect(await unsupported.json()).toEqual({ error: 'destination_unavailable' })
   })
 
   it('owner-scopes opaque order lookup and returns the same response for random or foreign references', async () => {
@@ -129,5 +145,22 @@ describe('C2 customer action HTTP boundary', () => {
     const support = await postCustomerSupport(request('/api/customer/support', { category: 'order', message: 'Help', idempotencyKey: 'support_key_1234' }), env)
     expect(support.status).toBe(201)
     expect(mocks.createSupport).toHaveBeenCalledWith(expect.objectContaining({ userId: 71, locale: 'ar' }), env)
+  })
+
+  it('reads and mutates destination only for the verified session customer', async () => {
+    mocks.getCountry.mockResolvedValue({ code: 'DZ', confirmed: true, providerSupported: true })
+    expect((await getCustomerCountryHttp(new Request(`${origin}/api/customer/country`), env)).status).toBe(200)
+    expect(mocks.getCountry).toHaveBeenCalledWith(71, env)
+    mocks.updateCountry.mockResolvedValue({ code: 'FR', confirmed: true, providerSupported: true })
+    const result = await postCustomerCountry(request('/api/customer/country', { countryCode: 'FR' }), env)
+    expect(result.status).toBe(200)
+    expect(mocks.updateCountry).toHaveBeenCalledWith(71, 'FR', env)
+  })
+
+  it('rejects malformed country updates and client-selected customer authority', async () => {
+    for (const body of [{ countryCode: 'FRA' }, { countryCode: 'FR', userId: 999 }]) {
+      expect((await postCustomerCountry(request('/api/customer/country', body), env)).status).toBe(400)
+    }
+    expect(mocks.updateCountry).not.toHaveBeenCalled()
   })
 })

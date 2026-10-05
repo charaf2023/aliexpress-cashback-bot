@@ -5,6 +5,7 @@ import {
   createCustomerShoppingOffers,
   createCustomerWebSupport,
   getCustomerOrderDetail,
+  getCustomerCountry,
   getCustomerReplacementOptions,
   getCustomerWebSupport,
   getCustomerWithdrawalOptions,
@@ -13,6 +14,7 @@ import {
   submitCustomerWithdrawal,
   submitCustomerReplacement,
   updateCustomerLocale,
+  updateCustomerCountry,
   type CustomerActionEnv,
 } from './actions'
 
@@ -81,8 +83,32 @@ export async function postCustomerShop(request: Request, env: CustomerActionHttp
   } catch (error) {
     const category = error instanceof Error ? error.message : 'temporary_failure'
     if (category === 'invalid_link' || category === 'non_affiliate') return response({ error: category }, 422)
+    if (category === 'onboarding_required') return response({ error: 'destination_required' }, 409)
+    if (category === 'unsupported') return response({ error: 'destination_unavailable' }, 422)
     console.error('Customer shopping-link generation failed.', { error_category: 'affiliate_unavailable' })
     return response({ error: 'unavailable' }, 503)
+  }
+}
+
+export async function getCustomerCountryHttp(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await readContext(request, env)
+  if ('response' in context) return context.response
+  if (new URL(request.url).searchParams.size > 0) return response({ error: 'invalid_request' }, 400)
+  try { return response(await getCustomerCountry(context.session.userId, env), 200) }
+  catch { return response({ error: 'unavailable' }, 503) }
+}
+
+export async function postCustomerCountry(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+  const context = await mutationContext(request, env)
+  if ('response' in context) return context.response
+  const body = await jsonObject(request)
+  if (!body || !keysExactly(body, ['countryCode']) || typeof body.countryCode !== 'string' || !/^[A-Z]{2}$/.test(body.countryCode)) {
+    return response({ error: 'invalid_request' }, 400)
+  }
+  try { return response(await updateCustomerCountry(context.session.userId, body.countryCode, env), 200) }
+  catch (error) {
+    const category = error instanceof Error ? error.message : 'invalid'
+    return response({ error: category === 'unsupported' ? 'destination_unavailable' : 'invalid_country' }, category === 'unsupported' ? 422 : 400)
   }
 }
 

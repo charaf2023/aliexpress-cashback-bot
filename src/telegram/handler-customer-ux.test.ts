@@ -1,14 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 
-const { findUser, setLocale } = vi.hoisted(() => ({
+const { findUser, setLocale, setCountry } = vi.hoisted(() => ({
   findUser: vi.fn(),
   setLocale: vi.fn(),
+  setCountry: vi.fn(),
 }))
 
 vi.mock('../users/service', () => ({
   findOrCreateTelegramUser: findUser,
   setTelegramUserLocale: setLocale,
 }))
+vi.mock('../countries/service', async () => {
+  const actual = await vi.importActual<typeof import('../countries/service')>('../countries/service')
+  return { ...actual, setCustomerDestination: setCountry }
+})
 
 import { handleTelegramUpdate, type TelegramMessageTransport } from './handler'
 
@@ -55,6 +61,7 @@ function transport(member: unknown = { status: 'member' }) {
 beforeEach(() => {
   findUser.mockReset().mockResolvedValue({ id: 7, telegramUserId: '42', telegramUsername: 'customer', locale: 'ar', createdAt: new Date() })
   setLocale.mockReset().mockImplementation(async (_id, locale) => ({ id: 7, locale }))
+  setCountry.mockReset().mockImplementation(async (_id, code) => ({ code, confirmed: true, confirmedAt: new Date(), providerSupported: true }))
 })
 
 describe('Cashly core Telegram handler UX', () => {
@@ -115,5 +122,27 @@ describe('Cashly core Telegram handler UX', () => {
         expect.arrayContaining([{ text: '📦 My Orders' }]),
       ]) }),
     }))
+  })
+
+  it('requires only genuinely new customers to confirm the preselected DZ destination', async () => {
+    findUser.mockResolvedValue({ id: 8, telegramUserId: '42', locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmedAt: null, createdAt: new Date() })
+    const bot = transport()
+    await expect(handleTelegramUpdate(message('/start'), env, bot)).resolves.toMatchObject({ responseType: 'country_onboarding' })
+    const prompt = bot.sendMessage.mock.calls.at(-1)
+    expect(JSON.stringify(prompt?.[2])).toContain('country:set:DZ')
+    expect(bot.getChatMember).not.toHaveBeenCalled()
+  })
+
+  it('updates the canonical destination from a sender-bound safe country callback', async () => {
+    const bot = transport()
+    await expect(handleTelegramUpdate(callback('country:set:FR'), env, bot)).resolves.toMatchObject({ responseType: 'country_changed' })
+    expect(setCountry).toHaveBeenCalledWith(7, 'FR', env)
+    expect(bot.answerCallbackQuery).toHaveBeenCalledWith('callback-1')
+  })
+
+  it('passes the canonical destination to the same Telegram tracking generator', () => {
+    const source = readFileSync('src/telegram/handler.ts', 'utf8')
+    expect(source).toContain('affiliateLinkGenerator(text, env, destination.code)')
+    expect(source).not.toContain("affiliateLinkGenerator(text, env, 'DZ')")
   })
 })

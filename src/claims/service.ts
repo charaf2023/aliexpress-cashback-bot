@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { affiliateOrders, cashbackClaims } from '../db/schema'
 import {
@@ -8,6 +8,7 @@ import {
   reconcileStoredParentOrder,
   type OrderReconciliationEnv,
 } from '../orders/reconciliation'
+import { providerSupportedCountryCodes } from '../countries/catalog'
 
 export const DEFAULT_CLAIM_LOOKUP_GRACE_HOURS = 72
 const MAX_CLAIM_LOOKUP_GRACE_HOURS = 24 * 365
@@ -124,7 +125,7 @@ export async function claimOrderForUser(
         and(
           eq(affiliateOrders.orderId, normalizedOrderId),
           eq(affiliateOrders.trackingId, 'bot'),
-          eq(affiliateOrders.shipToCountry, 'DZ'),
+          inArray(affiliateOrders.shipToCountry, providerSupportedCountryCodes()),
         ),
       )
     const hasValidEligibleSubOrder = eligibleSubOrders.some(

@@ -284,7 +284,7 @@ async function currentSession(
   request: Request,
   store: CustomerAuthStore,
   now: Date,
-): Promise<{ tokenHash: string; userId: number; locale: CustomerLocale; csrfHash: string } | null> {
+): Promise<{ tokenHash: string; userId: number; locale: CustomerLocale; csrfHash: string; destinationCountryCode: string; destinationCountryConfirmed: boolean } | null> {
   const token = cookieValue(request, SESSION_COOKIE)
   if (!token) return null
   const tokenHash = await sha256Base64Url(token)
@@ -293,6 +293,8 @@ async function currentSession(
     tokenHash,
     userId: session.userId,
     locale: session.locale,
+    destinationCountryCode: session.destinationCountryCode,
+    destinationCountryConfirmed: session.destinationCountryConfirmed,
     csrfHash: session.csrfHash,
   } : null
 }
@@ -300,6 +302,8 @@ async function currentSession(
 export type CustomerSessionContext = {
   userId: number
   locale: CustomerLocale
+  destinationCountryCode: string
+  destinationCountryConfirmed: boolean
 }
 
 export type CustomerSessionResolution =
@@ -331,7 +335,7 @@ export async function resolveCustomerSession(
   try {
     const session = await currentSession(request, deps.store, deps.now())
     return session
-      ? { ok: true, session: { userId: session.userId, locale: session.locale } }
+      ? { ok: true, session: { userId: session.userId, locale: session.locale, destinationCountryCode: session.destinationCountryCode, destinationCountryConfirmed: session.destinationCountryConfirmed } }
       : { ok: false, error: 'unauthenticated' }
   } catch {
     return { ok: false, error: 'authentication_unavailable' }
@@ -365,7 +369,7 @@ export async function resolveCustomerMutation(
     if (!session || !timingSafeEqualText(await sha256Base64Url(csrfHeader), session.csrfHash)) {
       return { ok: false, error: 'unauthenticated' }
     }
-    return { ok: true, session: { userId: session.userId, locale: session.locale } }
+    return { ok: true, session: { userId: session.userId, locale: session.locale, destinationCountryCode: session.destinationCountryCode, destinationCountryConfirmed: session.destinationCountryConfirmed } }
   } catch {
     return { ok: false, error: 'authentication_unavailable' }
   }
@@ -378,7 +382,12 @@ export async function getCustomerSession(
 ): Promise<Response> {
   const resolution = await resolveCustomerSession(request, env, overrides)
   if (resolution.ok) {
-    return json({ authenticated: true, locale: resolution.session.locale }, 200)
+    return json({
+      authenticated: true,
+      locale: resolution.session.locale,
+      destinationCountryCode: resolution.session.destinationCountryCode,
+      destinationCountryConfirmed: resolution.session.destinationCountryConfirmed,
+    }, 200)
   }
   if (resolution.error === 'invalid_origin') return json({ error: resolution.error }, 403)
   if (resolution.error === 'unauthenticated') return json({ error: resolution.error }, 401)

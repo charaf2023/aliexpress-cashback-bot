@@ -43,11 +43,22 @@ describe('scheduled order synchronization shared reconciliation integration', ()
     const listOrders = vi.fn().mockResolvedValue({httpStatus:200,data:{
       aliexpress_affiliate_order_list_response:{resp_result:{resp_code:200,result:{total_page_no:1,orders:{order:[
         {order_id:'PARENT-1',sub_order_id:'SUB-1',tracking_id:'other',ship_to_country:'DZ',order_status:'Payment Completed'},
-        {order_id:'PARENT-2',sub_order_id:'SUB-2',tracking_id:'bot',ship_to_country:'FR',order_status:'Payment Completed'},
+        {order_id:'PARENT-2',sub_order_id:'SUB-2',tracking_id:'bot',ship_to_country:'ZZ',order_status:'Payment Completed'},
       ]}}}},
     }})
     const result=await syncAffiliateOrderQueries(env,[{status:'Payment Completed',timeType:'Payment Completed Time',lookbackHours:24}],{listOrders})
     expect(reconcile).not.toHaveBeenCalled()
     expect(result.eligibleRecords).toBe(0)
+  })
+
+  it('accepts a provider-verified non-DZ destination without consulting the legacy global default', async () => {
+    const listOrders = vi.fn().mockResolvedValue({httpStatus:200,data:{
+      aliexpress_affiliate_order_list_response:{resp_result:{resp_code:200,result:{total_page_no:1,orders:{order:[
+        {order_id:'PARENT-FR',sub_order_id:'SUB-FR',tracking_id:'bot',ship_to_country:'FR',order_status:'Payment Completed'},
+      ]}}}},
+    }})
+    const result=await syncAffiliateOrderQueries(env,[{status:'Payment Completed',timeType:'Payment Completed Time',lookbackHours:24}],{listOrders})
+    expect(reconcile).toHaveBeenCalledWith('PARENT-FR', [expect.objectContaining({ shipToCountry: 'FR' })], expect.any(Date), env, 'scheduled')
+    expect(result.eligibleRecords).toBe(1)
   })
 })

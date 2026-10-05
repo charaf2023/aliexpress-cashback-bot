@@ -36,6 +36,18 @@ describe('Cashly authenticated customer web app', () => {
     expect(renderCustomerLogin('en')).toContain('aria-disabled="true"')
   })
 
+  it('renders one canonical localized destination selector with Algeria first', () => {
+    const html = renderCustomerAppPage('/app/account', 'en', {
+      locale: 'en', counts: { trackedOrderCount: 0, withdrawalCount: 0 }, cashback: zeroBalance,
+      destination: { code: 'FR', confirmed: true, providerSupported: true },
+    })
+    expect(html).toContain('data-country-form')
+    expect(html.indexOf('value="DZ"')).toBeLessThan(html.indexOf('value="FR"'))
+    expect(html).toContain('value="FR" selected')
+    expect(html).toContain('Shopping and delivery destination')
+    expect(html).toContain('nationality, residence, or language')
+  })
+
   it('uses exact decimal strings rather than floating point for money display', () => {
     expect(formatCustomerUsd('9007199254740993.215')).toBe('$9007199254740993.22')
     expect(formatCustomerUsd('18.4')).toBe('$18.40')
@@ -73,6 +85,7 @@ describe('Cashly authenticated customer web app', () => {
     ].join('\n')
     expect(source).not.toMatch(/DATABASE_URL|createDatabase|drizzle|neon\(/)
     expect(source).not.toMatch(/setInterval|user_id|telegram_id|provider_subject/i)
+    expect(source).toContain("postCustomerJson('/api/customer/country'")
     expect(source).toContain("fetch('/api/me'")
     expect(source).toContain("method: 'POST'")
     expect(source).toContain("'/auth/logout'")

@@ -34,6 +34,7 @@ describe('authenticated customer web HTTP reads', () => {
   beforeEach(() => {
     observedUserIds = []
     const services: CustomerWebServiceDependencies = {
+      getDestination: async (userId) => { observedUserIds.push(userId); return { code: 'DZ', confirmed: true, confirmedAt: new Date(0), providerSupported: true } },
       getBalance: async (userId) => { observedUserIds.push(userId); return balance },
       getCounts: async (userId) => { observedUserIds.push(userId); return { trackedOrderCount: 1, withdrawalCount: 0 } },
       getOrders: async (userId, page, _locale, _env, limit) => {
@@ -43,7 +44,7 @@ describe('authenticated customer web HTTP reads', () => {
       getWithdrawals: async (userId) => { observedUserIds.push(userId); return [] },
     }
     deps = {
-      resolveSession: async () => ({ ok: true, session: { userId: 71, locale: 'fr' } }),
+      resolveSession: async () => ({ ok: true, session: { userId: 71, locale: 'fr', destinationCountryCode: 'DZ', destinationCountryConfirmed: true } }),
       services,
     }
   })
@@ -63,7 +64,7 @@ describe('authenticated customer web HTTP reads', () => {
   it('derives customer authority only from the session', async () => {
     const response = await getCustomerDashboard(new Request(`${origin}/api/customer/dashboard`), env, deps)
     expect(response.status).toBe(200)
-    expect(observedUserIds).toEqual([71, 71])
+    expect(observedUserIds).toEqual([71, 71, 71])
     expect(await response.json()).toMatchObject({ locale: 'fr', counts: { trackedOrderCount: 1 } })
     expect(response.headers.get('cache-control')).toBe('private, no-store')
   })
@@ -98,7 +99,7 @@ describe('authenticated customer web HTTP reads', () => {
       const response = await handler(new Request(`${origin}/api/customer/${paths[index]}`), env, deps)
       expect(response.status).toBe(200)
     }
-    expect(observedUserIds).toEqual([71, 71, 71, 71])
+    expect(observedUserIds).toEqual([71, 71, 71, 71, 71])
   })
 
   it('does not leak raw failures or exception text', async () => {

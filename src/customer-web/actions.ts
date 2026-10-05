@@ -1,4 +1,4 @@
-import { generateSmartAffiliateOffers, SmartAffiliateLinkError, type AffiliateLinkEnv } from '../aliexpress/affiliate-links'
+import { SmartAffiliateLinkError, type AffiliateLinkEnv } from '../aliexpress/affiliate-links'
 import { getUserUsdCashbackBalance } from '../cashback/balance'
 import type { DatabaseEnv } from '../db/client'
 import { isCustomerLocale, type CustomerLocale } from '../i18n/customer'
@@ -11,6 +11,12 @@ import {
   type SupportCategory,
 } from '../support/service'
 import { setTelegramUserLocale } from '../users/service'
+import {
+  createCustomerShoppingOffersForDestination,
+  getCustomerDestination,
+  setCustomerDestination,
+  CustomerDestinationError,
+} from '../countries/service'
 import { listEnabledPaymentMethods } from '../withdrawals/payment-methods'
 import {
   confirmReplacementForUser,
@@ -35,7 +41,7 @@ export async function createCustomerShoppingOffers(
   if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('invalid_customer')
   if (typeof productUrl !== 'string' || productUrl.length > 2048) throw new Error('invalid_link')
   try {
-    const offers = await generateSmartAffiliateOffers(productUrl, env)
+    const offers = await createCustomerShoppingOffersForDestination(userId, productUrl, env)
     return offers.map((offer) => {
       const url = new URL(offer.affiliateUrl)
       if (url.protocol !== 'https:'
@@ -46,8 +52,17 @@ export async function createCustomerShoppingOffers(
     })
   } catch (error) {
     if (error instanceof SmartAffiliateLinkError) throw new Error(error.reason)
+    if (error instanceof CustomerDestinationError) throw new Error(error.reason)
     throw new Error('temporary_failure')
   }
+}
+
+export async function getCustomerCountry(userId: number, env: CustomerActionEnv) {
+  return getCustomerDestination(userId, env)
+}
+
+export async function updateCustomerCountry(userId: number, code: unknown, env: CustomerActionEnv) {
+  return setCustomerDestination(userId, code, env)
 }
 
 export async function getCustomerOrderDetail(

@@ -13,6 +13,7 @@ import {
   type CustomerHistoryEnv,
 } from '../history/service'
 import type { CustomerLocale } from '../i18n/customer'
+import { getCustomerDestination } from '../countries/service'
 import type {
   CustomerOrderHistoryItem,
   CustomerOrderItem,
@@ -76,6 +77,7 @@ export interface CustomerWebWithdrawal {
 }
 
 export interface CustomerWebServiceDependencies {
+  getDestination(userId: number, env: CustomerWebEnv): ReturnType<typeof getCustomerDestination>
   getBalance(userId: number, env: CustomerWebEnv): Promise<UserUsdCashbackBalance>
   getCounts(userId: number, env: CustomerWebEnv): Promise<CustomerActivityCounts>
   getOrders(
@@ -93,6 +95,7 @@ export interface CustomerWebServiceDependencies {
 }
 
 const defaultDependencies: CustomerWebServiceDependencies = {
+  getDestination: getCustomerDestination,
   getBalance: getUserUsdCashbackBalance,
   getCounts: getCustomerActivityCounts,
   getOrders: listCustomerOrdersPage,
@@ -210,11 +213,12 @@ export async function getCustomerWebDashboard(
   env: CustomerWebEnv,
   dependencies: CustomerWebServiceDependencies = defaultDependencies,
 ) {
-  const [balance, counts] = await Promise.all([
+  const [balance, counts, destination] = await Promise.all([
     dependencies.getBalance(userId, env),
     dependencies.getCounts(userId, env),
+    dependencies.getDestination(userId, env),
   ])
-  return { locale, balance: safeBalance(balance), counts }
+  return { locale, balance: safeBalance(balance), counts, destination }
 }
 
 export async function getCustomerWebCashback(
@@ -254,9 +258,10 @@ export async function getCustomerWebAccount(
   env: CustomerWebEnv,
   dependencies: CustomerWebServiceDependencies = defaultDependencies,
 ) {
-  const [balance, counts] = await Promise.all([
+  const [balance, counts, destination] = await Promise.all([
     dependencies.getBalance(userId, env),
     dependencies.getCounts(userId, env),
+    dependencies.getDestination(userId, env),
   ])
-  return { locale, counts, cashback: safeBalance(balance) }
+  return { locale, counts, cashback: safeBalance(balance), destination }
 }

@@ -2,6 +2,7 @@ import { eq, sql } from 'drizzle-orm'
 import { getCashbackBusinessConfig, type CashbackBusinessEnv } from '../cashback/config'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { affiliateOrders, type NewAffiliateOrder } from '../db/schema'
+import { isProviderSupportedDestinationCountry } from '../countries/catalog'
 
 export type OrderReconciliationSource = 'scheduled' | 'manual_future'
 
@@ -82,7 +83,12 @@ export async function reconcileNormalizedParentOrders(
     throw new Error('Provider sub-orders must share the requested parent order.')
   }
   const trackingId = env.ALIEXPRESS_TRACKING_ID?.trim() || 'bot'
-  const shipToCountry = (env.ALIEXPRESS_SHIP_TO_COUNTRY?.trim() || 'DZ').toUpperCase()
+  const countries = new Set(orders.map((order) => order.shipToCountry?.trim().toUpperCase()))
+  if (countries.size !== 1) throw new Error('Provider sub-orders must share one destination country.')
+  const shipToCountry = [...countries][0]
+  if (!isProviderSupportedDestinationCountry(shipToCountry)) {
+    throw new Error('Provider order destination is not enabled for tracked shopping.')
+  }
   const db = createDatabase(env)
   const business = await getCashbackBusinessConfig(env, db)
   const shareBps = business.customerCommissionShareBps

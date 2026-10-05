@@ -530,9 +530,9 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-form-card, .customer-withdraw-box, .customer-conversation { margin-bottom: 24px; padding: clamp(22px, 3vw, 34px); border-radius: 24px; }
 .customer-form-card form, .customer-withdraw-box form, .customer-reply-form { display: grid; gap: 17px; }
 .customer-form-card label, .customer-withdraw-box label, .customer-reply-form label { display: grid; gap: 8px; color: #b8c9da; font-size: .78rem; font-weight: 650; }
-.customer-form-card input, .customer-form-card select, .customer-form-card textarea, .customer-withdraw-box input, .customer-account-language select, .customer-reply-form textarea { width: 100%; min-height: 48px; padding: 11px 13px; color: #f4fbff; border: 1px solid rgba(77,231,255,.4); border-radius: 13px; outline: 0; background: rgba(5,12,22,.82); box-shadow: inset 0 0 16px rgba(53,167,255,.045); }
+.customer-form-card input, .customer-form-card select, .customer-form-card textarea, .customer-withdraw-box input, .customer-account-language select, .customer-account-country select, .customer-reply-form textarea { width: 100%; min-height: 48px; padding: 11px 13px; color: #f4fbff; border: 1px solid rgba(77,231,255,.4); border-radius: 13px; outline: 0; background: rgba(5,12,22,.82); box-shadow: inset 0 0 16px rgba(53,167,255,.045); }
 .customer-form-card textarea, .customer-reply-form textarea { min-height: 120px; resize: vertical; }
-.customer-form-card input:focus, .customer-form-card select:focus, .customer-form-card textarea:focus, .customer-withdraw-box input:focus, .customer-account-language select:focus, .customer-reply-form textarea:focus { border-color: var(--cashly-cyan); box-shadow: 0 0 0 3px rgba(77,231,255,.12), 0 0 20px rgba(53,167,255,.13); }
+.customer-form-card input:focus, .customer-form-card select:focus, .customer-form-card textarea:focus, .customer-withdraw-box input:focus, .customer-account-language select:focus, .customer-account-country select:focus, .customer-reply-form textarea:focus { border-color: var(--cashly-cyan); box-shadow: 0 0 0 3px rgba(77,231,255,.12), 0 0 20px rgba(53,167,255,.13); }
 .customer-result { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; color: var(--cashly-warning); }
 .customer-back { margin-bottom: 18px; }
 .customer-withdraw-box > div:first-child { display: grid; gap: 7px; margin-bottom: 24px; }
@@ -544,7 +544,10 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-method-toggle strong, .customer-method-toggle small { grid-column: 2; }
 .customer-method-toggle small { color: #7f96ac; font-weight: 400; }
 .customer-financial-notice { padding: 13px; color: #ffd68b; border-inline-start: 3px solid var(--cashly-gold); background: rgba(255,184,74,.055); }
-.customer-account-language form { display: flex; gap: 10px; margin-top: 14px; }
+.customer-account-language form, .customer-account-country form { display: flex; gap: 10px; margin-top: 14px; }
+.customer-account-country { grid-column: 1 / -1; }
+.customer-account-country > span { display: block; margin-bottom: 8px; font-size: 1.8rem; filter: drop-shadow(0 0 9px rgba(77,231,255,.45)); }
+.customer-account-country h2 { margin: 0; color: var(--cashly-text); font-size: 1.05rem; }
 .customer-ticket-list { display: grid; gap: 14px; }
 .customer-ticket { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 15px; padding: 19px; border-radius: 19px; }
 .customer-ticket > .app-icon { width: 34px; color: var(--cashly-cyan); filter: drop-shadow(0 0 9px rgba(77,231,255,.5)); }
@@ -617,6 +620,7 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .customer-pagination .customer-button { min-width: 0; padding-inline: 11px; font-size: .7rem; }
   .customer-withdrawal dl { grid-template-columns: 1fr 1fr; }
   .customer-account-grid { grid-template-columns: 1fr; }
+  .customer-account-language form, .customer-account-country form { flex-direction: column; }
   .customer-method { grid-template-columns: 1fr; }
   .customer-method-toggle { grid-column: auto; }
   .customer-message { max-width: 92%; }

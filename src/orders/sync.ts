@@ -14,6 +14,7 @@ import {
   reconcileNormalizedParentOrders,
   type OrderReconciliationResult,
 } from './reconciliation'
+import { isProviderSupportedDestinationCountry } from '../countries/catalog'
 
 const ORDER_PAGE_SIZE = 50
 const MAX_LOOKBACK_HOURS = 24 * 365
@@ -280,8 +281,8 @@ async function fetchEligibleOrders(
 
       for (const order of orders) {
         const expectedTrackingId = env.ALIEXPRESS_TRACKING_ID?.trim() || 'bot'
-        const expectedCountry = (env.ALIEXPRESS_SHIP_TO_COUNTRY?.trim() || 'DZ').toUpperCase()
-        if (order.tracking_id !== expectedTrackingId || order.ship_to_country !== expectedCountry) {
+        if (order.tracking_id !== expectedTrackingId
+          || !isProviderSupportedDestinationCountry(order.ship_to_country)) {
           continue
         }
 

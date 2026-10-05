@@ -70,11 +70,14 @@ export const users = pgTable('users', {
   telegramUserId: text('telegram_user_id').notNull().unique(),
   telegramUsername: text('telegram_username'),
   locale: text('locale').default('ar').notNull(),
+  destinationCountryCode: text('destination_country_code').default('DZ').notNull(),
+  destinationCountryConfirmedAt: timestamp('destination_country_confirmed_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true })
     .defaultNow()
     .notNull(),
 }, (table) => [
   check('users_locale_valid', sql`${table.locale} in ('ar', 'en', 'fr')`),
+  check('users_destination_country_code_valid', sql`${table.destinationCountryCode} ~ '^[A-Z]{2}$'`),
 ])
 
 export const customerIdentities = pgTable(

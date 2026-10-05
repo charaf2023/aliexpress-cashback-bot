@@ -36,6 +36,17 @@ import {
   type ClaimOrderResult,
 } from '../claims/service'
 import type { DatabaseEnv } from '../db/client'
+import {
+  DEFAULT_DESTINATION_COUNTRY_CODE,
+  destinationCountryFlag,
+  destinationCountryName,
+  isProviderSupportedDestinationCountry,
+  providerSupportedCountryCodes,
+} from '../countries/catalog'
+import {
+  CustomerDestinationError,
+  setCustomerDestination,
+} from '../countries/service'
 import { createCustomerWebHandoff } from '../auth/http'
 import type { CustomerAuthEnv } from '../auth/config'
 import type { WithdrawalDraft } from '../db/schema'
@@ -297,6 +308,9 @@ export interface TelegramUpdateResult {
     | 'welcome'
     | 'help'
     | 'language'
+    | 'country_onboarding'
+    | 'country_changed'
+    | 'country_error'
     | 'membership_required'
     | 'membership_unavailable'
     | 'offers'
@@ -371,7 +385,29 @@ export interface TelegramUpdateResult {
 export type AffiliateLinkGenerator = (
   sourceUrl: string,
   env: AffiliateLinkEnv,
+  destinationCountryCode?: string,
 ) => Promise<GeneratedAffiliateLink | GeneratedAffiliateOffer[]>
+
+function createCountryKeyboard(locale: CustomerLocale): TelegramInlineKeyboardMarkup {
+  const supported = providerSupportedCountryCodes()
+  const buttons = supported.map((code) => ({
+    text: `${destinationCountryFlag(code)} ${destinationCountryName(code, locale)}`,
+    callback_data: `country:set:${code}`,
+  }))
+  const rows: TelegramInlineKeyboardMarkup['inline_keyboard'] = []
+  for (let index = 0; index < buttons.length; index += 2) rows.push(buttons.slice(index, index + 2))
+  return { inline_keyboard: rows }
+}
+
+async function sendCountryPrompt(
+  chatId: string,
+  locale: CustomerLocale,
+  transport: TelegramMessageTransport,
+): Promise<void> {
+  await transport.sendMessage(chatId, t(locale, 'country.choose'), {
+    replyMarkup: createCountryKeyboard(locale),
+  })
+}
 
 function createOfferKeyboard(
   offers: GeneratedAffiliateOffer[],
@@ -1311,6 +1347,28 @@ export async function handleTelegramUpdate(
       return result('language')
     }
 
+    const countrySelection = /^country:set:([A-Z]{2})$/.exec(callback.data)
+    if (countrySelection) {
+      await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      try {
+        const destination = await setCustomerDestination(telegramUser.id, countrySelection[1], env)
+        await messageTransport.sendMessage(chatId, t(locale, 'country.changed', {
+          country: destinationCountryName(destination.code, locale),
+        }), { replyMarkup: createMainReplyKeyboard(locale) })
+        return result('country_changed')
+      } catch (error) {
+        await messageTransport.sendMessage(chatId, t(locale,
+          error instanceof CustomerDestinationError && error.reason === 'unsupported'
+            ? 'country.unavailable' : 'common.error'))
+        return result('country_error')
+      }
+    }
+    if (callback.data === 'country:change') {
+      await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      await sendCountryPrompt(chatId, locale, messageTransport)
+      return result('country_onboarding')
+    }
+
     if (callback.data === 'membership:recheck') {
       await safelyAnswerCallbackQuery(messageTransport, callback.id)
       const blocked = await requireOfficialMembership(
@@ -1587,6 +1645,10 @@ export async function handleTelegramUpdate(
     await messageTransport.sendMessage(chatId, t(locale, 'start.welcome'), {
       replyMarkup: createMainReplyKeyboard(locale),
     })
+    if (user.destinationCountryConfirmedAt === null) {
+      await sendCountryPrompt(chatId, locale, messageTransport)
+      return result('country_onboarding')
+    }
     const blocked = await requireOfficialMembership(
       message.from.id,
       chatId,
@@ -1696,6 +1758,10 @@ export async function handleTelegramUpdate(
   }
 
   if (menuAction === 'shop') {
+    if (telegramUser.destinationCountryConfirmedAt === null) {
+      await sendCountryPrompt(chatId, locale, messageTransport)
+      return result('country_onboarding')
+    }
     await messageTransport.sendMessage(chatId, t(locale, 'shop.prompt'), {
       replyMarkup: createMainReplyKeyboard(locale),
     })
@@ -1704,9 +1770,13 @@ export async function handleTelegramUpdate(
 
   if (menuAction === 'account') {
     try {
-      const [counts, balance] = await Promise.all([
+      const [counts, balance, destination] = await Promise.all([
         getCustomerActivityCounts(telegramUser.id, env),
         balanceService(telegramUser.id, env),
+        Promise.resolve({
+          code: telegramUser.destinationCountryCode ?? DEFAULT_DESTINATION_COUNTRY_CODE,
+          confirmed: telegramUser.destinationCountryConfirmedAt !== null,
+        }),
       ])
       await messageTransport.sendMessage(chatId, [
         t(locale, 'account.title'),
@@ -1714,7 +1784,10 @@ export async function handleTelegramUpdate(
         t(locale, 'account.orders', { count: counts.trackedOrderCount }),
         t(locale, 'account.available', { amount: `$${formatUsdForDisplay(balance.availableUsd)}` }),
         t(locale, 'account.withdrawals', { count: counts.withdrawalCount }),
-      ].join('\n\n'), { replyMarkup: createMainReplyKeyboard(locale) })
+        t(locale, 'account.destination', { country: destinationCountryName(destination.code, locale) }),
+      ].join('\n\n'), { replyMarkup: {
+        inline_keyboard: [[{ text: t(locale, 'country.change'), callback_data: 'country:change' }]],
+      } })
       if (env.CASHLY_WEB_ORIGIN?.trim()) {
         try {
           const handoffUrl = await createCustomerWebHandoff(telegramUser.id, env)
@@ -1967,7 +2040,19 @@ export async function handleTelegramUpdate(
 
   if (isLinkCandidate(text)) {
     try {
-      const generated = await affiliateLinkGenerator(text, env)
+      const destination = {
+        code: telegramUser.destinationCountryCode ?? DEFAULT_DESTINATION_COUNTRY_CODE,
+        confirmed: telegramUser.destinationCountryConfirmedAt !== null,
+        providerSupported: isProviderSupportedDestinationCountry(
+          telegramUser.destinationCountryCode ?? DEFAULT_DESTINATION_COUNTRY_CODE,
+        ),
+      }
+      if (!destination.confirmed) {
+        await sendCountryPrompt(chatId, locale, messageTransport)
+        return result('country_onboarding')
+      }
+      if (!destination.providerSupported) throw new CustomerDestinationError('unsupported')
+      const generated = await affiliateLinkGenerator(text, env, destination.code)
       const offers: GeneratedAffiliateOffer[] = Array.isArray(generated)
         ? (generated as GeneratedAffiliateOffer[])
         : [{ ...generated, key: 'standard', label: '⭐ Standard Offer' }]
@@ -1976,6 +2061,11 @@ export async function handleTelegramUpdate(
       })
       return result('affiliate_link')
     } catch (error) {
+      if (error instanceof CustomerDestinationError) {
+        await messageTransport.sendMessage(chatId, t(locale,
+          error.reason === 'onboarding_required' ? 'country.choose' : 'country.unavailable'))
+        return result('affiliate_link_error')
+      }
       if (isSmartAffiliateFailure(error, 'non_affiliate')) {
         await messageTransport.sendMessage(
           chatId,

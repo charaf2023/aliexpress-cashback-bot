@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { normalizeExactDecimalResult } from '../../src/cashback/balance'
+import { providerSupportedCountryCodes } from '../../src/countries/catalog'
 import { describeWithdrawalProcessingEligibility, describeWithdrawalRejectionEligibility } from './withdrawal-read-model'
 import {
   describeAllocationReconciliation,
@@ -233,6 +234,7 @@ export async function listOrders(input: PageInput, env: AdminReadEnv): Promise<P
 
 export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
   const db = createDatabase(env)
+  const providerCountries = sql.join(providerSupportedCountryCodes().map((code) => sql`${code}`), sql`, `)
   const claimResult = await db.execute<Record<string, unknown>>(sql`
     select c.order_id, c.status, c.claimed_at, c.updated_at, u.telegram_user_id
     from cashback_claims c inner join users u on u.id = c.user_id
@@ -254,7 +256,7 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
         else 'provisional' end as financial_lock_level,
       array_remove(array[
         case when ao.order_id is distinct from c.order_id then 'Parent/sub-order relationship mismatch' end,
-        case when ao.tracking_id is distinct from 'bot' or ao.ship_to_country is distinct from ${env.ALIEXPRESS_SHIP_TO_COUNTRY ?? 'DZ'} then 'Tracking or country mismatch' end,
+        case when ao.tracking_id is distinct from 'bot' or ao.ship_to_country not in (${providerCountries}) then 'Tracking or country mismatch' end,
         case when ao.order_status='Invalid' and ci.state in ('available','reserved_for_withdrawal','paid') then 'Provider reversal requires financial reconciliation' end,
         case when ci.state in ('available','reserved_for_withdrawal','paid') and fb.id is null then 'Committed cashback is missing confirmed funding' end,
         case when ci.state='reserved_for_withdrawal' and coalesce(wr.status,'') not in ('requested','processing') then 'Reserved cashback is missing an active withdrawal' end,

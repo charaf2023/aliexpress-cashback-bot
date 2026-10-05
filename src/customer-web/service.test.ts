@@ -28,6 +28,7 @@ const balance: UserUsdCashbackBalance = {
 
 function dependencies(): CustomerWebServiceDependencies {
   return {
+    getDestination: async () => ({ code: 'DZ', confirmed: true, confirmedAt: new Date(0), providerSupported: true }),
     getBalance: async () => balance,
     getCounts: async () => ({ trackedOrderCount: 2, withdrawalCount: 1 }),
     getOrders: async (userId, page, locale, _env, limit) => ({

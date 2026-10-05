@@ -36,6 +36,18 @@ export interface AffiliatePromotionLink {
   source_value?: string
 }
 
+export function affiliateLinkBusinessParameters(
+  request: GenerateAffiliateLinksRequest,
+): AliExpressBusinessParameters {
+  const parameters: AliExpressBusinessParameters = {
+    promotion_link_type: request.promotionLinkType,
+    source_values: request.sourceValues,
+    tracking_id: request.trackingId,
+  }
+  if (request.shipToCountry) parameters.ship_to_country = request.shipToCountry
+  return parameters
+}
+
 export interface GeneratedAffiliateLink {
   affiliateUrl: string
   sourceValue: string | null
@@ -115,15 +127,7 @@ export function generateAffiliateLinks(
   env: AliExpressEnv,
   request: GenerateAffiliateLinksRequest,
 ): Promise<AliExpressApiResult<AffiliateLinkGenerateResponse>> {
-  const businessParameters: AliExpressBusinessParameters = {
-    promotion_link_type: request.promotionLinkType,
-    source_values: request.sourceValues,
-    tracking_id: request.trackingId,
-  }
-
-  if (request.shipToCountry) {
-    businessParameters.ship_to_country = request.shipToCountry
-  }
+  const businessParameters = affiliateLinkBusinessParameters(request)
 
   return callAliExpress<AffiliateLinkGenerateResponse>(
     AFFILIATE_LINK_GENERATE_METHOD,
@@ -154,6 +158,16 @@ function getAffiliateLinkSettings(env: AffiliateLinkEnv): {
   return { trackingId, shipToCountry }
 }
 
+function getAffiliateLinkSettingsForCountry(env: AffiliateLinkEnv, requestedCountry?: string) {
+  const settings = getAffiliateLinkSettings(env)
+  if (requestedCountry === undefined) return settings
+  const shipToCountry = requestedCountry.trim().toUpperCase()
+  if (!/^[A-Z]{2}$/.test(shipToCountry)) {
+    throw new AffiliateLinkGenerationError('invalid_configuration')
+  }
+  return { ...settings, shipToCountry }
+}
+
 function getPromotionLinks(
   response: AffiliateLinkGenerateResponse,
 ): AffiliatePromotionLink[] {
@@ -173,6 +187,7 @@ function getPromotionLinks(
 export async function generateAffiliateLink(
   sourceUrl: string,
   env: AffiliateLinkEnv,
+  requestedCountry?: string,
 ): Promise<GeneratedAffiliateLink> {
   const normalizedSource = extractAliExpressProduct(sourceUrl)
 
@@ -191,7 +206,7 @@ export async function generateAffiliateLink(
     throw new AffiliateLinkGenerationError('invalid_source_url')
   }
 
-  const { trackingId, shipToCountry } = getAffiliateLinkSettings(env)
+  const { trackingId, shipToCountry } = getAffiliateLinkSettingsForCountry(env, requestedCountry)
   let apiResult: AliExpressApiResult<AffiliateLinkGenerateResponse>
 
   try {
@@ -257,6 +272,7 @@ function variantSourceUrl(productId: string, sourceType: string | null): string 
 export async function generateSmartAffiliateOffers(
   sourceUrl: string,
   env: AffiliateLinkEnv,
+  destinationCountryCode?: string,
 ): Promise<GeneratedAffiliateOffer[]> {
   let resolved
   try {
@@ -268,7 +284,9 @@ export async function generateSmartAffiliateOffers(
     throw new SmartAffiliateLinkError('invalid_link')
   }
 
-  const eligibility = await checkAffiliateEligibility(resolved.productId, env)
+  const country = destinationCountryCode?.trim().toUpperCase()
+    || getAffiliateLinkSettings(env).shipToCountry
+  const eligibility = await checkAffiliateEligibility(resolved.productId, env, country)
   if (eligibility.kind === 'non_affiliate') {
     throw new SmartAffiliateLinkError('non_affiliate')
   }
@@ -282,6 +300,7 @@ export async function generateSmartAffiliateOffers(
         const link = await generateAffiliateLink(
           variantSourceUrl(resolved.productId, variant.sourceType),
           env,
+          country,
         )
         return { ...link, key: variant.key, label: variant.label }
       } catch {

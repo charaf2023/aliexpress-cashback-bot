@@ -7,6 +7,7 @@ import { AliExpressClientError, type AliExpressEnv } from '../../src/aliexpress/
 import { getCashbackBusinessConfig, type CashbackBusinessEnv } from '../../src/cashback/config'
 import { normalizeAffiliateOrderObservation } from '../../src/orders/sync'
 import type { NewAffiliateOrder } from '../../src/db/schema'
+import { isProviderSupportedDestinationCountry } from '../../src/countries/catalog'
 import { validateIdempotencyKey, validateReason } from './action-security'
 import {
   completeOrderResync,
@@ -107,9 +108,10 @@ function normalizeProviderOrders(
     throw new NormalizedProviderFailure('MALFORMED_PROVIDER_RESPONSE')
   }
   const expectedTracking = env.ALIEXPRESS_TRACKING_ID?.trim() || 'bot'
-  const expectedCountry = (env.ALIEXPRESS_SHIP_TO_COUNTRY?.trim() || 'DZ').toUpperCase()
+  const observedCountries = new Set(normalized.map((order) => order.shipToCountry?.toUpperCase()))
   if (normalized.some((order) => order.orderId !== requestedOrderId
-    || order.trackingId !== expectedTracking || order.shipToCountry?.toUpperCase() !== expectedCountry)) {
+    || order.trackingId !== expectedTracking || !isProviderSupportedDestinationCountry(order.shipToCountry))
+    || observedCountries.size !== 1) {
     throw new NormalizedProviderFailure('IDENTITY_CONFLICT')
   }
   if (new Set(normalized.map((order) => order.subOrderId)).size !== normalized.length) {
@@ -209,7 +211,7 @@ export async function resyncKnownOrder(input: {
     requestId: input.requestId,
     observedAt,
     expectedTrackingId: env.ALIEXPRESS_TRACKING_ID?.trim() || 'bot',
-    expectedShipToCountry: (env.ALIEXPRESS_SHIP_TO_COUNTRY?.trim() || 'DZ').toUpperCase(),
+    expectedShipToCountry: orders[0]!.shipToCountry!.toUpperCase(),
     customerShareBps: business.customerCommissionShareBps,
     responseHash,
     orders: normalized,
