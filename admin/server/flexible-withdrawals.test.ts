@@ -33,7 +33,9 @@ describe('Phase 3C.9 exact split withdrawal foundation',()=>{
   it('keeps full-balance reservation and exact database enforcement',()=>{
     const service=source('../../src/withdrawals/service.ts')
     const migration=source('../../drizzle/0017_flexible_withdrawal_methods.sql')
-    expect(service).toContain('allocations.allocation_total = totals.requested_amount_usd')
+    const runtimeMigration=source('../../drizzle/0053_cashly_runtime_least_privilege.sql')
+    expect(service).toContain('cashly_runtime_api.create_withdrawal_request')
+    expect(runtimeMigration).toContain('AND total=v_amount AND valid')
     expect(service).toContain("'reserved_for_withdrawal'")
     expect(migration).toContain('allocation_total IS DISTINCT FROM target_amount')
     expect(migration).toContain('UNIQUE (withdrawal_request_id, payment_method_id)')

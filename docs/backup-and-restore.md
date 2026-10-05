@@ -1,5 +1,11 @@
 # Backup and restore runbook
 
+Current schema policy: automated daily/monthly backup validation requires at
+least 49 applied migrations. The Web-activation `pre_migration` retention class
+has a distinct exact-baseline gate of 49 before migration 0049. Counts above 49
+remain valid for later daily/monthly backups; they do not satisfy that one-time
+activation baseline.
+
 Last verified: 2026-10-03T10:23:09.987Z. Financial correctness takes priority over availability. Never restore over production as a test.
 
 ## Recovery guarantees and current evidence

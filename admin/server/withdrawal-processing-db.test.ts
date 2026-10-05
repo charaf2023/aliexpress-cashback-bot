@@ -50,6 +50,8 @@ let localeUpgradeAppliedFromPreviousVersion = false
 let supportActivityUpgradeAppliedFromPreviousVersion = false
 let identityUpgradeAppliedFromPreviousVersion = false
 let destinationCountryUpgradeAppliedFromPreviousVersion = false
+let runtimeRoleBootstrapRequired = false
+let runtimeRoleUpgradeApplied = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -222,6 +224,13 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
         const backfilled=query("select count(*) from public.users where destination_country_code='DZ' and destination_country_confirmed_at is not null;").output
         destinationCountryUpgradeAppliedFromPreviousVersion=Number(existingUsers)>0&&backfilled===existingUsers
+      }else if(entry.tag==='0053_cashly_runtime_least_privilege'){
+        const migration=readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8')
+        runtimeRoleBootstrapRequired=query(migration,true).status!==0
+          && query("select (to_regnamespace('cashly_runtime_api') is null)::text;").output==='true'
+        query('create role cashly_runtime login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;')
+        query(migration)
+        runtimeRoleUpgradeApplied=query("select (to_regprocedure('cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)') is not null)::text;").output==='true'
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -236,6 +245,80 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   }, 30000)
   beforeEach(() => {
     query(fixture)
+  })
+  it('requires safe operational runtime-role bootstrap before applying 0053',()=>{
+    expect(runtimeRoleBootstrapRequired).toBe(true)
+    expect(runtimeRoleUpgradeApplied).toBe(true)
+    expect(query("select (rolcanlogin and not rolsuper and not rolcreatedb and not rolcreaterole and not rolreplication and not rolbypassrls)::text from pg_roles where rolname='cashly_runtime';").output).toBe('true')
+    expect(query("select pg_get_userbyid(proowner)||'|'||prosecdef::text||'|'||array_to_string(proconfig,',') from pg_proc where oid='cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)'::regprocedure;").output).toBe('admin_action_executor|true|search_path=pg_catalog, public, admin_actions_api')
+    expect(query("select has_function_privilege('public','cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)','EXECUTE')::text;").output).toBe('false')
+    expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)','EXECUTE')::text;").output).toBe('true')
+  })
+  it('allows required runtime reads and hardened actions while denying privileged mutation',()=>{
+    expect(query("set role cashly_runtime; select count(*) from public.users; reset role;").status).toBe(0)
+    expect(query("set role cashly_runtime; update public.users set locale='fr' where id=1; reset role;").status).toBe(0)
+    expect(query("select locale from public.users where id=1;").output).toBe('fr')
+    expect(query("set role cashly_runtime; insert into public.customer_web_sessions(user_id,token_hash,csrf_hash,expires_at) values(1,repeat('a',43),repeat('c',43),now()+interval '1 hour'); reset role;").status).toBe(0)
+    expect(query("set role cashly_runtime; insert into public.customer_oidc_flows(state_hash,verifier_hash,nonce_hash,return_path,created_at,expires_at) values(repeat('d',43),repeat('e',43),repeat('f',43),'/app',now(),now()+interval '5 minutes'); update public.customer_oidc_flows set consumed_at=now() where state_hash=repeat('d',43); delete from public.customer_oidc_flows where state_hash=repeat('d',43); reset role;").status).toBe(0)
+    expect(query("set role cashly_runtime; insert into public.customer_web_handoffs(user_id,token_hash,return_path,created_at,expires_at) values(1,repeat('g',43),'/app',now(),now()+interval '5 minutes'); update public.customer_web_handoffs set consumed_at=now() where token_hash=repeat('g',43); reset role;").status).toBe(0)
+    expect(query("select has_table_privilege('cashly_runtime','public.support_tickets','SELECT')||'|'||has_column_privilege('cashly_runtime','public.support_tickets','category','INSERT')||'|'||has_column_privilege('cashly_runtime','public.support_tickets','status','UPDATE')||'|'||has_table_privilege('cashly_runtime','public.support_tickets','DELETE');").output).toBe('true|true|true|false')
+
+    query("delete from public.withdrawal_request_items; delete from public.withdrawal_payout_allocations; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
+    const minimumVersion=query("select version_id from admin_actions_api.business_setting_current_safe where setting_code='minimum_withdrawal_usd';").output
+    const created=query(`set role cashly_runtime; select withdrawal_request_id||'|'||status||'|'||requested_amount_usd::text||'|'||item_count::text
+      from cashly_runtime_api.create_withdrawal_request(1,null,
+        '{"payoutMethod":"usdt_wallet","walletAddress":"SYNTHETIC-NOT-A-WALLET","walletNetwork":"TRC20"}'::jsonb,
+        5.1250003,'runtime-role-key-0001',${minimumVersion}); reset role;`).output
+    expect(created).toBe('1|requested|5.1250003|2')
+    expect(query("select count(*)||'|'||count(*) filter(where state='reserved_for_withdrawal') from public.cashback_items;").output).toBe('2|2')
+
+    for(const sql of [
+      "update public.cashback_items set state='paid' where id=1",
+      "update public.withdrawal_requests set requested_amount_usd=999 where id=1",
+      "update public.withdrawal_payout_allocations set state='paid' where false",
+      "update public.customer_web_sessions set user_id=2 where false",
+      "update public.customer_oidc_flows set verifier_hash='forbidden' where false",
+      "delete from public.customer_web_handoffs where false",
+      "insert into public.funding_batches(batch_reference) values('forbidden')",
+      "update admin_actions_api.business_setting_versions set numeric_value=1 where false",
+      "insert into admin_actions_api.withdrawal_allocation_replacement_requests(withdrawal_id,original_allocation_id,customer_id,exact_amount_usd,status,requested_by_actor_type,requested_by_actor_reference,finance_reason,expires_at,request_reference) values(1,1,1,1,'pending_customer','x','x','x',now(),'x')",
+      "select nextval('public.withdrawal_payout_allocations_id_seq')",
+      "insert into drizzle.__drizzle_migrations(hash,created_at) values('forbidden',0)",
+      "select * from admin_actions_api.admin_action_audit limit 1",
+      "select * from admin_actions_api.business_setting_versions limit 1",
+      "alter table public.users add column forbidden integer",
+      "drop table public.funding_batches",
+      "create role forbidden_runtime_child",
+      "alter role cashly_runtime createdb",
+    ]) expect(query('set role cashly_runtime;'+sql+'; reset role;',true).status,sql).not.toBe(0)
+    query('set role cashly_runtime; grant select on public.users to public; reset role;',true)
+    expect(query("select has_table_privilege('public','public.users','SELECT')::text;").output).toBe('false')
+  })
+  it('preserves the narrow replacement-role and sequence boundary',()=>{
+    expect(query("select has_function_privilege('bot_replacement_actions','bot_actions_api.confirm_allocation_replacement_for_customer_id(integer,uuid,integer,jsonb,text)','EXECUTE')::text;").output).toBe('true')
+    expect(query("select has_table_privilege('bot_replacement_actions','public.withdrawal_payout_allocations','INSERT,UPDATE,DELETE')::text;").output).toBe('false')
+    expect(query("select has_sequence_privilege('bot_replacement_actions','public.withdrawal_payout_allocations_id_seq','USAGE')::text;").output).toBe('false')
+    expect(query("select has_sequence_privilege('admin_action_executor','public.withdrawal_payout_allocations_id_seq','USAGE')::text;").output).toBe('true')
+  })
+  it('finds zero SECURITY DEFINER owner, search-path, or PUBLIC-execution deviations',()=>{
+    const deviations=query(`select coalesce(string_agg(
+        n.nspname||'.'||p.proname||':owner_login='||owner_role.rolcanlogin::text
+        ||':fixed_path='||(exists(select 1 from unnest(coalesce(p.proconfig,array[]::text[])) setting where setting like 'search_path=%'))::text
+        ||':public_execute='||coalesce((select bool_or(x.privilege_type='EXECUTE')
+          from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x where x.grantee=0),false)::text,
+        ',' order by n.nspname,p.proname),'') from pg_proc p
+      join pg_namespace n on n.oid=p.pronamespace
+      join pg_roles owner_role on owner_role.oid=p.proowner
+      where p.prosecdef and n.nspname in (
+        'public','admin_actions_api','order_reconciliation_api','operations_api',
+        'bot_actions_api','cashly_runtime_api'
+      ) and (
+        owner_role.rolcanlogin
+        or not exists(select 1 from unnest(coalesce(p.proconfig,array[]::text[])) setting where setting like 'search_path=%')
+        or coalesce((select bool_or(x.privilege_type='EXECUTE')
+          from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) x where x.grantee=0),false)
+      );`).output
+    expect(deviations).toBe('')
   })
   it('executes the scheduled-work and empty-notification fast paths against PostgreSQL', async () => {
     await expect(inspectScheduledOrderWork({ DATABASE_URL: 'never-used' }))

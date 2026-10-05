@@ -30,7 +30,8 @@ jobs:
     timeout-minutes: 30
     env:
       AGE_RECIPIENT: age1zr9xnm0589kumwvaekv5mxld2pa3ym9q0aydjjaelnaucpw4jpdqcz3uqe
-      EXPECTED_MIN_MIGRATIONS: "47"
+      EXPECTED_MIN_MIGRATIONS: "49"
+      EXPECTED_PRE_MIGRATION_BASELINE: "49"
       DATABASE_URL: ${{ secrets.PRODUCTION_DATABASE_URL }}
 
     steps:
@@ -194,7 +195,11 @@ jobs:
           rm -f "$BACKUP_DIR/postgres.env"
 
           jq -e --argjson minimum "$EXPECTED_MIN_MIGRATIONS" \
-            '.migration_count >= $minimum and (.counts | type == "object")' \
+            --argjson pre_migration_baseline "$EXPECTED_PRE_MIGRATION_BASELINE" \
+            --arg backup_kind "$BACKUP_KIND" \
+            '.migration_count >= $minimum
+              and ($backup_kind != "pre_migration" or .migration_count == $pre_migration_baseline)
+              and (.counts | type == "object")' \
             "$BACKUP_DIR/manifest.json" > /dev/null
 
       - name: Encrypt and checksum before upload

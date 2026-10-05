@@ -372,6 +372,13 @@
       "when": 1792508400000,
       "tag": "0052_customer_destination_country",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1792594800000,
+      "tag": "0053_cashly_runtime_least_privilege",
+      "breakpoints": true
     }
   ]
 }
