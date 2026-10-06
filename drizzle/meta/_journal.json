@@ -379,6 +379,13 @@
       "when": 1792594800000,
       "tag": "0053_cashly_runtime_least_privilege",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1792681200000,
+      "tag": "0054_google_cross_provider_identity",
+      "breakpoints": true
     }
   ]
 }

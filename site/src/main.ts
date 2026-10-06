@@ -4,7 +4,7 @@ import { normalizePublicLocale, publicText, type PublicLocale } from './i18n'
 import { renderHomepage } from './homepage'
 import { normalizePublicPath, type PublicRoute } from './public-pages-content'
 import { metadataForRoute, renderPublicPage } from './public-pages'
-import { initializeCustomerApp } from './customer-app'
+import { initializeCustomerApp, initializeIdentityDecision } from './customer-app'
 
 const storageKey = 'cashly_public_locale'
 const rootElement = document.querySelector<HTMLElement>('#app')
@@ -113,7 +113,9 @@ function render(locale: PublicLocale): void {
   installRevealMotion()
 }
 
-if (location.pathname === '/app' || location.pathname.startsWith('/app/')) {
+if (location.pathname.startsWith('/auth/identity/')) {
+  void initializeIdentityDecision(root)
+} else if (location.pathname === '/app' || location.pathname.startsWith('/app/')) {
   void initializeCustomerApp(root)
 } else {
   render(storedLocale())

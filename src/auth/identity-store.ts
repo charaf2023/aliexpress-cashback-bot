@@ -1,0 +1,118 @@
+import { sql } from 'drizzle-orm'
+import { createDatabase, type DatabaseEnv } from '../db/client'
+import type { CustomerLocale } from '../i18n/customer'
+
+export type IdentityProvider = 'telegram' | 'google'
+export type VerifiedProviderIdentity = {
+  provider: IdentityProvider
+  subject: string | null
+  providerUserId?: string | null
+  username?: string | null
+}
+export type PendingIdentityRecord = {
+  id: number
+  provider: IdentityProvider
+  locale: CustomerLocale
+  returnPath: string
+  csrfHash?: string
+}
+
+type UserResult = { user_id: number; locale: CustomerLocale; return_path: string }
+
+export interface CustomerIdentityStore {
+  resolveIdentity(identity: VerifiedProviderIdentity): Promise<number | null>
+  connectedProviders(userId: number): Promise<IdentityProvider[]>
+  attachIdentity(userId: number, identity: VerifiedProviderIdentity): Promise<'existing' | 'linked'>
+  createPending(input: {
+    tokenHash: string; csrfHash: string; identity: VerifiedProviderIdentity
+    locale: CustomerLocale; returnPath: string; createdAt: Date; expiresAt: Date
+  }): Promise<number>
+  getPending(tokenHash: string): Promise<PendingIdentityRecord | null>
+  startPendingLink(tokenHash: string, expectedProvider: IdentityProvider): Promise<PendingIdentityRecord | null>
+  createPendingCustomer(tokenHash: string, expectedProvider: IdentityProvider): Promise<UserResult>
+  linkPendingToVerified(pendingId: number, identity: VerifiedProviderIdentity): Promise<UserResult>
+}
+
+export function createCustomerIdentityStore(env: DatabaseEnv): CustomerIdentityStore {
+  const db = createDatabase(env)
+  const args = (identity: VerifiedProviderIdentity) => [
+    identity.provider, identity.subject, identity.providerUserId ?? null, identity.username ?? null,
+  ] as const
+  return {
+    async resolveIdentity(identity) {
+      const [provider, subject, providerUserId] = args(identity)
+      const result = await db.execute<{ user_id: number | null }>(sql`
+        select cashly_identity_api.resolve_identity(${provider},${subject},${providerUserId}) as user_id
+      `)
+      return result.rows[0]?.user_id ?? null
+    },
+    async connectedProviders(userId) {
+      const result = await db.execute<{ provider: string }>(sql`
+        select provider from public.customer_identities
+        where user_id=${userId} and provider in ('telegram','google') order by provider
+      `)
+      return result.rows.map((row) => row.provider).filter((provider): provider is IdentityProvider =>
+        provider === 'telegram' || provider === 'google')
+    },
+    async attachIdentity(userId, identity) {
+      const [provider, subject, providerUserId, username] = args(identity)
+      const result = await db.execute<{ result: string }>(sql`
+        select cashly_identity_api.attach_identity(
+          ${userId},${provider},${subject},${providerUserId},${username}
+        ) as result
+      `)
+      const value = result.rows[0]?.result
+      if (value !== 'existing' && value !== 'linked') throw new Error('Identity could not be attached.')
+      return value
+    },
+    async createPending(input) {
+      const [provider, subject, providerUserId, username] = args(input.identity)
+      const result = await db.execute<{ id: number }>(sql`
+        select cashly_identity_api.create_pending_identity(
+          ${input.tokenHash},${input.csrfHash},${provider},${subject},${providerUserId},${username},
+          ${input.locale},${input.returnPath},${input.createdAt},${input.expiresAt}
+        ) as id
+      `)
+      const id = result.rows[0]?.id
+      if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Pending identity could not be created.')
+      return id
+    },
+    async getPending(tokenHash) {
+      const result = await db.execute<{ id: number; provider: string; locale: CustomerLocale; return_path: string; csrf_hash: string }>(sql`
+        select * from cashly_identity_api.get_pending_identity(${tokenHash})
+      `)
+      const row = result.rows[0]
+      return row && (row.provider === 'telegram' || row.provider === 'google')
+        ? { id: row.id, provider: row.provider, locale: row.locale, returnPath: row.return_path, csrfHash: row.csrf_hash }
+        : null
+    },
+    async startPendingLink(tokenHash, expectedProvider) {
+      const result = await db.execute<{ id: number; provider: string; locale: CustomerLocale; return_path: string }>(sql`
+        select * from cashly_identity_api.start_pending_link(${tokenHash},${expectedProvider})
+      `)
+      const row = result.rows[0]
+      return row && (row.provider === 'telegram' || row.provider === 'google')
+        ? { id: row.id, provider: row.provider, locale: row.locale, returnPath: row.return_path }
+        : null
+    },
+    async createPendingCustomer(tokenHash, expectedProvider) {
+      const result = await db.execute<UserResult>(sql`
+        select * from cashly_identity_api.create_pending_customer(${tokenHash},${expectedProvider})
+      `)
+      const row = result.rows[0]
+      if (!row) throw new Error('Customer could not be created from the pending identity.')
+      return row
+    },
+    async linkPendingToVerified(pendingId, identity) {
+      const [provider, subject, providerUserId, username] = args(identity)
+      const result = await db.execute<UserResult>(sql`
+        select * from cashly_identity_api.link_pending_to_verified(
+          ${pendingId},${provider},${subject},${providerUserId},${username}
+        )
+      `)
+      const row = result.rows[0]
+      if (!row) throw new Error('Verified identities could not be linked.')
+      return row
+    },
+  }
+}

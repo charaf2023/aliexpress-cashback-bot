@@ -5,6 +5,7 @@ import {
   formatCustomerUsd,
   normalizeCustomerAppRoute,
   renderCustomerAppPage,
+  renderIdentityDecision,
   renderCustomerLogin,
 } from './src/customer-app'
 import { customerAppTranslationsComplete } from './src/customer-app-i18n'
@@ -30,10 +31,47 @@ describe('Cashly authenticated customer web app', () => {
 
   it('renders complete Arabic, English and French portal translations', () => {
     expect(customerAppTranslationsComplete()).toBe(true)
-    expect(renderCustomerLogin('ar')).toContain('المتابعة عبر Telegram')
-    expect(renderCustomerLogin('en')).toContain('Continue with Telegram')
-    expect(renderCustomerLogin('fr')).toContain('Continuer avec Telegram')
+    expect(renderCustomerLogin('ar', true)).toContain('المتابعة عبر Google')
+    expect(renderCustomerLogin('ar', true)).toContain('المتابعة عبر Telegram')
+    expect(renderCustomerLogin('en', true)).toContain('Continue with Google')
+    expect(renderCustomerLogin('en', true)).toContain('Continue with Telegram')
+    expect(renderCustomerLogin('fr', true)).toContain('Continuer avec Google')
+    expect(renderCustomerLogin('fr', true)).toContain('Continuer avec Telegram')
     expect(renderCustomerLogin('en')).toContain('aria-disabled="true"')
+  })
+
+  it('makes the existing-account versus new-account decision unmistakable in every locale', () => {
+    const ar = renderIdentityDecision('ar')
+    const en = renderIdentityDecision('en')
+    const fr = renderIdentityDecision('fr')
+    expect(ar).toContain('لدي حساب Cashly على Telegram')
+    expect(ar).toContain('أنشئ حساب Cashly جديدًا')
+    expect(en).toContain('I already have a Cashly Telegram account')
+    expect(en).toContain('Create a new Cashly account')
+    expect(fr).toContain("j'ai déjà un compte Cashly Telegram")
+    expect(fr).toContain('Créer un nouveau compte Cashly')
+    expect(`${ar}${en}${fr}`).not.toMatch(/\bmerge\b/i)
+    expect(en).toContain('will NOT move or combine')
+    expect(renderIdentityDecision('en', true)).toContain('different Cashly accounts')
+    const reverse = renderIdentityDecision('en', false, 'telegram')
+    expect(reverse).toContain('account on the website using Google')
+    expect(reverse).toContain('Link it to this Telegram account')
+    expect(reverse).toContain('Create a new Cashly account with Telegram')
+  })
+
+  it('shows connected sign-in methods without exposing provider subjects or internal IDs', () => {
+    const html = renderCustomerAppPage('/app/account', 'en', {
+      locale: 'en', counts: { trackedOrderCount: 0, withdrawalCount: 0 }, cashback: zeroBalance,
+      destination: { code: 'DZ', confirmed: true, providerSupported: true },
+      signInMethods: { telegram: true, google: false },
+    })
+    expect(html).toContain('Sign-in methods')
+    expect(html).toContain('ways to sign in to the SAME Cashly account')
+    expect(html).toContain('Google')
+    expect(html).toContain('Connect')
+    expect(html).toContain('Telegram')
+    expect(html).toContain('Connected')
+    expect(html).not.toMatch(/provider_subject|telegram_user_id|user_id/i)
   })
 
   it('renders one canonical localized destination selector with Algeria first', () => {

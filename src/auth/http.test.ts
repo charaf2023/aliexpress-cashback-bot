@@ -14,6 +14,7 @@ import {
   type AuthDependencies,
 } from './http'
 import type { CustomerAuthStore, CustomerSessionRecord, OidcFlowRecord } from './store'
+import type { CustomerIdentityStore } from './identity-store'
 
 const origin = 'https://cashly.example'
 const now = new Date('2026-10-03T20:00:00Z')
@@ -40,6 +41,10 @@ class FakeStore implements CustomerAuthStore {
       nonceHash: input.nonceHash,
       returnPath: input.returnPath,
       createdAt: input.createdAt,
+      provider: input.provider ?? 'telegram',
+      purpose: input.purpose ?? 'login',
+      targetUserId: input.targetUserId ?? null,
+      pendingIdentityId: input.pendingIdentityId ?? null,
       consumed: false,
     }
   }
@@ -255,7 +260,32 @@ describe('customer web authentication HTTP foundation', () => {
   it('fails closed on conflicting identity resolution', async () => {
     await start()
     store.conflict = true
-    expect((await callback()).status).toBe(409)
+    const conflict = await callback()
+    expect(conflict.status).toBe(303)
+    expect(conflict.headers.get('location')).toBe(`${origin}/auth/identity/conflict`)
+    expect(store.sessions.size).toBe(0)
+  })
+
+  it('keeps an unknown Telegram OIDC identity pending until the customer chooses', async () => {
+    let pendingCreated = false
+    const identityStore: CustomerIdentityStore = {
+      async resolveIdentity() { return null }, async connectedProviders() { return [] },
+      async attachIdentity() { return 'linked' },
+      async createPending(input) {
+        pendingCreated = true
+        expect(input.identity).toMatchObject({ provider: 'telegram', subject: 'telegram-subject', providerUserId: '123456789' })
+        return 44
+      },
+      async getPending() { return null }, async startPendingLink() { return null },
+      async createPendingCustomer() { throw new Error('not selected') },
+      async linkPendingToVerified() { throw new Error('not linking') },
+    }
+    deps.identityStore = identityStore
+    await start('/app?locale=fr')
+    const response = await callback()
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe(`${origin}/auth/identity/telegram-decision`)
+    expect(pendingCreated).toBe(true)
     expect(store.sessions.size).toBe(0)
   })
 

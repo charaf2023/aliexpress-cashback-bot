@@ -21,6 +21,13 @@ import {
 } from './auth/http'
 import type { CustomerAuthEnv } from './auth/config'
 import {
+  completeGoogleWebLogin,
+  getConnectedProviders,
+  getPendingIdentityDecision,
+  postPendingIdentityDecision,
+  startGoogleWebLogin,
+} from './auth/google-http'
+import {
   getCustomerAccount,
   getCustomerCashback,
   getCustomerDashboard,
@@ -43,7 +50,7 @@ import {
   postCustomerWithdrawal,
 } from './customer-web/actions-http'
 
-type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv
+type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & { ASSETS: Fetcher }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
 
@@ -55,9 +62,17 @@ app.get('/health', (c) => c.json({ status: 'ok' }))
 
 app.get('/auth/telegram/start', (c) => startTelegramWebLogin(c.req.raw, c.env))
 app.get('/auth/telegram/callback', (c) => completeTelegramWebLogin(c.req.raw, c.env))
+app.get('/auth/google/start', (c) => startGoogleWebLogin(c.req.raw, c.env))
+app.get('/auth/google/callback', (c) => completeGoogleWebLogin(c.req.raw, c.env))
+app.get('/auth/identity/pending', (c) => getPendingIdentityDecision(c.req.raw, c.env))
+app.get('/auth/identity/decision', (c) => c.env.ASSETS.fetch(c.req.raw))
+app.get('/auth/identity/telegram-decision', (c) => c.env.ASSETS.fetch(c.req.raw))
+app.get('/auth/identity/conflict', (c) => c.env.ASSETS.fetch(c.req.raw))
+app.post('/auth/identity/decision', (c) => postPendingIdentityDecision(c.req.raw, c.env))
 app.get('/auth/handoff/:token', (c) => consumeCustomerWebHandoff(c.req.raw, c.req.param('token'), c.env))
 app.post('/auth/logout', (c) => logoutCustomerSession(c.req.raw, c.env))
 app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env))
+app.get('/api/customer/sign-in-methods', (c) => getConnectedProviders(c.req.raw, c.env))
 app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
 app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
 app.get('/api/customer/cashback', (c) => getCustomerCashback(c.req.raw, c.env))

@@ -28,7 +28,7 @@ export interface AdminWithdrawalDetails extends AdminWithdrawalSummary {
   walletNetwork: string | null
   phoneNumber: string | null
   mobileOperator: string | null
-  customerTelegramUserId: string
+  customerTelegramUserId: string | null
 }
 
 export type AdminWithdrawalActionOutcome =

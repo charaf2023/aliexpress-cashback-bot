@@ -1,4 +1,4 @@
-import type { CustomerLocale } from '../i18n/customer'
+import { normalizeCustomerLocale, type CustomerLocale } from '../i18n/customer'
 import { requireCustomerAuthConfig, requireCustomerWebOrigin, safeInternalReturnPath, type CustomerAuthEnv } from './config'
 import {
   createOpaqueToken,
@@ -6,7 +6,7 @@ import {
   sha256Base64Url,
   timingSafeEqualText,
 } from './crypto'
-import { createCustomerAuthStore, type CustomerAuthStore } from './store'
+import { createCustomerAuthStore, type CustomerAuthStore, type OidcFlowRecord } from './store'
 import {
   buildTelegramAuthorizationUrl,
   exchangeTelegramAuthorizationCode,
@@ -14,6 +14,7 @@ import {
   verifyTelegramIdToken,
   type VerifiedTelegramIdentity,
 } from './telegram-oidc'
+import { createCustomerIdentityStore, type CustomerIdentityStore } from './identity-store'
 
 const FLOW_COOKIE = '__Host-cashly_oidc'
 const SESSION_COOKIE = '__Host-cashly_session'
@@ -21,6 +22,9 @@ const CSRF_COOKIE = '__Host-cashly_csrf'
 const FLOW_SECONDS = 10 * 60
 const SESSION_SECONDS = 30 * 24 * 60 * 60
 const HANDOFF_SECONDS = 3 * 60
+export const PENDING_IDENTITY_SECONDS = 10 * 60
+export const PENDING_IDENTITY_COOKIE = '__Host-cashly_pending'
+export const PENDING_IDENTITY_CSRF_COOKIE = '__Host-cashly_pending_csrf'
 
 type AuthDependencies = {
   store: CustomerAuthStore
@@ -34,26 +38,44 @@ type AuthDependencies = {
     flowCreatedAt: Date
     now: Date
   }): Promise<VerifiedTelegramIdentity>
+  identityStore: CustomerIdentityStore
 }
 
 function dependencies(env: CustomerAuthEnv, overrides?: Partial<AuthDependencies>): AuthDependencies {
+  const authStore = overrides?.store ?? createCustomerAuthStore(env)
+  const compatibilityIdentityStore: CustomerIdentityStore | null = overrides?.store && !overrides.identityStore ? {
+    async resolveIdentity(identity) {
+      if (identity.provider !== 'telegram' || !identity.subject || !identity.providerUserId) return null
+      return (await authStore.resolveTelegramIdentity({ subject: identity.subject,
+        telegramUserId: identity.providerUserId, username: identity.username ?? null })).userId
+    },
+    async connectedProviders() { return ['telegram'] },
+    async attachIdentity() { return 'linked' },
+    async createPending() { throw new Error('Pending identities are not configured in this test.') },
+    async getPending() { return null },
+    async startPendingLink() { return null },
+    async createPendingCustomer() { throw new Error('Pending identities are not configured in this test.') },
+    async linkPendingToVerified() { throw new Error('Identity linking is not configured in this test.') },
+  } : null
   return {
-    store: overrides?.store ?? createCustomerAuthStore(env),
+    store: authStore,
     now: overrides?.now ?? (() => new Date()),
     randomToken: overrides?.randomToken ?? (() => createOpaqueToken()),
     exchangeCode: overrides?.exchangeCode ?? exchangeTelegramAuthorizationCode,
     verifyToken: overrides?.verifyToken ?? verifyTelegramIdToken,
+    identityStore: overrides?.identityStore ?? compatibilityIdentityStore ?? createCustomerIdentityStore(env),
   }
 }
 
-function json(body: object, status: number): Response {
+export function authJson(body: object, status: number): Response {
   return Response.json(body, {
     status,
     headers: { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' },
   })
 }
+const json = authJson
 
-function configuredRequestOrigin(request: Request, expectedOrigin: string): boolean {
+export function configuredRequestOrigin(request: Request, expectedOrigin: string): boolean {
   try {
     return new URL(request.url).origin === expectedOrigin
   } catch {
@@ -61,7 +83,7 @@ function configuredRequestOrigin(request: Request, expectedOrigin: string): bool
   }
 }
 
-function cookieValue(request: Request, name: string): string | null {
+export function cookieValue(request: Request, name: string): string | null {
   const header = request.headers.get('cookie')
   if (!header) return null
   for (const part of header.split(';')) {
@@ -73,16 +95,36 @@ function cookieValue(request: Request, name: string): string | null {
   return null
 }
 
-function hostCookie(name: string, value: string, maxAge: number, httpOnly: boolean, sameSite: 'Lax' | 'Strict'): string {
+export function hostCookie(name: string, value: string, maxAge: number, httpOnly: boolean, sameSite: 'Lax' | 'Strict'): string {
   return `${name}=${value}; Path=/; Max-Age=${maxAge}; Secure; ${httpOnly ? 'HttpOnly; ' : ''}SameSite=${sameSite}`
 }
 
-function clearHostCookie(name: string, httpOnly: boolean, sameSite: 'Lax' | 'Strict'): string {
+export function clearHostCookie(name: string, httpOnly: boolean, sameSite: 'Lax' | 'Strict'): string {
   return hostCookie(name, '', 0, httpOnly, sameSite)
 }
 
 function configurationError(): Response {
-  return json({ error: 'authentication_unavailable' }, 503)
+  return authJson({ error: 'authentication_unavailable' }, 503)
+}
+
+export async function issueCustomerSessionRedirect(input: {
+  request: Request; userId: number; returnPath: string; webOrigin: string
+  store: CustomerAuthStore; now: Date; randomToken(): string
+}): Promise<Response> {
+  const existingSession = cookieValue(input.request, SESSION_COOKIE)
+  if (existingSession) await input.store.revokeSession(await sha256Base64Url(existingSession), input.now)
+  const sessionToken = input.randomToken()
+  const csrfToken = input.randomToken()
+  await input.store.createSession({ userId: input.userId,
+    tokenHash: await sha256Base64Url(sessionToken), csrfHash: await sha256Base64Url(csrfToken),
+    createdAt: input.now, expiresAt: new Date(input.now.getTime() + SESSION_SECONDS * 1000) })
+  const headers = new Headers({ location: `${input.webOrigin}${safeInternalReturnPath(input.returnPath)}`,
+    'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+  headers.append('set-cookie', hostCookie(SESSION_COOKIE, sessionToken, SESSION_SECONDS, true, 'Lax'))
+  headers.append('set-cookie', hostCookie(CSRF_COOKIE, csrfToken, SESSION_SECONDS, false, 'Strict'))
+  headers.append('set-cookie', clearHostCookie(PENDING_IDENTITY_COOKIE, true, 'Lax'))
+  headers.append('set-cookie', clearHostCookie(PENDING_IDENTITY_CSRF_COOKIE, false, 'Strict'))
+  return new Response(null, { status: 303, headers })
 }
 
 export async function startTelegramWebLogin(
@@ -106,6 +148,25 @@ export async function startTelegramWebLogin(
   const nonce = deps.randomToken()
   const url = new URL(request.url)
   const returnPath = safeInternalReturnPath(url.searchParams.get('return_to'))
+  const intent = url.searchParams.get('intent')
+  let purpose: OidcFlowRecord['purpose'] = 'login'
+  let targetUserId: number | null = null
+  let pendingIdentityId: number | null = null
+  if (intent === 'connect') {
+    const session = await currentSession(request, deps.store, now).catch(() => null)
+    if (!session) return json({ error: 'unauthenticated' }, 401)
+    purpose = 'link_session'
+    targetUserId = session.userId
+  } else if (intent === 'link_pending') {
+    const pendingToken = cookieValue(request, PENDING_IDENTITY_COOKIE)
+    if (!pendingToken) return json({ error: 'invalid_or_expired_link' }, 400)
+    const pending = await deps.identityStore.startPendingLink(await sha256Base64Url(pendingToken), 'google')
+    if (!pending) return json({ error: 'invalid_or_expired_link' }, 400)
+    purpose = 'link_pending'
+    pendingIdentityId = pending.id
+  } else if (intent !== null) {
+    return json({ error: 'invalid_login_intent' }, 400)
+  }
   try {
     await deps.store.cleanupExpired(now)
     await deps.store.createFlow({
@@ -115,6 +176,10 @@ export async function startTelegramWebLogin(
       returnPath,
       createdAt: now,
       expiresAt: new Date(now.getTime() + FLOW_SECONDS * 1000),
+      provider: 'telegram',
+      purpose,
+      targetUserId,
+      pendingIdentityId,
     })
   } catch {
     return configurationError()
@@ -171,6 +236,7 @@ export async function completeTelegramWebLogin(
     return configurationError()
   }
   if (!flow) return json({ error: 'invalid_or_expired_login' }, 400)
+  if (flow.provider !== 'telegram') return json({ error: 'invalid_login_callback' }, 400)
 
   try {
     const idToken = await deps.exchangeCode(config, code, verifier)
@@ -181,29 +247,41 @@ export async function completeTelegramWebLogin(
       flowCreatedAt: flow.createdAt,
       now,
     })
-    const resolved = await deps.store.resolveTelegramIdentity(identity)
-    const existingSession = cookieValue(request, SESSION_COOKIE)
-    if (existingSession) {
-      await deps.store.revokeSession(await sha256Base64Url(existingSession), now)
+    const verified = { provider: 'telegram' as const, subject: identity.subject,
+      providerUserId: identity.telegramUserId, username: identity.username }
+    let userId: number | null = null
+    if (flow.purpose === 'link_session') {
+      if (!flow.targetUserId) throw new Error('Missing link target.')
+      await deps.identityStore.attachIdentity(flow.targetUserId, verified)
+      userId = flow.targetUserId
+    } else if (flow.purpose === 'link_pending') {
+      if (!flow.pendingIdentityId) throw new Error('Missing pending identity.')
+      userId = (await deps.identityStore.linkPendingToVerified(flow.pendingIdentityId, verified)).user_id
+    } else {
+      userId = await deps.identityStore.resolveIdentity(verified)
+      if (userId === null) {
+        const pendingToken = deps.randomToken()
+        const pendingCsrf = deps.randomToken()
+        await deps.identityStore.createPending({
+          tokenHash: await sha256Base64Url(pendingToken), csrfHash: await sha256Base64Url(pendingCsrf),
+          identity: verified,
+          locale: normalizeCustomerLocale(new URL(flow.returnPath, config.webOrigin).searchParams.get('locale')),
+          returnPath: flow.returnPath, createdAt: now,
+          expiresAt: new Date(now.getTime() + PENDING_IDENTITY_SECONDS * 1000),
+        })
+        const headers = new Headers({ location: `${config.webOrigin}/auth/identity/telegram-decision`,
+          'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+        headers.append('set-cookie', clearHostCookie(FLOW_COOKIE, true, 'Lax'))
+        headers.append('set-cookie', hostCookie(PENDING_IDENTITY_COOKIE, pendingToken, PENDING_IDENTITY_SECONDS, true, 'Lax'))
+        headers.append('set-cookie', hostCookie(PENDING_IDENTITY_CSRF_COOKIE, pendingCsrf, PENDING_IDENTITY_SECONDS, false, 'Strict'))
+        return new Response(null, { status: 303, headers })
+      }
     }
-    const sessionToken = deps.randomToken()
-    const csrfToken = deps.randomToken()
-    await deps.store.createSession({
-      userId: resolved.userId,
-      tokenHash: await sha256Base64Url(sessionToken),
-      csrfHash: await sha256Base64Url(csrfToken),
-      createdAt: now,
-      expiresAt: new Date(now.getTime() + SESSION_SECONDS * 1000),
-    })
-    const headers = new Headers({
-      location: `${config.webOrigin}${safeInternalReturnPath(flow.returnPath)}`,
-      'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer',
-    })
-    headers.append('set-cookie', clearHostCookie(FLOW_COOKIE, true, 'Lax'))
-    headers.append('set-cookie', hostCookie(SESSION_COOKIE, sessionToken, SESSION_SECONDS, true, 'Lax'))
-    headers.append('set-cookie', hostCookie(CSRF_COOKIE, csrfToken, SESSION_SECONDS, false, 'Strict'))
-    return new Response(null, { status: 303, headers })
+    const response = await issueCustomerSessionRedirect({ request, userId,
+      returnPath: flow.returnPath, webOrigin: config.webOrigin, store: deps.store,
+      now, randomToken: deps.randomToken })
+    response.headers.append('set-cookie', clearHostCookie(FLOW_COOKIE, true, 'Lax'))
+    return response
   } catch (error) {
     if (error instanceof TelegramOidcError) {
       return json(
@@ -212,7 +290,8 @@ export async function completeTelegramWebLogin(
       )
     }
     console.error('Customer identity resolution failed.', { error_category: 'identity_conflict_or_storage' })
-    return json({ error: 'identity_conflict' }, 409)
+    return new Response(null, { status: 303, headers: { location: `${config.webOrigin}/auth/identity/conflict`,
+      'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } })
   }
 }
 
@@ -322,13 +401,13 @@ export async function resolveCustomerSession(
   env: CustomerAuthEnv,
   overrides?: Partial<AuthDependencies>,
 ): Promise<CustomerSessionResolution> {
-  let config: ReturnType<typeof requireCustomerAuthConfig>
+  let webOrigin: string
   try {
-    config = requireCustomerAuthConfig(env)
+    webOrigin = requireCustomerWebOrigin(env)
   } catch {
     return { ok: false, error: 'authentication_unavailable' }
   }
-  if (!configuredRequestOrigin(request, config.webOrigin)) {
+  if (!configuredRequestOrigin(request, webOrigin)) {
     return { ok: false, error: 'invalid_origin' }
   }
   const deps = dependencies(env, overrides)
@@ -399,14 +478,14 @@ export async function logoutCustomerSession(
   env: CustomerAuthEnv,
   overrides?: Partial<AuthDependencies>,
 ): Promise<Response> {
-  let config: ReturnType<typeof requireCustomerAuthConfig>
+  let webOrigin: string
   try {
-    config = requireCustomerAuthConfig(env)
+    webOrigin = requireCustomerWebOrigin(env)
   } catch {
     return configurationError()
   }
-  if (!configuredRequestOrigin(request, config.webOrigin)
-    || request.headers.get('origin') !== config.webOrigin) {
+  if (!configuredRequestOrigin(request, webOrigin)
+    || request.headers.get('origin') !== webOrigin) {
     return json({ error: 'invalid_origin' }, 403)
   }
   if (request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {

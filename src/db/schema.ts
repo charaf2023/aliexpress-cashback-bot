@@ -1,6 +1,8 @@
 import { sql } from 'drizzle-orm'
 import {
   type AnyPgColumn,
+  bigserial,
+  bigint,
   boolean,
   check,
   date,
@@ -67,7 +69,7 @@ export const businessSettingVersions = adminActionsApi.table('business_setting_v
 })
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
-  telegramUserId: text('telegram_user_id').notNull().unique(),
+  telegramUserId: text('telegram_user_id').unique(),
   telegramUsername: text('telegram_username'),
   locale: text('locale').default('ar').notNull(),
   destinationCountryCode: text('destination_country_code').default('DZ').notNull(),
@@ -107,12 +109,35 @@ export const customerOidcFlows = pgTable('customer_oidc_flows', {
   stateHash: text('state_hash').primaryKey(),
   verifierHash: text('verifier_hash').notNull(),
   nonceHash: text('nonce_hash').notNull(),
+  provider: text('provider').default('telegram').notNull(),
+  purpose: text('purpose').default('login').notNull(),
+  targetUserId: integer('target_user_id').references(() => users.id),
+  pendingIdentityId: bigint('pending_identity_id', { mode: 'number' }),
   returnPath: text('return_path').default('/').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   consumedAt: timestamp('consumed_at', { withTimezone: true }),
 }, (table) => [
   index('customer_oidc_flows_expiry_idx').on(table.expiresAt),
+])
+
+export const customerPendingIdentities = pgTable('customer_pending_identities', {
+  id: bigserial('id', { mode: 'number' }).primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  csrfHash: text('csrf_hash').notNull(),
+  provider: text('provider').notNull(),
+  providerSubject: text('provider_subject'),
+  providerUserId: text('provider_user_id'),
+  providerUsername: text('provider_username'),
+  locale: text('locale').default('ar').notNull(),
+  returnPath: text('return_path').default('/app').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+}, (table) => [
+  index('customer_pending_identities_expiry_idx').on(table.expiresAt)
+    .where(sql`${table.consumedAt} is null`),
 ])
 
 export const customerWebSessions = pgTable('customer_web_sessions', {

@@ -5,6 +5,9 @@ export interface CustomerAuthEnv extends DatabaseEnv {
   TELEGRAM_OIDC_CLIENT_ID?: string
   TELEGRAM_OIDC_CLIENT_SECRET?: string
   TELEGRAM_OIDC_CALLBACK_URL?: string
+  GOOGLE_OIDC_CLIENT_ID?: string
+  GOOGLE_OIDC_CLIENT_SECRET?: string
+  GOOGLE_OIDC_CALLBACK_URL?: string
 }
 
 export type CustomerAuthConfig = {
@@ -13,6 +16,8 @@ export type CustomerAuthConfig = {
   clientId: string
   clientSecret: string
 }
+
+export type GoogleAuthConfig = CustomerAuthConfig
 
 export function requireCustomerWebOrigin(env: Pick<CustomerAuthEnv, 'CASHLY_WEB_ORIGIN'>): string {
   const rawOrigin = env.CASHLY_WEB_ORIGIN?.trim()
@@ -57,6 +62,29 @@ export function requireCustomerAuthConfig(env: CustomerAuthEnv): CustomerAuthCon
     clientId,
     clientSecret,
   }
+}
+
+export const requireTelegramAuthConfig = requireCustomerAuthConfig
+
+export function requireGoogleAuthConfig(env: CustomerAuthEnv): GoogleAuthConfig {
+  const clientId = env.GOOGLE_OIDC_CLIENT_ID?.trim()
+  const clientSecret = env.GOOGLE_OIDC_CLIENT_SECRET?.trim()
+  const rawCallbackUrl = env.GOOGLE_OIDC_CALLBACK_URL?.trim()
+  if (!clientId || !clientSecret || !rawCallbackUrl) {
+    throw new Error('Google authentication is not configured.')
+  }
+  const webOrigin = requireCustomerWebOrigin(env)
+  let callback: URL
+  try { callback = new URL(rawCallbackUrl) } catch { throw new Error('Google OIDC callback URL is invalid.') }
+  if (callback.origin !== webOrigin || callback.pathname !== '/auth/google/callback'
+    || callback.username || callback.password || callback.search || callback.hash) {
+    throw new Error('Google OIDC callback URL is invalid.')
+  }
+  if (!/^[A-Za-z0-9._-]{8,255}\.apps\.googleusercontent\.com$/.test(clientId)
+    || clientSecret.length < 16 || clientSecret.length > 512) {
+    throw new Error('Google OIDC client configuration is invalid.')
+  }
+  return { webOrigin, callbackUrl: callback.toString(), clientId, clientSecret }
 }
 
 export function safeInternalReturnPath(value: string | null | undefined): string {

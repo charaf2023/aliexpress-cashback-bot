@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-const { findUser, setLocale, setCountry } = vi.hoisted(() => ({
+const { findExisting, findUser, setLocale, setCountry } = vi.hoisted(() => ({
+  findExisting: vi.fn(),
   findUser: vi.fn(),
   setLocale: vi.fn(),
   setCountry: vi.fn(),
 }))
 
 vi.mock('../users/service', () => ({
+  findTelegramUser: findExisting,
   findOrCreateTelegramUser: findUser,
   setTelegramUserLocale: setLocale,
 }))
@@ -59,6 +61,7 @@ function transport(member: unknown = { status: 'member' }) {
 }
 
 beforeEach(() => {
+  findExisting.mockReset().mockResolvedValue({ id: 7, telegramUserId: '42', telegramUsername: 'customer', locale: 'ar', createdAt: new Date() })
   findUser.mockReset().mockResolvedValue({ id: 7, telegramUserId: '42', telegramUsername: 'customer', locale: 'ar', createdAt: new Date() })
   setLocale.mockReset().mockImplementation(async (_id, locale) => ({ id: 7, locale }))
   setCountry.mockReset().mockImplementation(async (_id, code) => ({ code, confirmed: true, confirmedAt: new Date(), providerSupported: true }))
@@ -144,5 +147,21 @@ describe('Cashly core Telegram handler UX', () => {
     const source = readFileSync('src/telegram/handler.ts', 'utf8')
     expect(source).toContain('affiliateLinkGenerator(text, env, destination.code)')
     expect(source).not.toContain("affiliateLinkGenerator(text, env, 'DZ')")
+  })
+
+  it('does not create a canonical customer before a new Telegram identity chooses', async () => {
+    findExisting.mockResolvedValue(null)
+    const bot = transport()
+    await expect(handleTelegramUpdate(message('/start'), env, bot)).resolves.toMatchObject({ responseType: 'identity_onboarding' })
+    expect(findUser).not.toHaveBeenCalled()
+    expect(JSON.stringify(bot.sendMessage.mock.calls.at(-1)?.[2])).toContain('identity:link:google')
+    expect(JSON.stringify(bot.sendMessage.mock.calls.at(-1)?.[2])).toContain('identity:new:telegram')
+  })
+
+  it('creates one normal Telegram customer only after the explicit new-account choice', async () => {
+    findExisting.mockResolvedValue(null)
+    const bot = transport()
+    await expect(handleTelegramUpdate(callback('identity:new:telegram'), env, bot)).resolves.toMatchObject({ responseType: 'country_onboarding' })
+    expect(findUser).toHaveBeenCalledOnce()
   })
 })

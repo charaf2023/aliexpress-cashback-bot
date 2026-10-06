@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { TelegramUser } from '../telegram/types'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { users, type User } from '../db/schema'
@@ -29,12 +29,9 @@ function normalizeUsername(value: string | undefined): string | null {
 
 async function ensureTelegramIdentity(user: User, telegramUserId: string, env: DatabaseEnv): Promise<User> {
   const db = createDatabase(env)
-  await db.insert(customerIdentities).values({
-    userId: user.id,
-    provider: 'telegram',
-    providerUserId: telegramUserId,
-    verifiedAt: new Date(),
-  }).onConflictDoNothing()
+  await db.execute(sql`select cashly_identity_api.attach_identity(
+    ${user.id},'telegram',null,${telegramUserId},${user.telegramUsername}
+  )`)
   const [identity] = await db.select({ userId: customerIdentities.userId })
     .from(customerIdentities)
     .where(and(
@@ -113,6 +110,23 @@ export async function findOrCreateTelegramUser(
   }
 
   return ensureTelegramIdentity(existingUser, telegramUserId, env)
+}
+
+export async function findTelegramUser(
+  telegramUserIdValue: TelegramUser['id'],
+  env: DatabaseEnv,
+): Promise<User | null> {
+  const telegramUserId = normalizeTelegramUserId(telegramUserIdValue)
+  const db = createDatabase(env)
+  const [linked] = await db.select({ user: users })
+    .from(customerIdentities)
+    .innerJoin(users, eq(users.id, customerIdentities.userId))
+    .where(and(eq(customerIdentities.provider, 'telegram'),
+      eq(customerIdentities.providerUserId, telegramUserId)))
+    .limit(1)
+  if (linked) return linked.user
+  const [legacy] = await db.select().from(users).where(eq(users.telegramUserId, telegramUserId)).limit(1)
+  return legacy ?? null
 }
 
 export async function setTelegramUserLocale(

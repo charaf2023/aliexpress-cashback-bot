@@ -52,6 +52,7 @@ let identityUpgradeAppliedFromPreviousVersion = false
 let destinationCountryUpgradeAppliedFromPreviousVersion = false
 let runtimeRoleBootstrapRequired = false
 let runtimeRoleUpgradeApplied = false
+let crossProviderIdentityUpgradeApplied = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -231,6 +232,9 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         query('create role cashly_runtime login nosuperuser nocreatedb nocreaterole noreplication nobypassrls;')
         query(migration)
         runtimeRoleUpgradeApplied=query("select (to_regprocedure('cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)') is not null)::text;").output==='true'
+      }else if(entry.tag==='0054_google_cross_provider_identity'){
+        query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+        crossProviderIdentityUpgradeApplied=query("select (to_regprocedure('cashly_identity_api.create_pending_customer(text,text)') is not null)::text;").output==='true'
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -253,6 +257,45 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select pg_get_userbyid(proowner)||'|'||prosecdef::text||'|'||array_to_string(proconfig,',') from pg_proc where oid='cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)'::regprocedure;").output).toBe('admin_action_executor|true|search_path=pg_catalog, public, admin_actions_api')
     expect(query("select has_function_privilege('public','cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)','EXECUTE')::text;").output).toBe('false')
     expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)','EXECUTE')::text;").output).toBe('true')
+  })
+  it('applies 0054 with narrow, fixed-path identity authority and no direct runtime identity DML',()=>{
+    expect(crossProviderIdentityUpgradeApplied).toBe(true)
+    expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api' and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public, cashly_identity_api'];").output).toBe('2')
+    expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api' and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public'];").output).toBe('5')
+    expect(query("select has_schema_privilege('public','cashly_identity_api','USAGE')||'|'||has_function_privilege('public','cashly_identity_api.attach_identity(integer,text,text,text,text)','EXECUTE');").output).toBe('false|false')
+    expect(query("select has_table_privilege('cashly_runtime','public.customer_pending_identities','INSERT')||'|'||has_table_privilege('cashly_runtime','public.customer_identities','UPDATE')||'|'||has_sequence_privilege('cashly_runtime','public.customer_pending_identities_id_seq','USAGE');").output).toBe('false|false|false')
+    expect(query("select has_function_privilege('cashly_runtime','cashly_identity_api.attach_identity(integer,text,text,text,text)','EXECUTE')||'|'||has_function_privilege('cashly_runtime','cashly_identity_api.create_pending_customer(text,text)','EXECUTE');").output).toBe('true|true')
+  })
+  it('creates or links exactly one canonical customer only through the verified identity API',async()=>{
+    const financialBefore=query("select count(*)||'|'||coalesce(sum(cashback_amount),0)::text from public.cashback_items;").output
+    const googleHash='h'.repeat(43), googleCsrf='i'.repeat(43)
+    query(`set role cashly_runtime; select cashly_identity_api.create_pending_identity('${googleHash}','${googleCsrf}','google','google-new-subject',null,null,'ar','/app',now(),now()+interval '10 minutes'); reset role;`)
+    const concurrent=await Promise.allSettled([
+      concurrentQuery(`set role cashly_runtime; select user_id from cashly_identity_api.create_pending_customer('${googleHash}','google');`),
+      concurrentQuery(`set role cashly_runtime; select user_id from cashly_identity_api.create_pending_customer('${googleHash}','google');`),
+    ])
+    expect(concurrent.filter(result=>result.status==='fulfilled')).toHaveLength(1)
+    expect(query("select count(*) from public.customer_identities where provider='google' and provider_subject='google-new-subject';").output).toBe('1')
+    expect(query("select count(*) from public.users u join public.customer_identities i on i.user_id=u.id where i.provider_subject='google-new-subject' and u.telegram_user_id is null;").output).toBe('1')
+
+    const telegramCustomer=query("insert into public.users(telegram_user_id,locale) values('9000','fr') returning id;").output
+    query(`select cashly_identity_api.attach_identity(${telegramCustomer},'telegram','telegram-existing-subject','9000','safe-name');`)
+    const pendingId=query(`set role cashly_runtime; select cashly_identity_api.create_pending_identity('${'j'.repeat(43)}','${'k'.repeat(43)}','google','google-link-subject',null,null,'fr','/app',now(),now()+interval '10 minutes'); reset role;`).output
+    expect(query(`set role cashly_runtime; select user_id from cashly_identity_api.link_pending_to_verified(${pendingId},'telegram','telegram-existing-subject','9000','safe-name'); reset role;`).output).toBe(telegramCustomer)
+    expect(query(`select count(*) from public.customer_identities where user_id=${telegramCustomer} and provider in ('telegram','google');`).output).toBe('2')
+    expect(query("select count(*)||'|'||coalesce(sum(cashback_amount),0)::text from public.cashback_items;").output).toBe(financialBefore)
+  })
+  it('fails closed when verified providers already belong to different canonical customers',()=>{
+    const telegramCustomer=query("insert into public.users(telegram_user_id,locale) values('9100','ar') returning id;").output
+    const googleCustomer=query("insert into public.users(telegram_user_id,locale) values(null,'en') returning id;").output
+    query(`select cashly_identity_api.attach_identity(${telegramCustomer},'telegram','telegram-conflict-subject','9100',null);`)
+    query(`select cashly_identity_api.attach_identity(${googleCustomer},'google','google-conflict-subject',null,null);`)
+    const pendingId=query(`set role cashly_runtime; select cashly_identity_api.create_pending_identity('${'m'.repeat(43)}','${'n'.repeat(43)}','telegram','telegram-conflict-subject','9100',null,'ar','/app',now(),now()+interval '10 minutes'); reset role;`).output
+    const conflict=query(`set role cashly_runtime; select * from cashly_identity_api.link_pending_to_verified(${pendingId},'google','google-conflict-subject',null,null); reset role;`,true)
+    expect(conflict.status).not.toBe(0)
+    expect(conflict.error).toContain('identities_belong_to_different_accounts')
+    expect(query(`select count(*) from public.customer_identities where user_id=${telegramCustomer};`).output).toBe('1')
+    expect(query(`select count(*) from public.customer_identities where user_id=${googleCustomer};`).output).toBe('1')
   })
   it('allows required runtime reads and hardened actions while denying privileged mutation',()=>{
     expect(query("set role cashly_runtime; select count(*) from public.users; reset role;").status).toBe(0)

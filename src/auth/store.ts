@@ -6,6 +6,10 @@ export type OidcFlowRecord = {
   nonceHash: string
   returnPath: string
   createdAt: Date
+  provider: 'telegram' | 'google'
+  purpose: 'login' | 'link_session' | 'link_pending'
+  targetUserId: number | null
+  pendingIdentityId: number | null
 }
 
 export type CustomerSessionRecord = {
@@ -26,6 +30,10 @@ export interface CustomerAuthStore {
     returnPath: string
     createdAt: Date
     expiresAt: Date
+    provider?: 'telegram' | 'google'
+    purpose?: 'login' | 'link_session' | 'link_pending'
+    targetUserId?: number | null
+    pendingIdentityId?: number | null
   }): Promise<void>
   claimFlow(stateHash: string, verifierHash: string, now: Date): Promise<OidcFlowRecord | null>
   resolveTelegramIdentity(input: {
@@ -50,6 +58,10 @@ type FlowRow = {
   nonce_hash: string
   return_path: string
   created_at: Date | string
+  provider: string
+  purpose: string
+  target_user_id: number | null
+  pending_identity_id: number | null
 }
 
 type SessionRow = {
@@ -91,10 +103,12 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
       await db.execute(sql`
         insert into public.customer_oidc_flows(
           state_hash, verifier_hash, nonce_hash, return_path,
-          created_at, expires_at
+          created_at, expires_at, provider, purpose, target_user_id, pending_identity_id
         ) values (
           ${input.stateHash}, ${input.verifierHash}, ${input.nonceHash},
-          ${input.returnPath}, ${input.createdAt}, ${input.expiresAt}
+          ${input.returnPath}, ${input.createdAt}, ${input.expiresAt},
+          ${input.provider ?? 'telegram'}, ${input.purpose ?? 'login'},
+          ${input.targetUserId ?? null}, ${input.pendingIdentityId ?? null}
         )
       `)
     },
@@ -106,14 +120,21 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
           and verifier_hash = ${verifierHash}
           and consumed_at is null
           and expires_at > ${now}
-        returning nonce_hash, return_path, created_at
+        returning nonce_hash, return_path, created_at, provider, purpose,
+          target_user_id, pending_identity_id
       `)
       const row = result.rows[0]
-      return row ? {
+      if (!row || (row.provider !== 'telegram' && row.provider !== 'google')
+        || !['login', 'link_session', 'link_pending'].includes(row.purpose)) return null
+      return {
         nonceHash: row.nonce_hash,
         returnPath: row.return_path,
         createdAt: asDate(row.created_at),
-      } : null
+        provider: row.provider,
+        purpose: row.purpose as OidcFlowRecord['purpose'],
+        targetUserId: row.target_user_id,
+        pendingIdentityId: row.pending_identity_id,
+      }
     },
     async resolveTelegramIdentity(input) {
       const result = await db.execute<{ user_id: number; resolution: string }>(sql`

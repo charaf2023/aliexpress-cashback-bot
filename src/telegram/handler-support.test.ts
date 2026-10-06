@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../users/service', () => ({
+  findTelegramUser: mocks.findUser,
   findOrCreateTelegramUser: mocks.findUser,
   setTelegramUserLocale: vi.fn(),
 }))

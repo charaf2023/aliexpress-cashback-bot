@@ -1,4 +1,4 @@
-import { publicSiteConfig, telegramAuthHref } from './config'
+import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
 import { appText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
   CustomerAccountResponse,
@@ -46,7 +46,7 @@ export function formatCustomerUsd(value: string): string {
   return `$${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`
 }
 
-const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'shop' | 'support' | 'logout' | 'menu') => {
+const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'shop' | 'support' | 'logout' | 'menu' | 'google' | 'telegram') => {
   const paths = {
     home: '<path d="M3 11.5 12 4l9 7.5v8a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
     orders: '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2z"/><path d="M8 8h8M8 12h8"/>',
@@ -57,6 +57,8 @@ const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' |
     support: '<path d="M4 5h16v12H8l-4 4z"/><path d="M8 9h8M8 13h5"/>',
     logout: '<path d="M10 5H5v14h5M14 8l4 4-4 4m4-4H9"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
+    google: '<path d="M21 12.2c0-.7-.1-1.4-.2-2H12v3.7h5.1a4.4 4.4 0 0 1-1.9 2.9v2.4h3.1c1.8-1.7 2.7-4.1 2.7-7Z"/><path d="M12 21c2.5 0 4.7-.8 6.3-2.2l-3.1-2.4c-.9.6-2 .9-3.2.9-2.4 0-4.5-1.6-5.2-3.8H3.6v2.5A9.5 9.5 0 0 0 12 21Z"/><path d="M6.8 13.5a5.7 5.7 0 0 1 0-3V8H3.6a9.5 9.5 0 0 0 0 8l3.2-2.5Z"/><path d="M12 6.7c1.4 0 2.6.5 3.6 1.4l2.7-2.7A9 9 0 0 0 3.6 8l3.2 2.5A5.5 5.5 0 0 1 12 6.7Z"/>',
+    telegram: '<path d="m21 3-4 18-6-5-4 3 1-6 9-7-11 5-5-2 20-6Z"/>',
   } as const
   return `<svg class="app-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`
 }
@@ -103,16 +105,20 @@ export function renderCustomerLoading(locale: PublicLocale, route: CustomerAppRo
   return shell(locale, route, `<div class="customer-loading" role="status" aria-live="polite"><span class="customer-loader" aria-hidden="true"></span><p>${appText(locale, 'loading')}</p><div class="customer-skeleton-grid" aria-hidden="true"><span></span><span></span><span></span></div></div>`)
 }
 
-export function renderCustomerLogin(locale: PublicLocale): string {
+export function renderCustomerLogin(locale: PublicLocale, preview = false): string {
   const href = telegramAuthHref('/app')
-  const unavailable = !publicSiteConfig.telegramLoginEnabled
+  const telegramUnavailable = !preview && !publicSiteConfig.telegramLoginEnabled
+  const googleUnavailable = !preview && !publicSiteConfig.googleLoginEnabled
   return `<main class="customer-login" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}>
     <section class="customer-login-card customer-neon-card">
       <img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly" width="210" height="86">
       <img class="customer-login-mascot" src="/assets/cashly-mascot-medium.webp" alt="" width="240" height="240">
       <h1>${appText(locale, 'signInTitle')}</h1><p>${appText(locale, 'signInText')}</p>
-      <a class="customer-button customer-button--primary${unavailable ? ' is-disabled' : ''}" href="${href}" data-customer-login${unavailable ? ' aria-disabled="true"' : ''}>${appText(locale, 'continueTelegram')}</a>
-      ${unavailable ? `<p class="customer-auth-note" role="status">${appText(locale, 'loginUnavailable')}</p>` : ''}
+      <div class="customer-login-methods">
+        <a class="customer-button customer-button--google${googleUnavailable ? ' is-disabled' : ''}" href="${googleAuthHref('/app', locale)}" data-customer-login${googleUnavailable ? ' aria-disabled="true"' : ''}>${icon('google')}<span>${appText(locale, 'continueGoogle')}</span></a>
+        <a class="customer-button customer-button--primary${telegramUnavailable ? ' is-disabled' : ''}" href="${href}" data-customer-login${telegramUnavailable ? ' aria-disabled="true"' : ''}>${icon('telegram')}<span>${appText(locale, 'continueTelegram')}</span></a>
+      </div>
+      ${telegramUnavailable && googleUnavailable ? `<p class="customer-auth-note" role="status">${appText(locale, 'loginUnavailable')}</p>` : ''}
       <a class="customer-back-public" href="/">Cashly</a>
     </section>
   </main>`
@@ -183,9 +189,16 @@ function renderWithdrawals(locale: PublicLocale, data: CustomerWithdrawalsRespon
   return `${pageHeading(appText(locale, 'withdrawalsTitle'), appText(locale, 'withdrawalsIntro'))}${replacements}${form}${body}`
 }
 
-function renderAccount(locale: PublicLocale, data: CustomerAccountResponse): string {
+function renderAccountBase(locale: PublicLocale, data: CustomerAccountResponse): string {
   const countryOptions = DESTINATION_COUNTRIES.map((country) => `<option value="${country.code}"${country.code === data.destination.code ? ' selected' : ''}${country.enabled && country.providerVerified ? '' : ' disabled'}>${destinationCountryFlag(country.code)} ${escapeHtml(destinationCountryName(country.code, locale))}${country.enabled && country.providerVerified ? '' : ` · ${escapeHtml(appText(locale, 'destinationUnavailable'))}`}</option>`).join('')
   return `${pageHeading(appText(locale, 'accountTitle'), appText(locale, 'accountIntro'))}<section class="customer-account-grid"><article class="customer-neon-card customer-account-language">${icon('account')}<span>${appText(locale, 'language')}</span><form data-locale-form><select name="locale" aria-label="${appText(locale, 'language')}"><option value="ar"${locale === 'ar' ? ' selected' : ''}>العربية</option><option value="en"${locale === 'en' ? ' selected' : ''}>English</option><option value="fr"${locale === 'fr' ? ' selected' : ''}>Français</option></select><button class="customer-button customer-button--ghost" type="submit">${appText(locale, 'saveLanguage')}</button></form><p>${appText(locale, 'languageNote')}</p><div data-locale-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-country"><span>🌍</span><h2>${appText(locale, data.destination.confirmed ? 'destination' : 'destinationChoose')}</h2><p>${appText(locale, 'destinationNote')}</p><form data-country-form><select name="countryCode" aria-label="${appText(locale, 'destinationChoose')}">${countryOptions}</select><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'destinationSave')}</button></form><div data-country-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-stat">${icon('orders')}<span>${appText(locale, 'orderCount')}</span><strong>${data.counts.trackedOrderCount}</strong></article><article class="customer-neon-card customer-account-stat">${icon('withdrawals')}<span>${appText(locale, 'withdrawalCount')}</span><strong>${data.counts.withdrawalCount}</strong></article><article class="customer-neon-card customer-account-privacy"><span>🛡️</span><p>${appText(locale, 'noPrivateData')}</p></article></section>`
+}
+
+function renderAccount(locale: PublicLocale, data: CustomerAccountResponse): string {
+  const methods = data.signInMethods ?? { telegram: true, google: false }
+  const provider = (name: 'telegram' | 'google', connected: boolean) => `<div class="customer-provider-row">${icon(name)}<strong>${name === 'telegram' ? 'Telegram' : 'Google'}</strong><span>${appText(locale, connected ? 'connected' : 'connect')}</span>${connected ? '' : `<a class="customer-button customer-button--ghost" href="/auth/${name}/start?intent=connect">${appText(locale, 'connect')}</a>`}</div>`
+  const methodsCard = `<article class="customer-neon-card customer-sign-in-methods"><h2>${appText(locale, 'signInMethods')}</h2><p>${appText(locale, 'sameAccountMethods')}</p>${provider('google', methods.google)}${provider('telegram', methods.telegram)}</article>`
+  return renderAccountBase(locale, data).replace('<section class="customer-account-grid">', `<section class="customer-account-grid">${methodsCard}`)
 }
 
 function supportStatus(locale: PublicLocale, status: string): string { return appText(locale, `support_${status}` as CustomerAppTextKey) }
@@ -268,6 +281,52 @@ function csrfCookie(): string | null {
     if (name === '__Host-cashly_csrf') return value.join('=') || null
   }
   return null
+}
+
+function pendingCsrfCookie(): string | null {
+  for (const item of document.cookie.split(';')) {
+    const [name, ...value] = item.trim().split('=')
+    if (name === '__Host-cashly_pending_csrf') return value.join('=') || null
+  }
+  return null
+}
+
+export function renderIdentityDecision(locale: PublicLocale, conflict = false, pendingProvider: 'google' | 'telegram' = 'google'): string {
+  if (conflict) return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="customer-login-card customer-neon-card identity-conflict" role="alert"><img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly"><h1>${appText(locale, 'identityConflict')}</h1><a class="customer-button customer-button--primary" href="/support">${appText(locale, 'support')}</a></section></main>`
+  const reverse = pendingProvider === 'telegram'
+  return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="identity-decision-shell customer-neon-card"><img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly"><p class="customer-eyebrow">Cashly · Google + Telegram</p><h1>${appText(locale, reverse ? 'reverseIdentityQuestion' : 'identityQuestion')}</h1><div class="identity-choice-grid"><article class="identity-choice identity-choice--existing"><div class="identity-choice-icon">${icon(reverse ? 'google' : 'telegram')}</div><h2>${appText(locale, reverse ? 'reverseIdentityExistingTitle' : 'identityExistingTitle')}</h2><p>${appText(locale, reverse ? 'reverseIdentityExistingBody' : 'identityExistingBody')}</p><button class="customer-button customer-button--primary" type="button" data-identity-action="link_existing">${appText(locale, reverse ? 'reverseIdentityExistingAction' : 'identityExistingAction')}</button></article><article class="identity-choice identity-choice--new"><div class="identity-choice-icon">${icon(reverse ? 'telegram' : 'google')}</div><h2>${appText(locale, reverse ? 'reverseIdentityNewTitle' : 'identityNewTitle')}</h2><button class="customer-button customer-button--orange" type="button" data-identity-action="create_new">${appText(locale, reverse ? 'reverseIdentityNewAction' : 'identityNewAction')}</button><p class="identity-warning">${appText(locale, reverse ? 'reverseIdentityNewWarning' : 'identityNewWarning')}</p></article></div><div data-identity-result role="status" aria-live="polite"></div></section></main>`
+}
+
+export async function initializeIdentityDecision(root: HTMLElement): Promise<void> {
+  const query = new URLSearchParams(location.search)
+  const preview = import.meta.env.DEV ? query.get('cashly_preview') : null
+  let locale = normalizePublicLocale(query.get('locale'))
+  let conflict = preview === 'identity-conflict' || location.pathname.endsWith('/conflict')
+  let pendingProvider: 'google' | 'telegram' = location.pathname.includes('telegram-decision') ? 'telegram' : 'google'
+  if (!preview && !conflict) {
+    const response = await fetch('/auth/identity/pending', { credentials: 'same-origin', cache: 'no-store' })
+    if (!response.ok) { conflict = true } else {
+      const data = await response.json() as { locale?: string; provider?: string }
+      locale = normalizePublicLocale(data.locale)
+      pendingProvider = data.provider === 'telegram' ? 'telegram' : 'google'
+    }
+  }
+  document.documentElement.lang = locale; document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+  root.innerHTML = renderIdentityDecision(locale, conflict, pendingProvider)
+  if (preview) return
+  root.querySelectorAll<HTMLButtonElement>('[data-identity-action]').forEach((button) => button.addEventListener('click', async () => {
+    const csrf = pendingCsrfCookie(); if (!csrf) return
+    button.disabled = true
+    const response = await fetch('/auth/identity/decision', { method: 'POST', credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
+      body: JSON.stringify({ action: button.dataset.identityAction }) })
+    if (response.redirected) { location.assign(response.url); return }
+    const data = await response.json().catch(() => null) as { location?: string } | null
+    if (response.ok && data?.location) { location.assign(data.location); return }
+    const result = root.querySelector<HTMLElement>('[data-identity-result]')
+    if (result) result.textContent = appText(locale, 'identityConflict')
+    button.disabled = false
+  }))
 }
 
 async function postCustomerJson(path: string, body: object): Promise<Response> {
@@ -475,10 +534,14 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
   const route = normalizeCustomerAppRoute(pathname)
   const query = new URLSearchParams(location.search)
   const previewMode = import.meta.env.DEV ? query.get('cashly_preview') : null
-  const preview = import.meta.env.DEV && (previewMode === 'empty' || previewMode === 'replacement')
+  const preview = import.meta.env.DEV && ['empty','replacement','providers-telegram','providers-both'].includes(previewMode ?? '')
   const replacementPreview = import.meta.env.DEV && previewMode === 'replacement'
 
   const run = async () => {
+    if (import.meta.env.DEV && previewMode === 'login') {
+      root.innerHTML = renderCustomerLogin(normalizePublicLocale(query.get('locale')), true)
+      return
+    }
     let locale: PublicLocale = preview ? normalizePublicLocale(query.get('locale')) : 'ar'
     document.documentElement.lang = locale
     document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
@@ -490,6 +553,8 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
       let data: unknown
       if (preview) {
         data = previewData(route, locale, previewMode)
+        if (route === '/app/account') data = { ...(data as object), signInMethods: previewMode === 'providers-both'
+          ? { telegram: true, google: true } : { telegram: true, google: false } }
       } else {
         const meResponse = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
         if (meResponse.status === 401) {
@@ -514,6 +579,11 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         }
         if (!response.ok) throw new Error('customer read unavailable')
         data = await response.json()
+        if (route === '/app/account') {
+          const methodsResponse = await fetch('/api/customer/sign-in-methods', { credentials: 'same-origin', cache: 'no-store' })
+          if (!methodsResponse.ok) throw new Error('sign-in methods unavailable')
+          data = { ...(data as object), signInMethods: await methodsResponse.json() }
+        }
         if (route === '/app/withdrawals') {
           const [optionsResponse, replacementsResponse] = await Promise.all([
             fetch('/api/customer/withdrawal-options', { credentials: 'same-origin', cache: 'no-store' }),

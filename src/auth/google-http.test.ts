@@ -1,0 +1,143 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { CustomerAuthEnv } from './config'
+import { sha256Base64Url } from './crypto'
+import { completeGoogleWebLogin, googleAuthCookieNames, postPendingIdentityDecision,
+  getConnectedProviders, startGoogleWebLogin, type GoogleAuthDependencies } from './google-http'
+import { customerAuthCookieNames } from './http'
+import type { CustomerIdentityStore, IdentityProvider, PendingIdentityRecord, VerifiedProviderIdentity } from './identity-store'
+import type { CustomerAuthStore, CustomerSessionRecord, OidcFlowRecord } from './store'
+
+const origin='https://cashly.example'; const now=new Date('2026-10-06T12:00:00Z')
+const env:CustomerAuthEnv={ DATABASE_URL:'unused',CASHLY_WEB_ORIGIN:origin,
+  GOOGLE_OIDC_CLIENT_ID:'cashly-web.apps.googleusercontent.com',GOOGLE_OIDC_CLIENT_SECRET:'development-secret-value',
+  GOOGLE_OIDC_CALLBACK_URL:`${origin}/auth/google/callback` }
+const state='s'.repeat(43), verifier='v'.repeat(43), nonce='n'.repeat(43), pending='p'.repeat(43), pendingCsrf='q'.repeat(43)
+
+class AuthStore implements CustomerAuthStore {
+  flow:(OidcFlowRecord&{stateHash:string;verifierHash:string;used:boolean})|null=null
+  sessions=new Map<string,CustomerSessionRecord>()
+  async cleanupExpired(){}
+  async createFlow(i:Parameters<CustomerAuthStore['createFlow']>[0]){this.flow={stateHash:i.stateHash,verifierHash:i.verifierHash,
+    nonceHash:i.nonceHash,returnPath:i.returnPath,createdAt:i.createdAt,provider:i.provider??'telegram',purpose:i.purpose??'login',
+    targetUserId:i.targetUserId??null,pendingIdentityId:i.pendingIdentityId??null,used:false}}
+  async claimFlow(a:string,b:string){if(!this.flow||this.flow.used||this.flow.stateHash!==a||this.flow.verifierHash!==b)return null;this.flow.used=true;return this.flow}
+  async resolveTelegramIdentity(){return {userId:7,resolution:'existing' as const}}
+  async createSession(i:Parameters<CustomerAuthStore['createSession']>[0]){this.sessions.set(i.tokenHash,{userId:i.userId,locale:'ar',csrfHash:i.csrfHash,
+    expiresAt:i.expiresAt,destinationCountryCode:'DZ',destinationCountryConfirmed:true})}
+  async getSession(h:string){return this.sessions.get(h)??null}
+  async revokeSession(h:string){this.sessions.delete(h)}
+  async createHandoff(){}
+  async claimHandoff(){return null}
+}
+
+class IdentityStore implements CustomerIdentityStore {
+  known:number|null=null; created=0; createdProvider:IdentityProvider|null=null; conflict=false; attached:Array<[number,VerifiedProviderIdentity]>=[]
+  pendingRecord:PendingIdentityRecord|null=null; pendingHash=''; providers:IdentityProvider[]=['telegram']
+  async resolveIdentity(){return this.known}
+  async connectedProviders(){return this.providers}
+  async attachIdentity(userId:number,identity:VerifiedProviderIdentity){if(this.conflict)throw new Error('identity conflict');this.attached.push([userId,identity]);return 'linked' as const}
+  async createPending(i:Parameters<CustomerIdentityStore['createPending']>[0]){this.pendingHash=i.tokenHash;this.pendingRecord={id:11,provider:i.identity.provider,locale:i.locale,returnPath:i.returnPath,csrfHash:i.csrfHash};return 11}
+  async getPending(hash:string){return hash===this.pendingHash?this.pendingRecord:null}
+  async startPendingLink(){return this.pendingRecord}
+  async createPendingCustomer(_hash:string,provider:IdentityProvider){this.created++;this.createdProvider=provider;this.pendingRecord=null;return {user_id:91,locale:'ar' as const,return_path:'/app'}}
+  async linkPendingToVerified(){return {user_id:7,locale:'ar' as const,return_path:'/app'}}
+}
+
+describe('Google auth and identity decision HTTP',()=>{
+  let auth:AuthStore, identity:IdentityStore, tokens:string[], deps:Partial<GoogleAuthDependencies>
+  beforeEach(()=>{auth=new AuthStore();identity=new IdentityStore();tokens=[state,verifier,nonce,pending,pendingCsrf,'t'.repeat(43),'c'.repeat(43)];deps={authStore:auth,identityStore:identity,
+    now:()=>now,randomToken:()=>tokens.shift()!,exchangeCode:async()=> 'signed-id-token',verifyToken:async()=>({subject:'google-subject',email:'same@example.test',emailVerified:true})}})
+  async function start(){return startGoogleWebLogin(new Request(`${origin}/auth/google/start?return_to=/app&locale=ar`),env,deps)}
+  async function callback(){return completeGoogleWebLogin(new Request(`${origin}/auth/google/callback?code=once&state=${state}`,
+    {headers:{cookie:`${googleAuthCookieNames.flow}=${verifier}`}}),env,deps)}
+
+  it('creates a Google PKCE flow and logs a known subject into its canonical user',async()=>{
+    identity.known=7
+    expect((await start()).status).toBe(302)
+    expect(auth.flow).toMatchObject({provider:'google',purpose:'login'})
+    const response=await callback(); expect(response.status).toBe(303)
+    expect([...auth.sessions.values()][0]?.userId).toBe(7)
+  })
+
+  it('keeps an unknown Google identity pending without creating a user',async()=>{
+    await start(); const response=await callback()
+    expect(response.status).toBe(303); expect(response.headers.get('location')).toBe(`${origin}/auth/identity/decision`)
+    expect(identity.created).toBe(0); expect(identity.pendingHash).toBe(await sha256Base64Url(pending))
+    expect(response.headers.get('set-cookie')).not.toContain('google-subject')
+    expect(response.headers.get('set-cookie')).not.toContain('same@example.test')
+  })
+
+  it('creates exactly one canonical customer only after explicit new-account confirmation',async()=>{
+    await start(); await callback()
+    tokens=['t'.repeat(43),'c'.repeat(43)]
+    const response=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/decision`,{method:'POST',headers:{origin,
+      'content-type':'application/json','x-csrf-token':pendingCsrf,cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`},body:JSON.stringify({action:'create_new'})}),env,deps)
+    expect(response.status).toBe(303);expect(identity.created).toBe(1)
+    expect([...auth.sessions.values()][0]?.userId).toBe(91)
+  })
+
+  it('rejects replay/state mismatch and never links by email',async()=>{
+    await start(); expect((await callback()).status).toBe(303); expect((await callback()).status).toBe(400)
+    expect(identity.known).toBeNull(); expect(identity.attached).toEqual([])
+  })
+
+  it('supports the reverse Telegram-first decision without creating a temporary customer',async()=>{
+    identity.pendingHash=await sha256Base64Url(pending)
+    identity.pendingRecord={id:22,provider:'telegram',locale:'ar',returnPath:'/app',csrfHash:await sha256Base64Url(pendingCsrf)}
+    const headers={origin,'content-type':'application/json','x-csrf-token':pendingCsrf,
+      cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`}
+    const link=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/telegram-decision`,{
+      method:'POST',headers,body:JSON.stringify({action:'link_existing'})}),env,deps)
+    expect(link.status).toBe(200)
+    expect(await link.json()).toEqual({location:'/auth/google/start?intent=link_pending'})
+    expect(identity.created).toBe(0)
+    const create=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/telegram-decision`,{
+      method:'POST',headers,body:JSON.stringify({action:'create_new'})}),env,deps)
+    expect(create.status).toBe(303)
+    expect(identity.createdProvider).toBe('telegram')
+  })
+
+  it('starts reverse linking from the HttpOnly pending cookie without putting the token in the Google redirect',async()=>{
+    identity.pendingRecord={id:22,provider:'telegram',locale:'fr',returnPath:'/app/account'}
+    tokens=[state,verifier,nonce]
+    const response=await startGoogleWebLogin(new Request(`${origin}/auth/google/start?intent=link_pending`,{
+      headers:{cookie:`${googleAuthCookieNames.pending}=${pending}`},
+    }),env,deps)
+    expect(response.status).toBe(302)
+    expect(auth.flow).toMatchObject({provider:'google',purpose:'link_pending',pendingIdentityId:22,returnPath:'/app/account'})
+    expect(response.headers.get('location')).not.toContain(pending)
+  })
+
+  it('connects Google to the authenticated canonical customer and fails closed on ownership conflict',async()=>{
+    const existing='u'.repeat(43)
+    auth.sessions.set(await sha256Base64Url(existing),{userId:73,locale:'fr',csrfHash:await sha256Base64Url('z'.repeat(43)),
+      expiresAt:new Date(now.getTime()+60_000),destinationCountryCode:'FR',destinationCountryConfirmed:true})
+    tokens=[state,verifier,nonce,'t'.repeat(43),'c'.repeat(43)]
+    const started=await startGoogleWebLogin(new Request(`${origin}/auth/google/start?intent=connect`,{
+      headers:{cookie:`${customerAuthCookieNames.session}=${existing}`},
+    }),env,deps)
+    expect(started.status).toBe(302)
+    expect(auth.flow).toMatchObject({purpose:'link_session',targetUserId:73})
+    expect((await callback()).status).toBe(303)
+    expect(identity.attached).toEqual([[73,{provider:'google',subject:'google-subject'}]])
+
+    auth.flow=null; identity.conflict=true; tokens=[state,verifier,nonce]
+    await startGoogleWebLogin(new Request(`${origin}/auth/google/start?intent=connect`,{
+      headers:{cookie:`${customerAuthCookieNames.session}=${'t'.repeat(43)}`},
+    }),env,deps)
+    const conflict=await callback()
+    expect(conflict.status).toBe(303)
+    expect(conflict.headers.get('location')).toBe(`${origin}/auth/identity/conflict`)
+  })
+
+  it('returns only provider connection booleans for the session customer',async()=>{
+    const existing='w'.repeat(43)
+    auth.sessions.set(await sha256Base64Url(existing),{userId:73,locale:'ar',csrfHash:'safe',
+      expiresAt:new Date(now.getTime()+60_000),destinationCountryCode:'DZ',destinationCountryConfirmed:true})
+    identity.providers=['telegram','google']
+    const response=await getConnectedProviders(new Request(`${origin}/api/customer/sign-in-methods`,{
+      headers:{cookie:`${customerAuthCookieNames.session}=${existing}`},
+    }),env,deps)
+    expect(await response.json()).toEqual({telegram:true,google:true})
+  })
+})

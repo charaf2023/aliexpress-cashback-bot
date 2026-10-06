@@ -198,6 +198,7 @@ const ar: PublicContent = {
       cards: [
         { icon: 'shield', title: 'هوية حساب Cashly', body: 'نحتفظ بمعرّف داخلي للحساب لربط الطلبات والكاش باك والسحوبات والدعم بنفس العميل.' },
         { icon: 'telegram', title: 'هوية Telegram', body: 'عند استخدام البوت أو تسجيل الدخول مستقبلاً، نستخدم معرّف Telegram الموثق لربطك بحساب Cashly نفسه. اسم المستخدم أو الاسم الظاهر ليس سلطة الهوية.' },
+        { icon: 'shield', title: 'هوية Google', body: 'عند اختيار تسجيل الدخول عبر Google، نستخدم المعرّف الثابت والموثّق من Google. البريد الإلكتروني والاسم لا يُستخدمان لربط حسابات Cashly تلقائيًا.' },
         { icon: 'globe', title: 'تفضيل اللغة', body: 'نحفظ اختيار العربية أو الإنجليزية أو الفرنسية لتقديم الواجهة والإشعارات باللغة المناسبة.' },
         { icon: 'history', title: 'معلومات الطلب والكاش باك', body: 'نستخدم المعلومات اللازمة لتتبع الطلبات المؤهلة وحساب الكاش باك وعرض السجل وحماية الدقة المالية.' },
         { icon: 'wallet', title: 'السحب والدفع', body: 'نستخدم بيانات وجهة الدفع عند الحاجة لتنفيذ السحب. لا نعرضها في صفحات الموقع العامة أو قناة النشاط.' },
@@ -346,6 +347,7 @@ const en: PublicContent = {
       cards: [
         { icon: 'shield', title: 'Cashly account identity', body: 'An internal account identifier connects orders, cashback, withdrawals, and support to the same customer.' },
         { icon: 'telegram', title: 'Telegram identity', body: 'When using the bot or future web login, verified Telegram identity links to the same Cashly user. Username and display name are not identity authority.' },
+        { icon: 'shield', title: 'Google identity', body: 'When Google sign-in is used, Cashly relies on Google’s verified stable subject. Email and display name never automatically link Cashly accounts.' },
         { icon: 'globe', title: 'Language preference', body: 'Arabic, English, or French preference is stored to localize the interface and relevant notifications.' },
         { icon: 'history', title: 'Order and cashback information', body: 'Cashly uses the information necessary to track qualifying orders, calculate cashback, display history, and protect financial accuracy.' },
         { icon: 'wallet', title: 'Withdrawal and payout data', body: 'Payout destinations are used where required to process withdrawals and are never exposed on public website pages or Activity posts.' },
@@ -487,6 +489,7 @@ const fr: PublicContent = {
       cards: [
         { icon: 'shield', title: 'Identité du compte Cashly', body: 'Un identifiant interne relie les commandes, le cashback, les retraits et l’assistance au même client.' },
         { icon: 'telegram', title: 'Identité Telegram', body: 'Le bot et la future connexion Web utilisent l’identité Telegram vérifiée pour retrouver le même client. Le nom et le pseudo ne font pas autorité.' },
+        { icon: 'shield', title: 'Identité Google', body: 'Avec la connexion Google, Cashly utilise le sujet stable vérifié par Google. L’adresse e-mail et le nom ne relient jamais automatiquement des comptes Cashly.' },
         { icon: 'globe', title: 'Préférence linguistique', body: 'Le choix arabe, anglais ou français est conservé pour localiser l’interface et les notifications pertinentes.' },
         { icon: 'history', title: 'Commandes et cashback', body: 'Cashly utilise les informations nécessaires au suivi, au calcul du cashback, à l’historique et à l’exactitude financière.' },
         { icon: 'wallet', title: 'Retraits et paiement', body: 'Les destinations sont utilisées lorsque nécessaire au retrait et ne sont jamais exposées sur le site public ou dans le canal Activité.' },

@@ -1,6 +1,6 @@
 # Cashly customer web identity foundation
 
-`public.users.id` remains the canonical Cashly customer identifier and the owner referenced by claims, orders through claims, cashback, withdrawals, support, and notifications. Telegram and future login methods are external identities attached to that same row; they are not separate customer accounts.
+`public.users.id` remains the canonical Cashly customer identifier and the owner referenced by claims, orders through claims, cashback, withdrawals, support, and notifications. Telegram and Google are external identities attached to that same row; they are not separate customer accounts.
 
 ## Telegram OIDC flow
 
@@ -35,6 +35,9 @@ Do not deploy the web authentication routes until the website origin exists and 
 - `TELEGRAM_OIDC_CLIENT_ID`: Client ID issued by BotFather
 - `TELEGRAM_OIDC_CLIENT_SECRET`: Client Secret issued by BotFather
 - `TELEGRAM_OIDC_CALLBACK_URL`: exact same-origin HTTPS callback ending in `/auth/telegram/callback`
+- `GOOGLE_OIDC_CLIENT_ID`: Google OAuth Web application client ID
+- `GOOGLE_OIDC_CLIENT_SECRET`: Google OAuth Web application client secret
+- `GOOGLE_OIDC_CALLBACK_URL`: exact same-origin HTTPS callback ending in `/auth/google/callback`
 
 No values belong in Git. `DATABASE_URL` remains the existing database binding.
 
@@ -56,8 +59,18 @@ Migration 0049 creates one Telegram identity locator for every existing user usi
 
 New Telegram-authenticated web customers are created through the same `public.users` model with Arabic locale and one linked Telegram identity. A repeated or concurrent login resolves to that same row.
 
+## Google OIDC and cross-provider linking
+
+Google uses Authorization Code Flow, PKCE S256, state, nonce, RS256/JWKS verification, issuer/audience/time checks, and scopes `openid email profile`. Only Google's stable verified `sub` is identity authority. Email, name, photo, locale, browser state, and Telegram username are never automatic linking authority.
+
+An unknown provider identity is kept in a ten-minute, hash-only pending record. Cashly does not create a user until the customer explicitly chooses a new account. Choosing an existing account starts real OIDC proof for the other provider; the transaction links both verified identities to the already existing canonical user. If the identities resolve to different users, linking fails closed and no orders, cashback, withdrawals, support, country, or locale move.
+
+Google-only users are valid canonical customers. A new account created from either provider enters the same explicit destination-country onboarding. Provider unlinking is deferred so a customer cannot accidentally remove their only login method.
+
+See `docs/google-oidc-activation.md` for the operator-controlled Google Cloud setup.
+
 ## Future providers and bot handoff
 
-`customer_identities.provider` supports additional verified providers, but Google, Apple, email authentication, and automatic account merging are deliberately not implemented. Adding a provider requires its own verified-subject resolver and an explicit account-linking policy; names, email similarity, usernames, phone numbers, and browser data must never trigger automatic merges.
+`customer_identities.provider` supports additional verified providers, but Apple, email authentication, and automatic account merging are deliberately not implemented. Adding a provider requires its own verified-subject resolver and an explicit account-linking policy; names, email similarity, usernames, phone numbers, and browser data must never trigger automatic merges.
 
 Bot-to-web one-tap handoff is deferred to Phase 3J.1F. Its integration point is the same session-creation service after a high-entropy, user-bound, single-use, very short-lived handoff code is atomically consumed. Only a hash may be persisted, the code must carry no financial authority, and successful exchange must redirect immediately to a clean URL. Permanent login links are forbidden.

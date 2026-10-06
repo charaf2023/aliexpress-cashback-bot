@@ -48,10 +48,12 @@ import {
   setCustomerDestination,
 } from '../countries/service'
 import { createCustomerWebHandoff } from '../auth/http'
+import { createTelegramToGoogleLink } from '../auth/google-http'
 import type { CustomerAuthEnv } from '../auth/config'
 import type { WithdrawalDraft } from '../db/schema'
 import {
   findOrCreateTelegramUser,
+  findTelegramUser,
   setTelegramUserLocale,
 } from '../users/service'
 import {
@@ -311,6 +313,9 @@ export interface TelegramUpdateResult {
     | 'country_onboarding'
     | 'country_changed'
     | 'country_error'
+    | 'identity_onboarding'
+    | 'identity_link'
+    | 'identity_link_error'
     | 'membership_required'
     | 'membership_unavailable'
     | 'offers'
@@ -1329,12 +1334,39 @@ export async function handleTelegramUpdate(
       return unhandled()
     }
 
-    const telegramUser = await findOrCreateTelegramUser(
-      callback.from,
-      env,
-    )
-    let locale = normalizeCustomerLocale(telegramUser.locale)
+    let telegramUser = await findTelegramUser(callback.from.id, env)
     const messageTransport = transport ?? createTelegramClient(env)
+    if (!telegramUser) {
+      if (callback.data === 'identity:new:telegram') {
+        await safelyAnswerCallbackQuery(messageTransport, callback.id)
+        telegramUser = await findOrCreateTelegramUser(callback.from, env)
+        const locale = normalizeCustomerLocale(telegramUser.locale)
+        await messageTransport.sendMessage(chatId, t(locale, 'start.welcome'), { replyMarkup: createMainReplyKeyboard(locale) })
+        await sendCountryPrompt(chatId, locale, messageTransport)
+        return result('country_onboarding')
+      }
+      if (callback.data === 'identity:link:google') {
+        await safelyAnswerCallbackQuery(messageTransport, callback.id)
+        try {
+          const url = await createTelegramToGoogleLink({ telegramUserId: String(callback.from.id),
+            username: callback.from.username?.trim() || null, locale: 'ar' }, env)
+          await messageTransport.sendMessage(chatId, t('ar', 'identity.telegram_link_sent'), {
+            replyMarkup: { inline_keyboard: [[{ text: t('ar', 'identity.telegram_link_google'), url }]] },
+          })
+          return result('identity_link')
+        } catch {
+          await messageTransport.sendMessage(chatId, t('ar', 'common.error'))
+          return result('identity_link_error')
+        }
+      }
+      await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      await messageTransport.sendMessage(chatId, t('ar', 'identity.telegram_question'), {
+        replyMarkup: { inline_keyboard: [[{ text: t('ar', 'identity.telegram_link_google'), callback_data: 'identity:link:google' }],
+          [{ text: t('ar', 'identity.telegram_create_new'), callback_data: 'identity:new:telegram' }]] },
+      })
+      return result('identity_onboarding')
+    }
+    let locale = normalizeCustomerLocale(telegramUser.locale)
 
     const localeSelection = /^locale:(ar|en|fr)$/.exec(callback.data)
     if (localeSelection) {
@@ -1637,6 +1669,19 @@ export async function handleTelegramUpdate(
       await messageTransport.sendMessage(chatId, rendered.text, { replyMarkup: rendered.replyMarkup })
     }
     return result('help')
+  }
+
+  if (!ADMIN_COMMANDS.has(command)) {
+    const existingCustomer = await findTelegramUser(message.from.id, env)
+    if (!existingCustomer) {
+      await messageTransport.sendMessage(chatId, t('ar', 'identity.telegram_question'), {
+        replyMarkup: { inline_keyboard: [
+          [{ text: t('ar', 'identity.telegram_link_google'), callback_data: 'identity:link:google' }],
+          [{ text: t('ar', 'identity.telegram_create_new'), callback_data: 'identity:new:telegram' }],
+        ] },
+      })
+      return result('identity_onboarding')
+    }
   }
 
   if (command === '/start') {

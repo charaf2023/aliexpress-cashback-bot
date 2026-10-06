@@ -1,0 +1,199 @@
+import { normalizeCustomerLocale } from '../i18n/customer'
+import { requireCustomerWebOrigin, requireGoogleAuthConfig, safeInternalReturnPath, type CustomerAuthEnv } from './config'
+import { createOpaqueToken, createPkceChallenge, sha256Base64Url, timingSafeEqualText } from './crypto'
+import { buildGoogleAuthorizationUrl, exchangeGoogleAuthorizationCode, GoogleOidcError, verifyGoogleIdToken, type VerifiedGoogleIdentity } from './google-oidc'
+import { createCustomerAuthStore, type CustomerAuthStore } from './store'
+import { createCustomerIdentityStore, type CustomerIdentityStore } from './identity-store'
+import { authJson, clearHostCookie, configuredRequestOrigin, cookieValue, hostCookie,
+  issueCustomerSessionRedirect, PENDING_IDENTITY_COOKIE, PENDING_IDENTITY_CSRF_COOKIE,
+  PENDING_IDENTITY_SECONDS, resolveCustomerSession } from './http'
+
+const GOOGLE_FLOW_COOKIE = '__Host-cashly_oidc_google'
+const FLOW_SECONDS = 10 * 60
+
+export type GoogleAuthDependencies = {
+  authStore: CustomerAuthStore
+  identityStore: CustomerIdentityStore
+  now(): Date
+  randomToken(): string
+  exchangeCode: typeof exchangeGoogleAuthorizationCode
+  verifyToken(input: Parameters<typeof verifyGoogleIdToken>[0]): Promise<VerifiedGoogleIdentity>
+}
+
+function deps(env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): GoogleAuthDependencies {
+  return {
+    authStore: overrides?.authStore ?? createCustomerAuthStore(env),
+    identityStore: overrides?.identityStore ?? createCustomerIdentityStore(env),
+    now: overrides?.now ?? (() => new Date()),
+    randomToken: overrides?.randomToken ?? (() => createOpaqueToken()),
+    exchangeCode: overrides?.exchangeCode ?? exchangeGoogleAuthorizationCode,
+    verifyToken: overrides?.verifyToken ?? verifyGoogleIdToken,
+  }
+}
+
+function unavailable() { return authJson({ error: 'authentication_unavailable' }, 503) }
+
+export async function startGoogleWebLogin(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+  let config: ReturnType<typeof requireGoogleAuthConfig>
+  try { config = requireGoogleAuthConfig(env) } catch { return unavailable() }
+  if (!configuredRequestOrigin(request, config.webOrigin)) return authJson({ error: 'invalid_origin' }, 403)
+  const d = deps(env, overrides)
+  const now = d.now()
+  const url = new URL(request.url)
+  const intent = url.searchParams.get('intent')
+  let purpose: 'login' | 'link_session' | 'link_pending' = 'login'
+  let targetUserId: number | null = null
+  let pendingIdentityId: number | null = null
+  let locale = normalizeCustomerLocale(url.searchParams.get('locale'))
+  let returnPath = safeInternalReturnPath(url.searchParams.get('return_to') ?? '/app')
+  if (intent === 'connect') {
+    const session = await resolveCustomerSession(request, env, { store: d.authStore, now: d.now })
+    if (!session.ok) return authJson({ error: session.error }, session.error === 'invalid_origin' ? 403 : 401)
+    purpose = 'link_session'; targetUserId = session.session.userId; locale = session.session.locale; returnPath = '/app/account'
+  } else if (intent === 'link_pending') {
+    const rawToken = url.searchParams.get('token') ?? cookieValue(request, PENDING_IDENTITY_COOKIE)
+    if (!rawToken || !/^[A-Za-z0-9_-]{43,128}$/.test(rawToken)) return authJson({ error: 'invalid_or_expired_link' }, 400)
+    const pending = await d.identityStore.startPendingLink(await sha256Base64Url(rawToken), 'telegram')
+    if (!pending) return authJson({ error: 'invalid_or_expired_link' }, 400)
+    purpose = 'link_pending'; pendingIdentityId = pending.id; locale = pending.locale; returnPath = pending.returnPath
+  } else if (intent !== null) return authJson({ error: 'invalid_login_intent' }, 400)
+
+  const state = d.randomToken(); const verifier = d.randomToken(); const nonce = d.randomToken()
+  try {
+    await d.authStore.cleanupExpired(now)
+    await d.authStore.createFlow({ stateHash: await sha256Base64Url(state), verifierHash: await sha256Base64Url(verifier),
+      nonceHash: await sha256Base64Url(nonce), returnPath, createdAt: now,
+      expiresAt: new Date(now.getTime() + FLOW_SECONDS * 1000), provider: 'google', purpose,
+      targetUserId, pendingIdentityId })
+  } catch { return unavailable() }
+  const location = buildGoogleAuthorizationUrl({ config, state, nonce, codeChallenge: await createPkceChallenge(verifier) })
+  return new Response(null, { status: 302, headers: { location, 'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer', 'set-cookie': hostCookie(GOOGLE_FLOW_COOKIE, verifier, FLOW_SECONDS, true, 'Lax') } })
+}
+
+export async function completeGoogleWebLogin(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+  let config: ReturnType<typeof requireGoogleAuthConfig>
+  try { config = requireGoogleAuthConfig(env) } catch { return unavailable() }
+  if (!configuredRequestOrigin(request, config.webOrigin)) return authJson({ error: 'invalid_origin' }, 403)
+  const url = new URL(request.url); const code = url.searchParams.get('code'); const state = url.searchParams.get('state')
+  const verifier = cookieValue(request, GOOGLE_FLOW_COOKIE)
+  if (url.searchParams.has('error') || !code || code.length > 4096 || !state
+    || !/^[A-Za-z0-9_-]{43,128}$/.test(state) || !verifier) return authJson({ error: 'invalid_login_callback' }, 400)
+  const d = deps(env, overrides); const now = d.now()
+  let flow
+  try { flow = await d.authStore.claimFlow(await sha256Base64Url(state), await sha256Base64Url(verifier), now) }
+  catch { return unavailable() }
+  if (!flow || flow.provider !== 'google') return authJson({ error: 'invalid_or_expired_login' }, 400)
+  try {
+    const idToken = await d.exchangeCode(config, code, verifier)
+    const google = await d.verifyToken({ idToken, clientId: config.clientId,
+      expectedNonceHash: flow.nonceHash, flowCreatedAt: flow.createdAt, now })
+    const identity = { provider: 'google' as const, subject: google.subject }
+    let userId: number | null
+    if (flow.purpose === 'link_session') {
+      if (!flow.targetUserId) throw new Error('Missing link target.')
+      await d.identityStore.attachIdentity(flow.targetUserId, identity); userId = flow.targetUserId
+    } else if (flow.purpose === 'link_pending') {
+      if (!flow.pendingIdentityId) throw new Error('Missing pending identity.')
+      userId = (await d.identityStore.linkPendingToVerified(flow.pendingIdentityId, identity)).user_id
+    } else {
+      userId = await d.identityStore.resolveIdentity(identity)
+      if (userId === null) {
+        const pendingToken = d.randomToken(); const pendingCsrf = d.randomToken()
+        await d.identityStore.createPending({ tokenHash: await sha256Base64Url(pendingToken),
+          csrfHash: await sha256Base64Url(pendingCsrf), identity,
+          locale: normalizeCustomerLocale(new URL(flow.returnPath, config.webOrigin).searchParams.get('locale')),
+          returnPath: flow.returnPath, createdAt: now,
+          expiresAt: new Date(now.getTime() + PENDING_IDENTITY_SECONDS * 1000) })
+        const headers = new Headers({ location: `${config.webOrigin}/auth/identity/decision`,
+          'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
+        headers.append('set-cookie', clearHostCookie(GOOGLE_FLOW_COOKIE, true, 'Lax'))
+        headers.append('set-cookie', hostCookie(PENDING_IDENTITY_COOKIE, pendingToken, PENDING_IDENTITY_SECONDS, true, 'Lax'))
+        headers.append('set-cookie', hostCookie(PENDING_IDENTITY_CSRF_COOKIE, pendingCsrf, PENDING_IDENTITY_SECONDS, false, 'Strict'))
+        return new Response(null, { status: 303, headers })
+      }
+    }
+    const response = await issueCustomerSessionRedirect({ request, userId, returnPath: flow.returnPath,
+      webOrigin: config.webOrigin, store: d.authStore, now, randomToken: d.randomToken })
+    response.headers.append('set-cookie', clearHostCookie(GOOGLE_FLOW_COOKIE, true, 'Lax'))
+    return response
+  } catch (error) {
+    if (error instanceof GoogleOidcError) return authJson({ error: error.category === 'provider_unavailable'
+      ? 'authentication_unavailable' : 'invalid_identity' }, error.category === 'provider_unavailable' ? 503 : 401)
+    console.error('Google identity resolution failed.', { error_category: 'identity_conflict_or_storage' })
+    return new Response(null, { status: 303, headers: { location: `${config.webOrigin}/auth/identity/conflict`,
+      'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } })
+  }
+}
+
+function pendingCsrfValid(request: Request, pendingCsrfHash: string): Promise<boolean> {
+  const cookie = cookieValue(request, PENDING_IDENTITY_CSRF_COOKIE)
+  const header = request.headers.get('x-csrf-token')
+  return Promise.resolve(Boolean(cookie && header && timingSafeEqualText(cookie, header)))
+    .then(async valid => valid && timingSafeEqualText(await sha256Base64Url(header!), pendingCsrfHash))
+}
+
+export async function getPendingIdentityDecision(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+  let origin: string
+  try { origin = requireCustomerWebOrigin(env) } catch { return unavailable() }
+  if (!configuredRequestOrigin(request, origin)) return authJson({ error: 'invalid_origin' }, 403)
+  const token = cookieValue(request, PENDING_IDENTITY_COOKIE)
+  if (!token) return authJson({ error: 'invalid_or_expired_link' }, 400)
+  const pending = await deps(env, overrides).identityStore.getPending(await sha256Base64Url(token)).catch(() => null)
+  return pending ? authJson({ provider: pending.provider, locale: pending.locale }, 200)
+    : authJson({ error: 'invalid_or_expired_link' }, 400)
+}
+
+export async function postPendingIdentityDecision(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+  let origin: string
+  try { origin = requireCustomerWebOrigin(env) } catch { return unavailable() }
+  if (!configuredRequestOrigin(request, origin) || request.headers.get('origin') !== origin) return authJson({ error: 'invalid_origin' }, 403)
+  if (request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase() !== 'application/json') return authJson({ error: 'invalid_request' }, 415)
+  const token = cookieValue(request, PENDING_IDENTITY_COOKIE)
+  if (!token) return authJson({ error: 'invalid_or_expired_link' }, 400)
+  const d = deps(env, overrides); const tokenHash = await sha256Base64Url(token)
+  const pending = await d.identityStore.getPending(tokenHash).catch(() => null)
+  if (!pending || !pending.csrfHash || !(await pendingCsrfValid(request, pending.csrfHash))) return authJson({ error: 'invalid_csrf' }, 403)
+  const body = await request.json().catch(() => null) as { action?: unknown } | null
+  if (body?.action === 'link_existing' && pending.provider === 'google') {
+    return authJson({ location: '/auth/telegram/start?intent=link_pending' }, 200)
+  }
+  if (body?.action === 'link_existing' && pending.provider === 'telegram') {
+    return authJson({ location: '/auth/google/start?intent=link_pending' }, 200)
+  }
+  if (body?.action !== 'create_new') return authJson({ error: 'invalid_action' }, 422)
+  try {
+    const created = await d.identityStore.createPendingCustomer(tokenHash, pending.provider)
+    return issueCustomerSessionRedirect({ request, userId: created.user_id, returnPath: '/app/account?onboarding=country',
+      webOrigin: origin, store: d.authStore, now: d.now(), randomToken: d.randomToken })
+  } catch {
+    console.error('New Google customer creation failed.', { error_category: 'identity_conflict_or_storage' })
+    return authJson({ error: 'identity_conflict' }, 409)
+  }
+}
+
+export async function getConnectedProviders(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+  const d = deps(env, overrides)
+  const session = await resolveCustomerSession(request, env, { store: d.authStore, now: d.now })
+  if (!session.ok) return authJson({ error: session.error }, session.error === 'invalid_origin' ? 403 : session.error === 'unauthenticated' ? 401 : 503)
+  try {
+    const connected = await d.identityStore.connectedProviders(session.session.userId)
+    return authJson({ telegram: connected.includes('telegram'), google: connected.includes('google') }, 200)
+  } catch { return unavailable() }
+}
+
+export async function createTelegramToGoogleLink(input: {
+  telegramUserId: string; username: string | null; locale: 'ar' | 'en' | 'fr'
+}, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<string> {
+  const origin = requireCustomerWebOrigin(env)
+  const d = deps(env, overrides); const now = d.now(); const token = d.randomToken(); const csrf = d.randomToken()
+  await d.identityStore.createPending({ tokenHash: await sha256Base64Url(token),
+    csrfHash: await sha256Base64Url(csrf),
+    identity: { provider: 'telegram', subject: null, providerUserId: input.telegramUserId, username: input.username },
+    locale: input.locale, returnPath: '/app/account', createdAt: now,
+    expiresAt: new Date(now.getTime() + PENDING_IDENTITY_SECONDS * 1000) })
+  return `${origin}/auth/google/start?intent=link_pending&token=${encodeURIComponent(token)}`
+}
+
+export const googleAuthCookieNames = { flow: GOOGLE_FLOW_COOKIE,
+  pending: PENDING_IDENTITY_COOKIE, pendingCsrf: PENDING_IDENTITY_CSRF_COOKIE } as const

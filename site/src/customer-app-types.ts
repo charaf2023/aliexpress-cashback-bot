@@ -109,6 +109,7 @@ export interface CustomerAccountResponse {
   counts: CustomerWebCounts
   cashback: CustomerWebBalance
   destination: CustomerDestinationResponse
+  signInMethods?: { telegram: boolean; google: boolean }
 }
 
 export interface CustomerMeResponse {
