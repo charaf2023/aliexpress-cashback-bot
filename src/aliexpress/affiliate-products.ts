@@ -66,7 +66,9 @@ export async function checkAffiliateEligibility(
 
   let result: AliExpressApiResult<AffiliateProductDetailResponse>
   try {
-    result = await callAliExpress(PRODUCT_DETAIL_METHOD, parameters, env)
+    result = await callAliExpress(PRODUCT_DETAIL_METHOD, parameters, env, {
+      priority: 'high',
+    })
   } catch {
     return { kind: 'temporary_failure' }
   }

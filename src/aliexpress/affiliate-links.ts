@@ -133,6 +133,7 @@ export function generateAffiliateLinks(
     AFFILIATE_LINK_GENERATE_METHOD,
     businessParameters,
     env,
+    { priority: 'high' },
   )
 }
 

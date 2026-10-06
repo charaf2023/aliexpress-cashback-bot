@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto'
+import type { AliExpressControllerResponse } from './resilience'
 
 const ALIEXPRESS_API_URL = 'https://api-sg.aliexpress.com/sync'
 
@@ -7,6 +8,9 @@ export interface AliExpressEnv {
   ALIEXPRESS_APP_SECRET?: string
   ALIEXPRESS_API_TIMEOUT_MS?: string
   ALIEXPRESS_API_READ_RETRIES?: string
+  ALIEXPRESS_PROVIDER_CONTROLLER?: DurableObjectNamespace<
+    import('./provider-controller').AliExpressProviderController
+  >
 }
 
 export interface AliExpressApiResult<T = unknown> {
@@ -28,6 +32,7 @@ export type AliExpressErrorKind =
   | 'http_error'
   | 'network_error'
   | 'invalid_response'
+  | 'coordinator_unavailable'
 
 export class AliExpressClientError extends Error {
   constructor(
@@ -40,8 +45,9 @@ export class AliExpressClientError extends Error {
   }
 }
 
-interface AliExpressCallOptions {
+export interface AliExpressCallOptions {
   retryTransientRead?: boolean
+  priority?: import('./resilience').AliExpressPriority
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -104,7 +110,7 @@ export function signAliExpressRequest(
     .toUpperCase()
 }
 
-export async function callAliExpress<T = unknown>(
+export async function callAliExpressDirect<T = unknown>(
   method: string,
   businessParameters: AliExpressBusinessParameters,
   env: AliExpressEnv,
@@ -203,6 +209,45 @@ export async function callAliExpress<T = unknown>(
   }
 
   throw new AliExpressClientError('network_error', 'AliExpress API request failed.')
+}
+
+export async function callAliExpress<T = unknown>(
+  method: string,
+  businessParameters: AliExpressBusinessParameters,
+  env: AliExpressEnv,
+  options: AliExpressCallOptions = {},
+): Promise<AliExpressApiResult<T>> {
+  const controller = env.ALIEXPRESS_PROVIDER_CONTROLLER
+  if (!controller) {
+    throw new AliExpressClientError(
+      'coordinator_unavailable',
+      'AliExpress provider coordination is unavailable.',
+    )
+  }
+
+  try {
+    const response: AliExpressControllerResponse = await controller
+      .getByName('cashly-primary-aliexpress-app-v1')
+      .call({
+        method,
+        businessParameters,
+        priority: options.priority ?? 'normal',
+      })
+    if (!('result' in response)) {
+      throw new AliExpressClientError(
+        response.error.kind,
+        'AliExpress API request failed.',
+        response.error.httpStatus,
+      )
+    }
+    return response.result as AliExpressApiResult<T>
+  } catch (error) {
+    if (error instanceof AliExpressClientError) throw error
+    throw new AliExpressClientError(
+      'coordinator_unavailable',
+      'AliExpress provider coordination is unavailable.',
+    )
+  }
 }
 
 export function getAffiliateCategories(

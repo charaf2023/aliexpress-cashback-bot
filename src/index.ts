@@ -50,6 +50,8 @@ import {
   postCustomerWithdrawal,
 } from './customer-web/actions-http'
 
+export { AliExpressProviderController } from './aliexpress/provider-controller'
+
 type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & { ASSETS: Fetcher }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
