@@ -53,7 +53,7 @@ nor successor-allocation sequence access; that sequence remains restricted to
 2. In an owner-controlled database session, create `cashly_runtime` with the
    safe attributes above and a generated password. Do not grant it membership
    in owner/Admin roles.
-3. Apply migrations 0049, 0050, 0051, 0052, then 0053 as the migration owner.
+3. Apply migrations 0049, 0050, 0051, 0052, 0053, then 0054 as the migration owner.
 4. Run the post-migration privilege and financial-integrity checks, including a
    direct connection as `cashly_runtime`.
 5. Store the runtime connection URI as the Main Worker's encrypted
@@ -77,6 +77,6 @@ separate one-time baseline gate and must contain exactly 49 migrations before
 manifest files plus checksums, with age headers and SHA-256 verified and all
 plaintext removed. An independent encrypted copy is required before activation.
 
-With migration 0053 included, the expected post-activation Drizzle journal count
-is 54. Operational creation of the cluster LOGIN role is not a Drizzle migration
+With migrations 0049 through 0054 included, the expected post-activation Drizzle journal count
+is 55. Operational creation of the cluster LOGIN role is not a Drizzle migration
 and does not increment that count.

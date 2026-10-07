@@ -5,6 +5,7 @@ import { renderHomepage } from './homepage'
 import { normalizePublicPath, type PublicRoute } from './public-pages-content'
 import { metadataForRoute, renderPublicPage } from './public-pages'
 import { initializeCustomerApp, initializeIdentityDecision } from './customer-app'
+import { canonicalUrl } from './production-origin'
 
 const storageKey = 'cashly_public_locale'
 const rootElement = document.querySelector<HTMLElement>('#app')
@@ -28,11 +29,14 @@ function setMetadata(locale: PublicLocale, route: PublicRoute | null): void {
   document.documentElement.lang = locale
   document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
   document.documentElement.dataset.canonicalPath = route ?? location.pathname
+  const canonical = canonicalUrl(route ?? '/')
   document.title = metadata.title
   document.querySelector<HTMLMetaElement>('meta[name="description"]')?.setAttribute('content', metadata.description)
   document.querySelector<HTMLMetaElement>('meta[name="robots"]')?.setAttribute('content', metadata.robots)
   document.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.setAttribute('content', metadata.title)
   document.querySelector<HTMLMetaElement>('meta[property="og:description"]')?.setAttribute('content', metadata.description)
+  document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.setAttribute('href', canonical)
+  document.querySelector<HTMLMetaElement>('meta[property="og:url"]')?.setAttribute('content', canonical)
   document.querySelector<HTMLMetaElement>('meta[property="og:locale"]')?.setAttribute('content', locale === 'ar' ? 'ar_DZ' : locale === 'fr' ? 'fr_FR' : 'en_US')
 }
 

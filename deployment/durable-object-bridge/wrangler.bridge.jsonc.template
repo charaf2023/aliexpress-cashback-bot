@@ -1,0 +1,51 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "aliexpress-cashback-bot",
+  "main": "bridge-entrypoint.ts",
+  "compatibility_date": "2026-08-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ALIEXPRESS_PROVIDER_CONTROLLER",
+        "class_name": "AliExpressProviderController"
+      }
+    ]
+  },
+  "exports": {
+    "AliExpressProviderController": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "secrets": {
+    "required": [
+      "DATABASE_URL",
+      "BOT_REPLACEMENT_DATABASE_URL",
+      "ALIEXPRESS_APP_KEY",
+      "ALIEXPRESS_APP_SECRET",
+      "TELEGRAM_BOT_TOKEN",
+      "TELEGRAM_WEBHOOK_SECRET",
+      "TELEGRAM_ADMIN_USER_IDS",
+      "TELEGRAM_SUPPORT_CHAT_ID"
+    ]
+  },
+  "vars": {
+    "ALIEXPRESS_TRACKING_ID": "bot",
+    "ALIEXPRESS_SHIP_TO_COUNTRY": "DZ",
+    "CLAIM_LOOKUP_GRACE_HOURS": "72",
+    "ALIEXPRESS_ORDER_LOOKBACK_HOURS": "72",
+    "ALIEXPRESS_LIFECYCLE_LOOKBACK_HOURS": "168",
+    "ALIEXPRESS_INVALID_LOOKBACK_DAYS": "180",
+    "TELEGRAM_OFFICIAL_CHANNEL_USERNAME": "@CashlyOfficialDZ",
+    "TELEGRAM_OFFICIAL_CHANNEL_ID": "-1004292781994",
+    "TELEGRAM_ACTIVITY_CHANNEL_USERNAME": "@CashlyActivity",
+    "TELEGRAM_ACTIVITY_CHANNEL_ID": "-1004341880505",
+    "TELEGRAM_DEALS_CHANNEL_USERNAME": "@CashlyDeals",
+    "TELEGRAM_DEALS_CHANNEL_ID": "-1004352612482"
+  },
+  "triggers": {
+    "crons": ["*/10 * * * *", "7 * * * *", "23 3 * * *"]
+  }
+}

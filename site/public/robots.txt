@@ -1,4 +1,7 @@
 User-agent: *
 Allow: /
+Disallow: /api/
+Disallow: /auth/
+Disallow: /app
 
-# Sitemap will be added when the production domain is approved.
+Sitemap: https://cash-ly.com/sitemap.xml

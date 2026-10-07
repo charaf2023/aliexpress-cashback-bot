@@ -2,12 +2,20 @@ import { defineConfig } from 'vite'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { publicContent, publicRoutes } from './src/public-pages-content.ts'
+import { canonicalUrl } from './src/production-origin.ts'
 
 const outputDirectory = `${import.meta.dirname}/dist`
 const customerAppRoutes = ['/app', '/app/shop', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account', '/auth/identity/decision', '/auth/identity/telegram-decision', '/auth/identity/conflict'] as const
 
 function escapeAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function withCanonicalUrl(html: string, route: string): string {
+  const canonical = escapeAttribute(canonicalUrl(route))
+  return html
+    .replace(/<link rel="canonical" href="[^"]*"\s*\/>/, `<link rel="canonical" href="${canonical}" />`)
+    .replace(/<meta property="og:url" content="[^"]*"\s*\/>/, `<meta property="og:url" content="${canonical}" />`)
 }
 
 function localizedRouteShells() {
@@ -20,7 +28,7 @@ function localizedRouteShells() {
       for (const route of publicRoutes) {
         if (route === '/') continue
         const page = pages[route]
-        const html = template
+        const html = withCanonicalUrl(template, route)
           .replace(/<title>.*?<\/title>/, `<title>${escapeAttribute(page.metaTitle)}</title>`)
           .replace(/<meta name="description" content="[^"]*"\s*\/>/, `<meta name="description" content="${escapeAttribute(page.metaDescription)}" />`)
           .replace(/<meta property="og:title" content="[^"]*"\s*\/>/, `<meta property="og:title" content="${escapeAttribute(page.metaTitle)}" />`)
@@ -33,7 +41,7 @@ function localizedRouteShells() {
       for (const route of customerAppRoutes) {
         const title = 'Cashly · Customer account'
         const description = 'Secure access to your Cashly account.'
-        const html = template
+        const html = withCanonicalUrl(template, route)
           .replace(/<title>.*?<\/title>/, `<title>${title}</title>`)
           .replace(/<meta name="description" content="[^"]*"\s*\/>/, `<meta name="description" content="${description}" />`)
           .replace(/<meta name="robots" content="[^"]*"\s*\/>/, '<meta name="robots" content="noindex,nofollow" />')

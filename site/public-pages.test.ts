@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { publicSiteConfig } from './src/config'
 import { publicContent, publicRoutes, type PublicRoute } from './src/public-pages-content'
 import { metadataForRoute, renderPublicPage } from './src/public-pages'
+import { canonicalUrl, CASHLY_PRODUCTION_ORIGIN } from './src/production-origin'
 
 const locales = ['ar', 'en', 'fr'] as const
 const informationRoutes = publicRoutes.filter((route): route is Exclude<PublicRoute, '/'> => route !== '/')
@@ -104,6 +105,22 @@ describe('Cashly public information website', () => {
     }
     expect(metadataForRoute('ar', null).robots).toBe('noindex,follow')
     expect(renderPublicPage('ar', null, '/missing')).toContain('data-public-route="not-found"')
+  })
+
+  it('uses the approved apex production origin for canonical, Open Graph, robots, and sitemap metadata', () => {
+    expect(CASHLY_PRODUCTION_ORIGIN).toBe('https://cash-ly.com')
+    expect(canonicalUrl('/')).toBe('https://cash-ly.com/')
+    expect(canonicalUrl('/faq/')).toBe('https://cash-ly.com/faq')
+    const template = readFileSync(new URL('index.html', import.meta.url), 'utf8')
+    expect(template).toContain('<link rel="canonical" href="https://cash-ly.com/"')
+    expect(template).toContain('<meta property="og:url" content="https://cash-ly.com/"')
+    expect(template).not.toContain('www.cash-ly.com')
+    const robots = readFileSync(new URL('public/robots.txt', import.meta.url), 'utf8')
+    expect(robots).toContain('Sitemap: https://cash-ly.com/sitemap.xml')
+    const sitemap = readFileSync(new URL('public/sitemap.xml', import.meta.url), 'utf8')
+    for (const route of publicRoutes) expect(sitemap).toContain(`<loc>${canonicalUrl(route)}</loc>`)
+    expect(sitemap).not.toContain('localhost')
+    expect(sitemap).not.toContain('www.cash-ly.com')
   })
 
   it('uses accessible landmarks, visible labels, safe external links, and active navigation', () => {

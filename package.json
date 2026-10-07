@@ -46,5 +46,12 @@
     "vite": "^8.2.1",
     "vitest": "^4.1.11",
     "wrangler": "4.147.0"
+  },
+  "overrides": {
+    "@esbuild-kit/core-utils": {
+      "esbuild": "0.25.12"
+    },
+    "sharp": "0.35.5",
+    "source-map-js": "1.2.2"
   }
 }

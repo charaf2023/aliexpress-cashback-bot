@@ -29,6 +29,11 @@ Expired flow/session cleanup is bounded to 25 rows and runs only during login re
 
 ## Required production configuration
 
+The canonical production application origin is `https://cash-ly.com`. Public
+pages, `/app`, `/api/*`, and `/auth/*` stay on this one HTTPS hostname so the
+host-only `__Host-` session model remains valid. `www.cash-ly.com` must only
+redirect permanently to the apex and must not serve an authenticated app.
+
 Do not deploy the web authentication routes until the website origin exists and the following bindings are configured:
 
 - `CASHLY_WEB_ORIGIN`: exact HTTPS origin, with no path
@@ -41,12 +46,23 @@ Do not deploy the web authentication routes until the website origin exists and 
 
 No values belong in Git. `DATABASE_URL` remains the existing database binding.
 
+Reviewed production values:
+
+- `CASHLY_WEB_ORIGIN=https://cash-ly.com`
+- `TELEGRAM_OIDC_CALLBACK_URL=https://cash-ly.com/auth/telegram/callback`
+- `GOOGLE_OIDC_CALLBACK_URL=https://cash-ly.com/auth/google/callback`
+
+The client IDs and secrets remain operator-supplied production configuration.
+Build the Website with `VITE_TELEGRAM_LOGIN_ENABLED=true` and
+`VITE_GOOGLE_LOGIN_ENABLED=true` only after both live provider configurations
+have been validated.
+
 In the BotFather mini app:
 
 1. Select `@AliCashbackDZBot`.
 2. Open **Login Widget**.
 3. Register the exact Cashly website HTTPS origin.
-4. Register the exact callback: `<CASHLY_WEB_ORIGIN>/auth/telegram/callback`.
+4. Register the exact callback: `https://cash-ly.com/auth/telegram/callback`.
 5. Store the displayed Client ID and Client Secret in the Worker secret/configuration system.
 6. Keep the signing algorithm at RS256 for this implementation.
 7. Do not enable or request phone or write access.

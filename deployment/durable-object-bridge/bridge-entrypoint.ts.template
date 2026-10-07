@@ -1,0 +1,20 @@
+import { DurableObject } from 'cloudflare:workers'
+import productionWorker from './src/index'
+
+/**
+ * Lifecycle-only bridge class.
+ *
+ * The proven production Worker does not reference the binding, so no request is
+ * routed here. A fail-closed response protects against accidental direct use
+ * while establishing the Durable Object namespace for the later D1.2 Worker.
+ */
+export class AliExpressProviderController extends DurableObject<Record<string, never>> {
+  async fetch(): Promise<Response> {
+    return new Response('Cashly provider coordination is not active in this bridge.', {
+      status: 503,
+      headers: { 'Cache-Control': 'no-store' },
+    })
+  }
+}
+
+export default productionWorker
