@@ -213,7 +213,10 @@ export async function runRecoveryCheck(client, mode) {
     join pg_catalog.pg_namespace namespace on namespace.oid=procedure_row.pronamespace
     join pg_catalog.pg_roles owner on owner.oid=procedure_row.proowner
     where procedure_row.prosecdef
-      and namespace.nspname in ('admin_actions_api','bot_actions_api','operations_api','order_reconciliation_api')
+      and namespace.nspname in (
+        'public','admin_actions_api','bot_actions_api','operations_api',
+        'order_reconciliation_api','cashly_runtime_api','cashly_identity_api'
+      )
     order by namespace.nspname, procedure_row.proname, identity_arguments
   `, [], 'security_definer_routines')
 

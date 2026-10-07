@@ -53,7 +53,7 @@ deployment/version ID and smoke-test existing bot, AliExpress, and cron behavior
 The bridge deliberately does not use the binding. Its default export is the
 proven production Worker unchanged. The inert class returns HTTP 503 if invoked
 unexpectedly. It requires no Web assets, OIDC configuration, `cashly_runtime`,
-or migrations 0049–0054.
+or migrations 0049–0055.
 
 The bridge is the rollback floor for the final D1.2 Worker. Never roll the final
 Worker back to a version older than the recorded bridge deployment.

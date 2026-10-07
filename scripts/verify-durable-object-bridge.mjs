@@ -61,7 +61,7 @@ check(entrypoint.includes("import productionWorker from './src/index'")
   && entrypoint.includes('export default productionWorker'), 'baseline_default_export_preserved')
 check(entrypoint.includes('status: 503') && !entrypoint.includes('.get('), 'durable_object_inert_fail_closed')
 check(sourceText === '', 'baseline_has_no_controller_routing')
-check(!/0049|0050|0051|0052|0053|0054/.test(migrationNames), 'no_pending_migration_dependency')
+check(!/0049|0050|0051|0052|0053|0054|0055/.test(migrationNames), 'no_pending_migration_dependency')
 check(!/OIDC|CASHLY_WEB_ORIGIN|GOOGLE_|cashly_runtime|cashly_preview/.test(entrypoint + JSON.stringify(config)), 'no_web_oidc_runtime_role_or_preview_dependency')
 
 if (bundlePath) {

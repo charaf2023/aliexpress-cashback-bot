@@ -73,7 +73,7 @@ The deployed source baseline is therefore resolved to that immutable commit.
 - add only the `AliExpressProviderController` class export plus binding and
   SQLite-backed lifecycle declaration;
 - do not route requests to the object and do not activate D1.2;
-- do not include Website/auth behavior that needs migrations 0049–0054;
+- do not include Website/auth behavior that needs migrations 0049–0055;
 - compile and pass a Wrangler dry run with no secret or preview code;
 - record the bridge deployment/version ID and smoke-test existing production
   behavior before any later migration/auth step.
@@ -92,7 +92,7 @@ after the database/configuration gates are complete.
 ## Controlled activation order
 
 1. Prove the deployed source baseline and prepare/review the bridge artifact.
-2. Dry-run the bridge and confirm it requires neither 0049–0054 nor Web OIDC.
+2. Dry-run the bridge and confirm it requires neither 0049–0055 nor Web OIDC.
 3. Configure DNS/custom-domain/provider settings in a non-live prepared state.
 4. During the approved window, deploy the bridge with `wrangler deploy` so the
    Durable Object lifecycle reconciles; do not use versions upload for a
@@ -102,7 +102,7 @@ after the database/configuration gates are complete.
 6. Confirm production has exactly 49 migrations.
 7. Execute and independently verify the encrypted `pre_migration` backup.
 8. Provision `cashly_runtime` operationally with its reviewed safe attributes.
-9. Apply 0049 through 0054 in order using migration authority; require count 55.
+9. Apply 0049 through 0055 in order using migration authority; require count 56.
 10. Verify financial/state/security invariants and grants/denials while
     connected as `cashly_runtime`.
 11. Store the runtime connection as the Main Worker `DATABASE_URL` without

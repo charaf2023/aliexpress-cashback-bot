@@ -53,6 +53,7 @@ let destinationCountryUpgradeAppliedFromPreviousVersion = false
 let runtimeRoleBootstrapRequired = false
 let runtimeRoleUpgradeApplied = false
 let crossProviderIdentityUpgradeApplied = false
+let identityDefinerOwnershipRepairApplied = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -235,6 +236,11 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       }else if(entry.tag==='0054_google_cross_provider_identity'){
         query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
         crossProviderIdentityUpgradeApplied=query("select (to_regprocedure('cashly_identity_api.create_pending_customer(text,text)') is not null)::text;").output==='true'
+      }else if(entry.tag==='0055_identity_security_definer_ownership'){
+        const before=query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_roles owner_role on owner_role.oid=p.proowner where n.nspname='cashly_identity_api' and owner_role.rolcanlogin;").output
+        query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
+        const after=query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api' and pg_get_userbyid(p.proowner)='admin_action_executor';").output
+        identityDefinerOwnershipRepairApplied=before==='7'&&after==='7'
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -265,6 +271,17 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select has_schema_privilege('public','cashly_identity_api','USAGE')||'|'||has_function_privilege('public','cashly_identity_api.attach_identity(integer,text,text,text,text)','EXECUTE');").output).toBe('false|false')
     expect(query("select has_table_privilege('cashly_runtime','public.customer_pending_identities','INSERT')||'|'||has_table_privilege('cashly_runtime','public.customer_identities','UPDATE')||'|'||has_sequence_privilege('cashly_runtime','public.customer_pending_identities_id_seq','USAGE');").output).toBe('false|false|false')
     expect(query("select has_function_privilege('cashly_runtime','cashly_identity_api.attach_identity(integer,text,text,text,text)','EXECUTE')||'|'||has_function_privilege('cashly_runtime','cashly_identity_api.create_pending_customer(text,text)','EXECUTE');").output).toBe('true|true')
+  })
+  it('applies 0055 by transferring all seven identity definers to the non-login executor without changing grants or paths',()=>{
+    expect(identityDefinerOwnershipRepairApplied).toBe(true)
+    expect(query(`select count(*)||'|'||count(*) filter(where pg_get_userbyid(p.proowner)='admin_action_executor')
+      ||'|'||count(*) filter(where p.prosecdef)
+      ||'|'||count(*) filter(where exists(select 1 from unnest(coalesce(p.proconfig,array[]::text[])) setting where setting like 'search_path=%'))
+      ||'|'||count(*) filter(where has_function_privilege('cashly_runtime',p.oid,'EXECUTE'))
+      ||'|'||count(*) filter(where has_function_privilege('public',p.oid,'EXECUTE'))
+      from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api';`).output)
+      .toBe('7|7|7|7|7|0')
+    expect(query("select rolcanlogin::text from pg_roles where rolname='admin_action_executor';").output).toBe('false')
   })
   it('creates or links exactly one canonical customer only through the verified identity API',async()=>{
     const financialBefore=query("select count(*)||'|'||coalesce(sum(cashback_amount),0)::text from public.cashback_items;").output
@@ -354,7 +371,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       join pg_roles owner_role on owner_role.oid=p.proowner
       where p.prosecdef and n.nspname in (
         'public','admin_actions_api','order_reconciliation_api','operations_api',
-        'bot_actions_api','cashly_runtime_api'
+        'bot_actions_api','cashly_runtime_api','cashly_identity_api'
       ) and (
         owner_role.rolcanlogin
         or not exists(select 1 from unnest(coalesce(p.proconfig,array[]::text[])) setting where setting like 'search_path=%')
