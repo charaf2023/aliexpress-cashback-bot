@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { affiliateOrders, cashbackClaims } from '../db/schema'
 import {
@@ -305,24 +305,33 @@ export async function claimOrderForUser(
   const verificationExpiresAt = new Date(
     now.getTime() + getClaimLookupGraceHours(env) * 60 * 60 * 1000,
   )
-  const [claim] = await runClaimDatabaseStage(
+  const insertResult = await runClaimDatabaseStage(
     'claim_insert_failed',
-    () => db
-      .insert(cashbackClaims)
-      .values({
-        orderId: normalizedOrderId,
-        userId,
-        status: eligibleOrderState.status,
-        verificationExpiresAt,
-        lastCheckedAt: now,
-        verifiedAt:
-          eligibleOrderState.status === 'pending' ? now : null,
-        claimedAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoNothing({ target: cashbackClaims.orderId })
-      .returning({ status: cashbackClaims.status }),
+    () => db.execute<{ status: string }>(sql`
+      insert into ${cashbackClaims} (
+        "order_id",
+        "user_id",
+        "status",
+        "verification_expires_at",
+        "last_checked_at",
+        "verified_at",
+        "claimed_at",
+        "updated_at"
+      ) values (
+        ${normalizedOrderId},
+        ${userId},
+        ${eligibleOrderState.status},
+        ${verificationExpiresAt},
+        ${now},
+        ${eligibleOrderState.status === 'pending' ? now : null},
+        ${now},
+        ${now}
+      )
+      on conflict ("order_id") do nothing
+      returning "status"
+    `),
   )
+  const claim = insertResult.rows[0]
 
   if (!claim) {
     const [concurrentClaim] = await runClaimDatabaseStage(

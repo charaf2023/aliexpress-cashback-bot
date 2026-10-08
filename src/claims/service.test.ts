@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 
 const fixture = vi.hoisted(() => ({
   claim: null as null | { id: number; orderId: string; userId: number; status: string },
   affiliateStatuses: [] as string[],
   insertCount: 0,
+  insertQuery: null as SQL | null,
   updateCount: 0,
 }))
 
@@ -19,14 +22,19 @@ vi.mock('../db/client', () => ({
         },
       }),
     }),
-    insert: () => ({ values: (value: { orderId: string; userId: number; status: string }) => ({
-      onConflictDoNothing: () => ({ returning: async () => {
-        if (fixture.claim) return []
-        fixture.insertCount += 1
-        fixture.claim = { id: 1, orderId: value.orderId, userId: value.userId, status: value.status }
-        return [{ status: value.status }]
-      } }),
-    }) }),
+    execute: async (query: SQL) => {
+      fixture.insertQuery = query
+      if (fixture.claim) return { rows: [] }
+      fixture.insertCount += 1
+      const status = fixture.affiliateStatuses.length > 0 ? 'pending' : 'awaiting_order'
+      fixture.claim = {
+        id: 1,
+        orderId: '90071992547409931234',
+        userId: 71,
+        status,
+      }
+      return { rows: [{ status }] }
+    },
     update: () => ({ set: (value: { status: string }) => ({ where: () => ({ returning: async () => {
       if (!fixture.claim || fixture.claim.status !== 'expired_unverified') return []
       fixture.updateCount += 1
@@ -45,6 +53,7 @@ describe('parent-order claim ownership', () => {
     fixture.claim = null
     fixture.affiliateStatuses = []
     fixture.insertCount = 0
+    fixture.insertQuery = null
     fixture.updateCount = 0
   })
 
@@ -53,6 +62,13 @@ describe('parent-order claim ownership', () => {
     expect(result).toMatchObject({ result: 'awaiting_order', claimCreated: true, claimStatus: 'awaiting_order', eligibleSubOrderCount: 0 })
     expect(fixture.claim).toMatchObject({ orderId: '90071992547409931234', userId: 71, status: 'awaiting_order' })
     expect(fixture.insertCount).toBe(1)
+
+    const insert = new PgDialect().sqlToQuery(fixture.insertQuery as SQL)
+    expect(insert.sql).not.toMatch(/\"id\"/)
+    expect(insert.sql).not.toContain('\"web_reference\"')
+    expect(insert.sql).toContain('on conflict (\"order_id\") do nothing')
+    expect(insert.params[0]).toBe('90071992547409931234')
+    expect(typeof insert.params[0]).toBe('string')
   })
 
   it('is idempotent for the same owner and fails closed for a different owner', async () => {

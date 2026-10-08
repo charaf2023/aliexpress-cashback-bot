@@ -1296,6 +1296,8 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     query("insert into public.users(id,telegram_user_id) values(1,'CLAIM-ONLY-CUSTOMER');")
     query("set role cashly_runtime; insert into public.cashback_claims(order_id,user_id,status) values('90071992547409931234',1,'awaiting_order'); reset role;")
     expect(query("select count(*) from cashback_claims where order_id='90071992547409931234' and user_id=1 and status='awaiting_order';").output).toBe('1')
+    expect(query("select (id > 0 and web_reference is not null)::text from cashback_claims where order_id='90071992547409931234';").output).toBe('true')
+    expect(query("select has_column_privilege('cashly_runtime','public.cashback_claims','id','INSERT')||'|'||has_column_privilege('cashly_runtime','public.cashback_claims','web_reference','INSERT');").output).toBe('false|false')
     expect(query('select (select count(*) from cashback_items)||\'|\'||(select count(*) from funding_batches)||\'|\'||(select count(*) from withdrawal_requests);').output).toBe('0|0|0')
     expect(query("set role cashly_runtime; update public.cashback_claims set user_id=2 where order_id='90071992547409931234'; reset role;", true).status).not.toBe(0)
     expect(query("select user_id from cashback_claims where order_id='90071992547409931234';").output).toBe('1')

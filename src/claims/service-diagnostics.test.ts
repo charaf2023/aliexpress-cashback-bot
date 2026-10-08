@@ -71,23 +71,17 @@ vi.mock('../db/client', () => ({
         },
       }),
     }),
-    insert: () => ({
-      values: (value: { orderId: string; userId: number; status: string }) => ({
-        onConflictDoNothing: () => ({
-          returning: async () => {
-            fail('claim_insert_failed')
-            if (fixture.insertConflict) return []
-            fixture.claim = {
-              id: 1,
-              orderId: value.orderId,
-              userId: value.userId,
-              status: value.status,
-            }
-            return [{ status: value.status }]
-          },
-        }),
-      }),
-    }),
+    execute: async () => {
+      fail('claim_insert_failed')
+      if (fixture.insertConflict) return { rows: [] }
+      fixture.claim = {
+        id: 1,
+        orderId: '90071992547409931234',
+        userId: 71,
+        status: 'awaiting_order',
+      }
+      return { rows: [{ status: 'awaiting_order' }] }
+    },
   }),
 }))
 
