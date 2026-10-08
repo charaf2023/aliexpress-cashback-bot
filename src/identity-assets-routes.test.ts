@@ -10,6 +10,7 @@ const identityRoutes = [
   '/auth/identity/decision',
   '/auth/identity/telegram-decision',
   '/auth/identity/conflict',
+  '/auth/onboarding/country',
 ] as const
 
 const canonicalIdentityRoutes = identityRoutes.map((route) => `${route}/`)

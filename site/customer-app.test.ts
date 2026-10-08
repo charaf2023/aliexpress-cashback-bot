@@ -2,11 +2,15 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   customerAppRoutes,
+  countryOnboardingLocation,
+  countryOnboardingRoute,
   formatCustomerUsd,
   normalizeCustomerAppRoute,
+  renderCountryOnboarding,
   renderCustomerAppPage,
   renderIdentityDecision,
   renderCustomerLogin,
+  safeCountryOnboardingReturn,
 } from './src/customer-app'
 import { customerAppTranslationsComplete } from './src/customer-app-i18n'
 
@@ -84,6 +88,47 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).toContain('value="FR" selected')
     expect(html).toContain('Shopping and delivery destination')
     expect(html).toContain('nationality, residence, or language')
+  })
+
+  it.each([
+    ['ar', 'rtl', 'اختر بلد التسوق', 'نستخدم بلدك لإنشاء روابط كاش باك مناسبة لوجهتك على AliExpress.', 'تأكيد البلد والمتابعة'],
+    ['en', 'ltr', 'Choose your shopping country', 'We use your country to create cashback links for the correct AliExpress destination.', 'Confirm country and continue'],
+    ['fr', 'ltr', 'Choisissez votre pays d’achat', 'Nous utilisons votre pays pour créer des liens cashback adaptés à votre destination AliExpress.', 'Confirmer le pays et continuer'],
+  ] as const)('renders dedicated %s country onboarding without the Account shell', (locale, direction, title, description, action) => {
+    const html = renderCountryOnboarding(locale, 'DZ')
+    expect(countryOnboardingRoute).toBe('/auth/onboarding/country')
+    expect(html).toContain(`lang="${locale}" dir="${direction}"`)
+    expect(html).toContain(title)
+    expect(html).toContain(description)
+    expect(html).toContain(action)
+    expect(html).toContain('value="DZ" selected')
+    expect(html.match(/<option /g)).toHaveLength(37)
+    expect(html).not.toContain('customer-sidebar')
+    expect(html).not.toContain('customer-account-grid')
+  })
+
+  it('preserves only allowlisted same-origin app return destinations', () => {
+    expect(safeCountryOnboardingReturn('/app/shop/')).toBe('/app/shop/')
+    expect(safeCountryOnboardingReturn('/app/orders/?page=2')).toBe('/app/orders/?page=2')
+    expect(safeCountryOnboardingReturn('/app')).toBe('/app/')
+    for (const unsafe of [null, 'https://evil.example/app', '//evil.example/app', 'javascript:alert(1)', '/auth/identity/decision', '/app/unknown', '/app/shop/#escape', '/app\\shop']) {
+      expect(safeCountryOnboardingReturn(unsafe)).toBe('/app/')
+    }
+  })
+
+  it('gates every unconfirmed app route to dedicated onboarding and leaves Account as settings', () => {
+    const source = readFileSync('site/src/customer-app.ts', 'utf8')
+    const entrypoint = readFileSync('site/src/main.ts', 'utf8')
+    expect(source).not.toContain('/app/account?onboarding=country')
+    for (const route of ['/app/', '/app/shop/', '/app/orders/', '/app/orders/add/', '/app/cashback/', '/app/withdrawals/']) {
+      expect(countryOnboardingLocation(false, route)).toBe(`${countryOnboardingRoute}?return_to=${encodeURIComponent(route)}`)
+    }
+    expect(countryOnboardingLocation(true, '/app/shop/')).toBeNull()
+    expect(entrypoint).toContain("location.pathname === '/auth/onboarding/country'")
+    expect(renderCustomerAppPage('/app/account', 'en', {
+      locale: 'en', counts: { trackedOrderCount: 0, withdrawalCount: 0 }, cashback: zeroBalance,
+      destination: { code: 'DZ', confirmed: true, providerSupported: true },
+    })).toContain('Your account')
   })
 
   it('uses exact decimal strings rather than floating point for money display', () => {

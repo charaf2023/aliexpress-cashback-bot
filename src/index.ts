@@ -18,6 +18,7 @@ import {
   getCustomerSession,
   logoutCustomerSession,
   startTelegramWebLogin,
+  customerAuthCookieNames,
 } from './auth/http'
 import type { CustomerAuthEnv } from './auth/config'
 import {
@@ -57,9 +58,24 @@ type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & { ASSE
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
 
-app.get('/', (c) =>
-  c.json({ message: 'AliExpress Cashback Bot API is running' }),
-)
+export function hasNamedCookie(request: Request, name: string): boolean {
+  const header = request.headers.get('cookie')
+  if (!header) return false
+  return header.split(';').some((part) => {
+    const separator = part.indexOf('=')
+    return separator > 0 && part.slice(0, separator).trim() === name
+      && part.slice(separator + 1).trim().length > 0
+  })
+}
+
+app.get('/', (c) => {
+  if (hasNamedCookie(c.req.raw, customerAuthCookieNames.session)) {
+    return new Response(null, { status: 302, headers: {
+      location: '/app/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
+    } })
+  }
+  return c.env.ASSETS.fetch(c.req.raw)
+})
 
 app.get('/health', (c) => c.json({ status: 'ok' }))
 
@@ -74,6 +90,8 @@ app.get('/auth/identity/telegram-decision', (c) => c.env.ASSETS.fetch(c.req.raw)
 app.get('/auth/identity/telegram-decision/', (c) => c.env.ASSETS.fetch(c.req.raw))
 app.get('/auth/identity/conflict', (c) => c.env.ASSETS.fetch(c.req.raw))
 app.get('/auth/identity/conflict/', (c) => c.env.ASSETS.fetch(c.req.raw))
+app.get('/auth/onboarding/country', (c) => c.env.ASSETS.fetch(c.req.raw))
+app.get('/auth/onboarding/country/', (c) => c.env.ASSETS.fetch(c.req.raw))
 app.post('/auth/identity/decision', (c) => postPendingIdentityDecision(c.req.raw, c.env))
 app.get('/auth/handoff/:token', (c) => consumeCustomerWebHandoff(c.req.raw, c.req.param('token'), c.env))
 app.post('/auth/logout', (c) => logoutCustomerSession(c.req.raw, c.env))

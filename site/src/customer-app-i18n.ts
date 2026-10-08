@@ -2,6 +2,7 @@ import type { PublicLocale } from './i18n'
 
 const translations = {
   ar: {
+    countryOnboardingTitle: 'اختر بلد التسوق', countryOnboardingDescription: 'نستخدم بلدك لإنشاء روابط كاش باك مناسبة لوجهتك على AliExpress.', countryOnboardingAction: 'تأكيد البلد والمتابعة',
     appName: 'حسابي في Cashly', dashboard: 'الرئيسية', orders: 'طلباتي', cashback: 'الكاش باك',
     withdrawals: 'السحوبات', account: 'حسابي', logout: 'تسجيل الخروج', menu: 'فتح القائمة', closeMenu: 'إغلاق القائمة',
     welcome: 'مرحباً بك في Cashly', welcomeText: 'تابع طلباتك وكاش باكك من مكان واحد.',
@@ -50,6 +51,7 @@ const translations = {
     saveLanguage: 'حفظ اللغة', languageSaved: 'تم تحديث لغة حساب Cashly.', destination: 'بلد التسوق والتوصيل', destinationNote: 'هذا الاختيار خاص بالتسوق والتوصيل عبر AliExpress ولا يحدد الجنسية أو الإقامة أو اللغة.', destinationChoose: 'اختر بلد التسوق', destinationSave: 'تأكيد بلد التسوق', destinationUnavailable: 'التسوق المتتبّع غير متاح حالياً لهذه الوجهة.', destinationRequired: 'أكّد بلد التسوق قبل إنشاء رابط AliExpress متتبّع.', actionError: 'تعذّر إتمام العملية الآن. راجع البيانات وحاول مجدداً.', illustrativePreview: 'معاينة محلية فقط', skip: 'انتقل إلى المحتوى',
   },
   en: {
+    countryOnboardingTitle: 'Choose your shopping country', countryOnboardingDescription: 'We use your country to create cashback links for the correct AliExpress destination.', countryOnboardingAction: 'Confirm country and continue',
     appName: 'My Cashly account', dashboard: 'Home', orders: 'My Orders', cashback: 'Cashback',
     withdrawals: 'Withdrawals', account: 'My Account', logout: 'Log out', menu: 'Open menu', closeMenu: 'Close menu',
     welcome: 'Welcome to Cashly', welcomeText: 'Your orders and cashback, together in one place.',
@@ -98,6 +100,7 @@ const translations = {
     saveLanguage: 'Save language', languageSaved: 'Your Cashly account language was updated.', destination: 'Shopping and delivery destination', destinationNote: 'This preference controls AliExpress shopping and delivery only. It is not nationality, residence, or language.', destinationChoose: 'Choose shopping destination', destinationSave: 'Confirm shopping destination', destinationUnavailable: 'Tracked shopping is currently unavailable for this destination.', destinationRequired: 'Confirm your shopping destination before creating a tracked AliExpress link.', actionError: 'We could not complete that action. Check the details and try again.', illustrativePreview: 'Local preview only', skip: 'Skip to content',
   },
   fr: {
+    countryOnboardingTitle: 'Choisissez votre pays d’achat', countryOnboardingDescription: 'Nous utilisons votre pays pour créer des liens cashback adaptés à votre destination AliExpress.', countryOnboardingAction: 'Confirmer le pays et continuer',
     appName: 'Mon compte Cashly', dashboard: 'Accueil', orders: 'Mes commandes', cashback: 'Mon cashback',
     withdrawals: 'Retraits', account: 'Mon compte', logout: 'Déconnexion', menu: 'Ouvrir le menu', closeMenu: 'Fermer le menu',
     welcome: 'Bienvenue sur Cashly', welcomeText: 'Vos commandes et votre cashback au même endroit.',

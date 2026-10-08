@@ -22,6 +22,7 @@ import {
 
 export const customerAppRoutes = ['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'] as const
 export type CustomerAppRoute = typeof customerAppRoutes[number] | `/app/orders/${string}` | `/app/support/${string}`
+export const countryOnboardingRoute = '/auth/onboarding/country'
 
 function escapeHtml(value: string | number): string {
   return String(value).replace(/[&<>'"]/g, (character) => ({
@@ -34,6 +35,23 @@ export function normalizeCustomerAppRoute(pathname: string): CustomerAppRoute {
   if (/^\/app\/orders\/[0-9a-f-]{36}$/i.test(normalized)) return normalized as `/app/orders/${string}`
   if (/^\/app\/support\/[0-9a-f-]{36}$/i.test(normalized)) return normalized as `/app/support/${string}`
   return customerAppRoutes.includes(normalized as (typeof customerAppRoutes)[number]) ? normalized as CustomerAppRoute : '/app'
+}
+
+export function safeCountryOnboardingReturn(value: string | null | undefined): string {
+  if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return '/app/'
+  let target: URL
+  try { target = new URL(value, 'https://cashly.invalid') } catch { return '/app/' }
+  if (target.origin !== 'https://cashly.invalid' || target.hash) return '/app/'
+  const canonicalPath = target.pathname !== '/app' && target.pathname.endsWith('/')
+    ? target.pathname.slice(0, -1) : target.pathname
+  if (normalizeCustomerAppRoute(target.pathname) !== canonicalPath) return '/app/'
+  return `${target.pathname === '/app' ? '/app/' : target.pathname}${target.search}`
+}
+
+export function countryOnboardingLocation(destinationConfirmed: boolean, intendedPath: string): string | null {
+  if (destinationConfirmed) return null
+  const intended = safeCountryOnboardingReturn(intendedPath)
+  return `${countryOnboardingRoute}?return_to=${encodeURIComponent(intended)}`
 }
 
 export function formatCustomerUsd(value: string): string {
@@ -233,8 +251,16 @@ function renderWithdrawals(locale: PublicLocale, data: CustomerWithdrawalsRespon
 }
 
 function renderAccountBase(locale: PublicLocale, data: CustomerAccountResponse): string {
-  const countryOptions = DESTINATION_COUNTRIES.map((country) => `<option value="${country.code}"${country.code === data.destination.code ? ' selected' : ''}${country.enabled && country.providerVerified ? '' : ' disabled'}>${destinationCountryFlag(country.code)} ${escapeHtml(destinationCountryName(country.code, locale))}${country.enabled && country.providerVerified ? '' : ` · ${escapeHtml(appText(locale, 'destinationUnavailable'))}`}</option>`).join('')
+  const countryOptions = destinationOptions(locale, data.destination.code)
   return `${pageHeading(appText(locale, 'accountTitle'), appText(locale, 'accountIntro'))}<section class="customer-account-grid"><article class="customer-neon-card customer-account-language">${icon('account')}<span>${appText(locale, 'language')}</span><form data-locale-form><select name="locale" aria-label="${appText(locale, 'language')}"><option value="ar"${locale === 'ar' ? ' selected' : ''}>العربية</option><option value="en"${locale === 'en' ? ' selected' : ''}>English</option><option value="fr"${locale === 'fr' ? ' selected' : ''}>Français</option></select><button class="customer-button customer-button--ghost" type="submit">${appText(locale, 'saveLanguage')}</button></form><p>${appText(locale, 'languageNote')}</p><div data-locale-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-country"><span>🌍</span><h2>${appText(locale, data.destination.confirmed ? 'destination' : 'destinationChoose')}</h2><p>${appText(locale, 'destinationNote')}</p><form data-country-form><select name="countryCode" aria-label="${appText(locale, 'destinationChoose')}">${countryOptions}</select><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'destinationSave')}</button></form><div data-country-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-stat">${icon('orders')}<span>${appText(locale, 'orderCount')}</span><strong>${data.counts.trackedOrderCount}</strong></article><article class="customer-neon-card customer-account-stat">${icon('withdrawals')}<span>${appText(locale, 'withdrawalCount')}</span><strong>${data.counts.withdrawalCount}</strong></article><article class="customer-neon-card customer-account-privacy"><span>🛡️</span><p>${appText(locale, 'noPrivateData')}</p></article></section>`
+}
+
+function destinationOptions(locale: PublicLocale, selectedCode: string): string {
+  return DESTINATION_COUNTRIES.map((country) => `<option value="${country.code}"${country.code === selectedCode ? ' selected' : ''}${country.enabled && country.providerVerified ? '' : ' disabled'}>${destinationCountryFlag(country.code)} ${escapeHtml(destinationCountryName(country.code, locale))}${country.enabled && country.providerVerified ? '' : ` · ${escapeHtml(appText(locale, 'destinationUnavailable'))}`}</option>`).join('')
+}
+
+export function renderCountryOnboarding(locale: PublicLocale, selectedCode = 'DZ'): string {
+  return `<main class="customer-login country-onboarding" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="country-onboarding-card customer-neon-card"><img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly" width="180" height="74"><span class="country-onboarding-icon" aria-hidden="true">🌍</span><h1>${appText(locale, 'countryOnboardingTitle')}</h1><p>${appText(locale, 'countryOnboardingDescription')}</p><form data-country-onboarding-form><label><span>${appText(locale, 'countryOnboardingTitle')}</span><select name="countryCode" aria-label="${appText(locale, 'countryOnboardingTitle')}">${destinationOptions(locale, selectedCode)}</select></label><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'countryOnboardingAction')}</button></form><div data-country-result role="status" aria-live="polite"></div></section></main>`
 }
 
 function renderAccount(locale: PublicLocale, data: CustomerAccountResponse): string {
@@ -651,8 +677,12 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         locale = normalizePublicLocale(me.locale)
         document.documentElement.lang = locale
         document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
-        if (!me.destinationCountryConfirmed && route !== '/app/account') {
-          location.replace('/app/account?onboarding=country')
+        const onboardingLocation = countryOnboardingLocation(
+          me.destinationCountryConfirmed,
+          `${location.pathname}${location.search}`,
+        )
+        if (onboardingLocation) {
+          location.replace(onboardingLocation)
           return
         }
         const response = await fetch(endpointFor(route), { credentials: 'same-origin', cache: 'no-store' })
@@ -685,4 +715,54 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
     }
   }
   await run()
+}
+
+export async function initializeCountryOnboarding(root: HTMLElement): Promise<void> {
+  const query = new URLSearchParams(location.search)
+  const returnTarget = safeCountryOnboardingReturn(query.get('return_to'))
+  let locale = normalizePublicLocale(query.get('locale'))
+  document.documentElement.lang = locale
+  document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+  document.querySelector<HTMLMetaElement>('meta[name="robots"]')?.setAttribute('content', 'noindex,nofollow')
+  document.title = `Cashly · ${appText(locale, 'countryOnboardingTitle')}`
+  root.innerHTML = `<main class="customer-login country-onboarding" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="country-onboarding-card customer-neon-card"><span class="customer-loader" aria-hidden="true"></span><p>${appText(locale, 'loading')}</p></section></main>`
+
+  const meResponse = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
+  if (meResponse.status === 401) {
+    root.innerHTML = renderCustomerLogin(locale)
+    installCustomerInteractions(root, () => { void initializeCountryOnboarding(root) }, locale)
+    return
+  }
+  if (!meResponse.ok) {
+    root.innerHTML = `<main class="customer-login country-onboarding" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="country-onboarding-card customer-neon-card" role="alert"><h1>${appText(locale, 'loadError')}</h1></section></main>`
+    return
+  }
+  const me = await meResponse.json() as CustomerMeResponse
+  locale = normalizePublicLocale(me.locale)
+  document.documentElement.lang = locale
+  document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+  document.title = `Cashly · ${appText(locale, 'countryOnboardingTitle')}`
+  if (me.destinationCountryConfirmed) {
+    location.replace(returnTarget)
+    return
+  }
+
+  root.innerHTML = renderCountryOnboarding(locale, me.destinationCountryCode)
+  root.querySelector<HTMLFormElement>('[data-country-onboarding-form]')?.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    const form = event.currentTarget as HTMLFormElement
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+    if (submit) submit.disabled = true
+    const response = await postCustomerJson('/api/customer/country', {
+      countryCode: new FormData(form).get('countryCode'),
+    })
+    if (response.ok) {
+      location.replace(returnTarget)
+      return
+    }
+    const result = root.querySelector<HTMLElement>('[data-country-result]')
+    if (result) result.textContent = response.status === 422
+      ? appText(locale, 'destinationUnavailable') : appText(locale, 'actionError')
+    if (submit) submit.disabled = false
+  })
 }

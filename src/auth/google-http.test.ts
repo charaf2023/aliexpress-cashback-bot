@@ -147,6 +147,7 @@ describe('Google auth and identity decision HTTP',()=>{
     const response=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/decision`,{method:'POST',headers:{origin,
       'content-type':'application/json','x-csrf-token':pendingCsrf,cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`},body:JSON.stringify({action:'create_new'})}),env,deps)
     expect(response.status).toBe(303);expect(identity.created).toBe(1)
+    expect(response.headers.get('location')).toBe(`${origin}/auth/onboarding/country`)
     expect([...auth.sessions.values()][0]?.userId).toBe(91)
   })
 
@@ -168,6 +169,7 @@ describe('Google auth and identity decision HTTP',()=>{
     const create=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/telegram-decision`,{
       method:'POST',headers,body:JSON.stringify({action:'create_new'})}),env,deps)
     expect(create.status).toBe(303)
+    expect(create.headers.get('location')).toBe(`${origin}/auth/onboarding/country`)
     expect(identity.createdProvider).toBe('telegram')
   })
 

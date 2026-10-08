@@ -251,7 +251,7 @@ export async function postPendingIdentityDecision(request: Request, env: Custome
   if (body?.action !== 'create_new') return authJson({ error: 'invalid_action' }, 422)
   try {
     const created = await d.identityStore.createPendingCustomer(tokenHash, pending.provider)
-    return issueCustomerSessionRedirect({ request, userId: created.user_id, returnPath: '/app/account?onboarding=country',
+    return issueCustomerSessionRedirect({ request, userId: created.user_id, returnPath: '/auth/onboarding/country',
       webOrigin: origin, store: d.authStore, now: d.now(), randomToken: d.randomToken })
   } catch {
     console.error('New Google customer creation failed.', { error_category: 'identity_conflict_or_storage' })

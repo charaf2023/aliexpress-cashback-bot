@@ -4,7 +4,7 @@ import { normalizePublicLocale, publicText, type PublicLocale } from './i18n'
 import { renderHomepage } from './homepage'
 import { normalizePublicPath, type PublicRoute } from './public-pages-content'
 import { metadataForRoute, renderPublicPage } from './public-pages'
-import { initializeCustomerApp, initializeIdentityDecision } from './customer-app'
+import { initializeCountryOnboarding, initializeCustomerApp, initializeIdentityDecision } from './customer-app'
 import { canonicalUrl } from './production-origin'
 
 const storageKey = 'cashly_public_locale'
@@ -119,6 +119,8 @@ function render(locale: PublicLocale): void {
 
 if (location.pathname.startsWith('/auth/identity/')) {
   void initializeIdentityDecision(root)
+} else if (location.pathname === '/auth/onboarding/country' || location.pathname === '/auth/onboarding/country/') {
+  void initializeCountryOnboarding(root)
 } else if (location.pathname === '/app' || location.pathname.startsWith('/app/')) {
   void initializeCustomerApp(root)
 } else {
