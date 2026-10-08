@@ -89,6 +89,17 @@ describe('C2 customer action HTTP boundary', () => {
     expect(await conflict.json()).toEqual({ error: 'already_claimed' })
   })
 
+  it('preserves the unavailable order-claim HTTP response contract', async () => {
+    mocks.claim.mockRejectedValue(new Error('database unavailable'))
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const result = await postCustomerOrderClaim(
+      request('/api/customer/orders', { orderId: '12345678901234567890' }),
+      env,
+    )
+    expect(result.status).toBe(503)
+    expect(await result.json()).toEqual({ error: 'unavailable' })
+  })
+
   it('preserves the existing mutation boundary for unauthenticated, CSRF, Origin, and JSON failures', async () => {
     for (const error of ['unauthenticated', 'invalid_csrf', 'invalid_origin', 'invalid_request'] as const) {
       mocks.resolveMutation.mockResolvedValueOnce({ ok: false, error })

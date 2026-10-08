@@ -63,6 +63,53 @@ interface EligibleOrderState {
   status: Extract<ClaimStatus, 'awaiting_order' | 'pending' | 'cancelled'>
 }
 
+type ClaimDatabaseStage =
+  | 'existing_claim_lookup_failed'
+  | 'provider_presence_lookup_failed'
+  | 'expired_claim_update_failed'
+  | 'expired_claim_reload_failed'
+  | 'claim_insert_failed'
+  | 'claim_conflict_reload_failed'
+
+function safeDatabaseErrorMetadata(error: unknown): Record<string, string> {
+  if (!error || typeof error !== 'object') return {}
+
+  const value = error as { code?: unknown; constraint?: unknown; name?: unknown }
+  const metadata: Record<string, string> = {}
+  if (typeof value.code === 'string' && /^[A-Z0-9]{5}$/.test(value.code)) {
+    metadata.sqlstate = value.code
+  }
+  if (
+    typeof value.constraint === 'string' &&
+    /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(value.constraint)
+  ) {
+    metadata.constraint = value.constraint
+  }
+  if (
+    typeof value.name === 'string' &&
+    /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(value.name)
+  ) {
+    metadata.error_class = value.name
+  }
+  return metadata
+}
+
+async function runClaimDatabaseStage<T>(
+  stage: ClaimDatabaseStage,
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation()
+  } catch (error) {
+    console.error(JSON.stringify({
+      event: 'order_claim_database_failure',
+      stage,
+      ...safeDatabaseErrorMetadata(error),
+    }))
+    throw error
+  }
+}
+
 function normalizeOrderId(orderId: string | number | bigint): string {
   const normalizedOrderId = String(orderId).trim()
 
@@ -118,16 +165,19 @@ export async function claimOrderForUser(
   const db = createDatabase(env)
 
   async function getEligibleOrderState(): Promise<EligibleOrderState> {
-    const eligibleSubOrders = await db
-      .select({ orderStatus: affiliateOrders.orderStatus })
-      .from(affiliateOrders)
-      .where(
-        and(
-          eq(affiliateOrders.orderId, normalizedOrderId),
-          eq(affiliateOrders.trackingId, 'bot'),
-          inArray(affiliateOrders.shipToCountry, providerSupportedCountryCodes()),
+    const eligibleSubOrders = await runClaimDatabaseStage(
+      'provider_presence_lookup_failed',
+      () => db
+        .select({ orderStatus: affiliateOrders.orderStatus })
+        .from(affiliateOrders)
+        .where(
+          and(
+            eq(affiliateOrders.orderId, normalizedOrderId),
+            eq(affiliateOrders.trackingId, 'bot'),
+            inArray(affiliateOrders.shipToCountry, providerSupportedCountryCodes()),
+          ),
         ),
-      )
+    )
     const hasValidEligibleSubOrder = eligibleSubOrders.some(
       (order) => order.orderStatus !== 'Invalid',
     )
@@ -175,26 +225,29 @@ export async function claimOrderForUser(
       now.getTime() +
         getClaimLookupGraceHours(env) * 60 * 60 * 1000,
     )
-    const [updatedClaim] = await db
-      .update(cashbackClaims)
-      .set({
-        status: eligibleOrderState.status,
-        lastCheckedAt: now,
-        updatedAt: now,
-        verifiedAt:
-          eligibleOrderState.status === 'pending' ? now : null,
-        ...(eligibleOrderState.status === 'awaiting_order'
-          ? { verificationExpiresAt }
-          : {}),
-      })
-      .where(
-        and(
-          eq(cashbackClaims.id, existingClaim.id),
-          eq(cashbackClaims.userId, userId),
-          eq(cashbackClaims.status, 'expired_unverified'),
-        ),
-      )
-      .returning({ status: cashbackClaims.status })
+    const [updatedClaim] = await runClaimDatabaseStage(
+      'expired_claim_update_failed',
+      () => db
+        .update(cashbackClaims)
+        .set({
+          status: eligibleOrderState.status,
+          lastCheckedAt: now,
+          updatedAt: now,
+          verifiedAt:
+            eligibleOrderState.status === 'pending' ? now : null,
+          ...(eligibleOrderState.status === 'awaiting_order'
+            ? { verificationExpiresAt }
+            : {}),
+        })
+        .where(
+          and(
+            eq(cashbackClaims.id, existingClaim.id),
+            eq(cashbackClaims.userId, userId),
+            eq(cashbackClaims.status, 'expired_unverified'),
+          ),
+        )
+        .returning({ status: cashbackClaims.status }),
+    )
 
     if (updatedClaim && isClaimStatus(updatedClaim.status)) {
       return {
@@ -207,11 +260,14 @@ export async function claimOrderForUser(
       }
     }
 
-    const [currentClaim] = await db
-      .select({ status: cashbackClaims.status })
-      .from(cashbackClaims)
-      .where(eq(cashbackClaims.id, existingClaim.id))
-      .limit(1)
+    const [currentClaim] = await runClaimDatabaseStage(
+      'expired_claim_reload_failed',
+      () => db
+        .select({ status: cashbackClaims.status })
+        .from(cashbackClaims)
+        .where(eq(cashbackClaims.id, existingClaim.id))
+        .limit(1),
+    )
 
     if (!currentClaim || !isClaimStatus(currentClaim.status)) {
       throw new Error('Cashback claim retry could not be completed.')
@@ -227,15 +283,18 @@ export async function claimOrderForUser(
     }
   }
 
-  const [existingClaim] = await db
-    .select({
-      id: cashbackClaims.id,
-      userId: cashbackClaims.userId,
-      status: cashbackClaims.status,
-    })
-    .from(cashbackClaims)
-    .where(eq(cashbackClaims.orderId, normalizedOrderId))
-    .limit(1)
+  const [existingClaim] = await runClaimDatabaseStage(
+    'existing_claim_lookup_failed',
+    () => db
+      .select({
+        id: cashbackClaims.id,
+        userId: cashbackClaims.userId,
+        status: cashbackClaims.status,
+      })
+      .from(cashbackClaims)
+      .where(eq(cashbackClaims.orderId, normalizedOrderId))
+      .limit(1),
+  )
 
   if (existingClaim) {
     return handleExistingClaim(existingClaim)
@@ -246,32 +305,38 @@ export async function claimOrderForUser(
   const verificationExpiresAt = new Date(
     now.getTime() + getClaimLookupGraceHours(env) * 60 * 60 * 1000,
   )
-  const [claim] = await db
-    .insert(cashbackClaims)
-    .values({
-      orderId: normalizedOrderId,
-      userId,
-      status: eligibleOrderState.status,
-      verificationExpiresAt,
-      lastCheckedAt: now,
-      verifiedAt:
-        eligibleOrderState.status === 'pending' ? now : null,
-      claimedAt: now,
-      updatedAt: now,
-    })
-    .onConflictDoNothing({ target: cashbackClaims.orderId })
-    .returning({ status: cashbackClaims.status })
+  const [claim] = await runClaimDatabaseStage(
+    'claim_insert_failed',
+    () => db
+      .insert(cashbackClaims)
+      .values({
+        orderId: normalizedOrderId,
+        userId,
+        status: eligibleOrderState.status,
+        verificationExpiresAt,
+        lastCheckedAt: now,
+        verifiedAt:
+          eligibleOrderState.status === 'pending' ? now : null,
+        claimedAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing({ target: cashbackClaims.orderId })
+      .returning({ status: cashbackClaims.status }),
+  )
 
   if (!claim) {
-    const [concurrentClaim] = await db
-      .select({
-        id: cashbackClaims.id,
-        userId: cashbackClaims.userId,
-        status: cashbackClaims.status,
-      })
-      .from(cashbackClaims)
-      .where(eq(cashbackClaims.orderId, normalizedOrderId))
-      .limit(1)
+    const [concurrentClaim] = await runClaimDatabaseStage(
+      'claim_conflict_reload_failed',
+      () => db
+        .select({
+          id: cashbackClaims.id,
+          userId: cashbackClaims.userId,
+          status: cashbackClaims.status,
+        })
+        .from(cashbackClaims)
+        .where(eq(cashbackClaims.orderId, normalizedOrderId))
+        .limit(1),
+    )
 
     if (!concurrentClaim) {
       throw new Error('Cashback claim could not be stored.')
