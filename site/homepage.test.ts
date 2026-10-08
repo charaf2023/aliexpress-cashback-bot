@@ -79,6 +79,8 @@ describe('Cashly public homepage', () => {
     expect(html).toContain('اجمع الكاش باك')
     expect(html).toContain('اسحب رصيدك المتاح')
     expect(css).toContain('grid-template-columns: minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr)')
+    expect(css).toContain('.hero-flow { width: 100%; display: grid;')
+    expect(css).toContain('.hero-flow-arrow { align-self: center; display: grid; place-items: center;')
     expect(css).toContain('.hero-flow { grid-template-columns: 1fr; gap: 8px; }')
     expect(html.match(/data-demo-card/g)).toHaveLength(4)
     expect(html).toContain('data-production-asset="/assets/cheerful_winking_robot_coin_mascot.png"')
@@ -87,6 +89,9 @@ describe('Cashly public homepage', () => {
     expect(css).toContain(':focus-visible')
     expect(css).toContain('[dir="rtl"] .hero h1 strong')
     expect(css).toContain('padding-block: .015em .15em')
+    expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -3%;')
+    expect(css).toContain('.card-withdraw { inset-block-end: -3%; inset-inline-start: -4%; }')
+    expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -2%; }')
     expect(css).toContain('.card-added { inset-block-end: 5%; inset-inline-end: -9%;')
   })
 
