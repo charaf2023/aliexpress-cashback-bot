@@ -274,7 +274,7 @@ describe('customer web authentication HTTP foundation', () => {
       async createPending(input) {
         pendingCreated = true
         expect(input.identity).toMatchObject({ provider: 'telegram', subject: 'telegram-subject', providerUserId: '123456789' })
-        return 44
+        return '44'
       },
       async getPending() { return null }, async startPendingLink() { return null },
       async createPendingCustomer() { throw new Error('not selected') },

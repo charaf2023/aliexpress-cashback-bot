@@ -45,7 +45,7 @@ class IdentityStore implements CustomerIdentityStore {
   async resolveIdentity(){return this.known}
   async connectedProviders(){return this.providers}
   async attachIdentity(userId:number,identity:VerifiedProviderIdentity){if(this.conflict)throw new Error('identity conflict');this.attached.push([userId,identity]);return 'linked' as const}
-  async createPending(i:Parameters<CustomerIdentityStore['createPending']>[0]){this.pendingHash=i.tokenHash;this.pendingRecord={id:11,provider:i.identity.provider,locale:i.locale,returnPath:i.returnPath,csrfHash:i.csrfHash};return 11}
+  async createPending(i:Parameters<CustomerIdentityStore['createPending']>[0]){this.pendingHash=i.tokenHash;this.pendingRecord={id:'11',provider:i.identity.provider,locale:i.locale,returnPath:i.returnPath,csrfHash:i.csrfHash};return '11'}
   async getPending(hash:string){return hash===this.pendingHash?this.pendingRecord:null}
   async startPendingLink(){return this.pendingRecord}
   async createPendingCustomer(_hash:string,provider:IdentityProvider){this.created++;this.createdProvider=provider;this.pendingRecord=null;return {user_id:91,locale:'ar' as const,return_path:'/app'}}
@@ -157,7 +157,7 @@ describe('Google auth and identity decision HTTP',()=>{
 
   it('supports the reverse Telegram-first decision without creating a temporary customer',async()=>{
     identity.pendingHash=await sha256Base64Url(pending)
-    identity.pendingRecord={id:22,provider:'telegram',locale:'ar',returnPath:'/app',csrfHash:await sha256Base64Url(pendingCsrf)}
+    identity.pendingRecord={id:'22',provider:'telegram',locale:'ar',returnPath:'/app',csrfHash:await sha256Base64Url(pendingCsrf)}
     const headers={origin,'content-type':'application/json','x-csrf-token':pendingCsrf,
       cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`}
     const link=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/telegram-decision`,{
@@ -172,13 +172,13 @@ describe('Google auth and identity decision HTTP',()=>{
   })
 
   it('starts reverse linking from the HttpOnly pending cookie without putting the token in the Google redirect',async()=>{
-    identity.pendingRecord={id:22,provider:'telegram',locale:'fr',returnPath:'/app/account'}
+    identity.pendingRecord={id:'22',provider:'telegram',locale:'fr',returnPath:'/app/account'}
     tokens=[state,verifier,nonce]
     const response=await startGoogleWebLogin(new Request(`${origin}/auth/google/start?intent=link_pending`,{
       headers:{cookie:`${googleAuthCookieNames.pending}=${pending}`},
     }),env,deps)
     expect(response.status).toBe(302)
-    expect(auth.flow).toMatchObject({provider:'google',purpose:'link_pending',pendingIdentityId:22,returnPath:'/app/account'})
+    expect(auth.flow).toMatchObject({provider:'google',purpose:'link_pending',pendingIdentityId:'22',returnPath:'/app/account'})
     expect(response.headers.get('location')).not.toContain(pending)
   })
 

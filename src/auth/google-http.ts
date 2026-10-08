@@ -3,7 +3,7 @@ import { requireCustomerWebOrigin, requireGoogleAuthConfig, safeInternalReturnPa
 import { createOpaqueToken, createPkceChallenge, sha256Base64Url, timingSafeEqualText } from './crypto'
 import { buildGoogleAuthorizationUrl, exchangeGoogleAuthorizationCode, GoogleOidcError, verifyGoogleIdToken, type VerifiedGoogleIdentity } from './google-oidc'
 import { createCustomerAuthStore, type CustomerAuthStore, type OidcFlowClaimFailureReason } from './store'
-import { createCustomerIdentityStore, type CustomerIdentityStore } from './identity-store'
+import { createCustomerIdentityStore, type CustomerIdentityStore, type PendingIdentityId } from './identity-store'
 import { authJson, clearHostCookie, configuredRequestOrigin, cookieValue, hostCookie,
   issueCustomerSessionRedirect, PENDING_IDENTITY_COOKIE, PENDING_IDENTITY_CSRF_COOKIE,
   PENDING_IDENTITY_SECONDS, resolveCustomerSession } from './http'
@@ -84,7 +84,7 @@ export async function startGoogleWebLogin(request: Request, env: CustomerAuthEnv
   const intent = url.searchParams.get('intent')
   let purpose: 'login' | 'link_session' | 'link_pending' = 'login'
   let targetUserId: number | null = null
-  let pendingIdentityId: number | null = null
+  let pendingIdentityId: PendingIdentityId | null = null
   let locale = normalizeCustomerLocale(url.searchParams.get('locale'))
   let returnPath = safeInternalReturnPath(url.searchParams.get('return_to') ?? '/app')
   if (intent === 'connect') {

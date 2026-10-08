@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { normalizeCustomerLocale, type CustomerLocale } from '../i18n/customer'
+import { pendingIdentityId, type PendingIdentityId } from './identity-store'
 
 export type OidcFlowRecord = {
   nonceHash: string
@@ -9,7 +10,7 @@ export type OidcFlowRecord = {
   provider: 'telegram' | 'google'
   purpose: 'login' | 'link_session' | 'link_pending'
   targetUserId: number | null
-  pendingIdentityId: number | null
+  pendingIdentityId: PendingIdentityId | null
 }
 
 export type OidcFlowClaimFailureReason =
@@ -41,7 +42,7 @@ export interface CustomerAuthStore {
     provider?: 'telegram' | 'google'
     purpose?: 'login' | 'link_session' | 'link_pending'
     targetUserId?: number | null
-    pendingIdentityId?: number | null
+    pendingIdentityId?: PendingIdentityId | null
   }): Promise<void>
   claimFlow(stateHash: string, verifierHash: string, now: Date): Promise<OidcFlowRecord | null>
   classifyFlowClaimFailure?(
@@ -74,7 +75,7 @@ type FlowRow = {
   provider: string
   purpose: string
   target_user_id: number | null
-  pending_identity_id: number | null
+  pending_identity_id: string | bigint | null
 }
 
 type SessionRow = {
@@ -146,7 +147,7 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
         provider: row.provider,
         purpose: row.purpose as OidcFlowRecord['purpose'],
         targetUserId: row.target_user_id,
-        pendingIdentityId: row.pending_identity_id,
+        pendingIdentityId: row.pending_identity_id === null ? null : pendingIdentityId(row.pending_identity_id),
       }
     },
     async classifyFlowClaimFailure(stateHash, verifierHash, now) {

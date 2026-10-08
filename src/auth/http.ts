@@ -14,7 +14,7 @@ import {
   verifyTelegramIdToken,
   type VerifiedTelegramIdentity,
 } from './telegram-oidc'
-import { createCustomerIdentityStore, type CustomerIdentityStore } from './identity-store'
+import { createCustomerIdentityStore, type CustomerIdentityStore, type PendingIdentityId } from './identity-store'
 
 const FLOW_COOKIE = '__Host-cashly_oidc'
 const SESSION_COOKIE = '__Host-cashly_session'
@@ -151,7 +151,7 @@ export async function startTelegramWebLogin(
   const intent = url.searchParams.get('intent')
   let purpose: OidcFlowRecord['purpose'] = 'login'
   let targetUserId: number | null = null
-  let pendingIdentityId: number | null = null
+  let pendingIdentityId: PendingIdentityId | null = null
   if (intent === 'connect') {
     const session = await currentSession(request, deps.store, now).catch(() => null)
     if (!session) return json({ error: 'unauthenticated' }, 401)

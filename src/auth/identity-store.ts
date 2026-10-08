@@ -3,6 +3,7 @@ import { createDatabase, type DatabaseEnv } from '../db/client'
 import type { CustomerLocale } from '../i18n/customer'
 
 export type IdentityProvider = 'telegram' | 'google'
+export type PendingIdentityId = string
 export type VerifiedProviderIdentity = {
   provider: IdentityProvider
   subject: string | null
@@ -10,7 +11,7 @@ export type VerifiedProviderIdentity = {
   username?: string | null
 }
 export type PendingIdentityRecord = {
-  id: number
+  id: PendingIdentityId
   provider: IdentityProvider
   locale: CustomerLocale
   returnPath: string
@@ -26,11 +27,19 @@ export interface CustomerIdentityStore {
   createPending(input: {
     tokenHash: string; csrfHash: string; identity: VerifiedProviderIdentity
     locale: CustomerLocale; returnPath: string; createdAt: Date; expiresAt: Date
-  }): Promise<number>
+  }): Promise<PendingIdentityId>
   getPending(tokenHash: string): Promise<PendingIdentityRecord | null>
   startPendingLink(tokenHash: string, expectedProvider: IdentityProvider): Promise<PendingIdentityRecord | null>
   createPendingCustomer(tokenHash: string, expectedProvider: IdentityProvider): Promise<UserResult>
-  linkPendingToVerified(pendingId: number, identity: VerifiedProviderIdentity): Promise<UserResult>
+  linkPendingToVerified(pendingId: PendingIdentityId, identity: VerifiedProviderIdentity): Promise<UserResult>
+}
+
+export function pendingIdentityId(value: unknown): PendingIdentityId {
+  const canonical = typeof value === 'bigint' ? value.toString() : value
+  if (typeof canonical !== 'string' || !/^[1-9][0-9]*$/.test(canonical)) {
+    throw new Error('Pending identity could not be created.')
+  }
+  return canonical
 }
 
 export function createCustomerIdentityStore(env: DatabaseEnv): CustomerIdentityStore {
@@ -67,32 +76,30 @@ export function createCustomerIdentityStore(env: DatabaseEnv): CustomerIdentityS
     },
     async createPending(input) {
       const [provider, subject, providerUserId, username] = args(input.identity)
-      const result = await db.execute<{ id: number }>(sql`
+      const result = await db.execute<{ id: string | bigint }>(sql`
         select cashly_identity_api.create_pending_identity(
           ${input.tokenHash},${input.csrfHash},${provider},${subject},${providerUserId},${username},
           ${input.locale},${input.returnPath},${input.createdAt},${input.expiresAt}
         ) as id
       `)
-      const id = result.rows[0]?.id
-      if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Pending identity could not be created.')
-      return id
+      return pendingIdentityId(result.rows[0]?.id)
     },
     async getPending(tokenHash) {
-      const result = await db.execute<{ id: number; provider: string; locale: CustomerLocale; return_path: string; csrf_hash: string }>(sql`
+      const result = await db.execute<{ id: string | bigint; provider: string; locale: CustomerLocale; return_path: string; csrf_hash: string }>(sql`
         select * from cashly_identity_api.get_pending_identity(${tokenHash})
       `)
       const row = result.rows[0]
       return row && (row.provider === 'telegram' || row.provider === 'google')
-        ? { id: row.id, provider: row.provider, locale: row.locale, returnPath: row.return_path, csrfHash: row.csrf_hash }
+        ? { id: pendingIdentityId(row.id), provider: row.provider, locale: row.locale, returnPath: row.return_path, csrfHash: row.csrf_hash }
         : null
     },
     async startPendingLink(tokenHash, expectedProvider) {
-      const result = await db.execute<{ id: number; provider: string; locale: CustomerLocale; return_path: string }>(sql`
+      const result = await db.execute<{ id: string | bigint; provider: string; locale: CustomerLocale; return_path: string }>(sql`
         select * from cashly_identity_api.start_pending_link(${tokenHash},${expectedProvider})
       `)
       const row = result.rows[0]
       return row && (row.provider === 'telegram' || row.provider === 'google')
-        ? { id: row.id, provider: row.provider, locale: row.locale, returnPath: row.return_path }
+        ? { id: pendingIdentityId(row.id), provider: row.provider, locale: row.locale, returnPath: row.return_path }
         : null
     },
     async createPendingCustomer(tokenHash, expectedProvider) {
