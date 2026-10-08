@@ -11,6 +11,34 @@ import { authJson, clearHostCookie, configuredRequestOrigin, cookieValue, hostCo
 const GOOGLE_FLOW_COOKIE = '__Host-cashly_oidc_google'
 const FLOW_SECONDS = 10 * 60
 
+type GoogleCallbackRejectionReason =
+  | 'provider_error'
+  | 'missing_code'
+  | 'oversized_code'
+  | 'missing_state'
+  | 'invalid_state_format'
+  | 'missing_or_invalid_flow_cookie'
+  | 'flow_claim_failed'
+  | 'provider_mismatch'
+
+function logGoogleCallbackRejected(
+  request: Request,
+  reason: GoogleCallbackRejectionReason,
+  flowCookiePresent: boolean,
+): void {
+  const url = new URL(request.url)
+  console.warn(JSON.stringify({
+    event: 'google_callback_rejected',
+    reason,
+    ray_id: request.headers.get('cf-ray') ?? undefined,
+    route: url.pathname,
+    http_status: 400,
+    code_present: url.searchParams.has('code'),
+    state_present: url.searchParams.has('state'),
+    flow_cookie_present: flowCookiePresent,
+  }))
+}
+
 export type GoogleAuthDependencies = {
   authStore: CustomerAuthStore
   identityStore: CustomerIdentityStore
@@ -77,13 +105,42 @@ export async function completeGoogleWebLogin(request: Request, env: CustomerAuth
   if (!configuredRequestOrigin(request, config.webOrigin)) return authJson({ error: 'invalid_origin' }, 403)
   const url = new URL(request.url); const code = url.searchParams.get('code'); const state = url.searchParams.get('state')
   const verifier = cookieValue(request, GOOGLE_FLOW_COOKIE)
-  if (url.searchParams.has('error') || !code || code.length > 4096 || !state
-    || !/^[A-Za-z0-9_-]{43,128}$/.test(state) || !verifier) return authJson({ error: 'invalid_login_callback' }, 400)
+  if (url.searchParams.has('error')) {
+    logGoogleCallbackRejected(request, 'provider_error', verifier !== null)
+    return authJson({ error: 'invalid_login_callback' }, 400)
+  }
+  if (!code) {
+    logGoogleCallbackRejected(request, 'missing_code', verifier !== null)
+    return authJson({ error: 'invalid_login_callback' }, 400)
+  }
+  if (code.length > 4096) {
+    logGoogleCallbackRejected(request, 'oversized_code', verifier !== null)
+    return authJson({ error: 'invalid_login_callback' }, 400)
+  }
+  if (!state) {
+    logGoogleCallbackRejected(request, 'missing_state', verifier !== null)
+    return authJson({ error: 'invalid_login_callback' }, 400)
+  }
+  if (!/^[A-Za-z0-9_-]{43,128}$/.test(state)) {
+    logGoogleCallbackRejected(request, 'invalid_state_format', verifier !== null)
+    return authJson({ error: 'invalid_login_callback' }, 400)
+  }
+  if (!verifier) {
+    logGoogleCallbackRejected(request, 'missing_or_invalid_flow_cookie', false)
+    return authJson({ error: 'invalid_login_callback' }, 400)
+  }
   const d = deps(env, overrides); const now = d.now()
   let flow
   try { flow = await d.authStore.claimFlow(await sha256Base64Url(state), await sha256Base64Url(verifier), now) }
   catch { return unavailable() }
-  if (!flow || flow.provider !== 'google') return authJson({ error: 'invalid_or_expired_login' }, 400)
+  if (!flow) {
+    logGoogleCallbackRejected(request, 'flow_claim_failed', true)
+    return authJson({ error: 'invalid_or_expired_login' }, 400)
+  }
+  if (flow.provider !== 'google') {
+    logGoogleCallbackRejected(request, 'provider_mismatch', true)
+    return authJson({ error: 'invalid_or_expired_login' }, 400)
+  }
   try {
     const idToken = await d.exchangeCode(config, code, verifier)
     const google = await d.verifyToken({ idToken, clientId: config.clientId,

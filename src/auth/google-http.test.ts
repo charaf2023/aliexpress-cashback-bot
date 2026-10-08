@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CustomerAuthEnv } from './config'
 import { sha256Base64Url } from './crypto'
 import { completeGoogleWebLogin, googleAuthCookieNames, postPendingIdentityDecision,
@@ -15,12 +15,13 @@ const state='s'.repeat(43), verifier='v'.repeat(43), nonce='n'.repeat(43), pendi
 
 class AuthStore implements CustomerAuthStore {
   flow:(OidcFlowRecord&{stateHash:string;verifierHash:string;used:boolean})|null=null
+  flowExpired=false
   sessions=new Map<string,CustomerSessionRecord>()
   async cleanupExpired(){}
   async createFlow(i:Parameters<CustomerAuthStore['createFlow']>[0]){this.flow={stateHash:i.stateHash,verifierHash:i.verifierHash,
     nonceHash:i.nonceHash,returnPath:i.returnPath,createdAt:i.createdAt,provider:i.provider??'telegram',purpose:i.purpose??'login',
     targetUserId:i.targetUserId??null,pendingIdentityId:i.pendingIdentityId??null,used:false}}
-  async claimFlow(a:string,b:string){if(!this.flow||this.flow.used||this.flow.stateHash!==a||this.flow.verifierHash!==b)return null;this.flow.used=true;return this.flow}
+  async claimFlow(a:string,b:string){if(!this.flow||this.flow.used||this.flowExpired||this.flow.stateHash!==a||this.flow.verifierHash!==b)return null;this.flow.used=true;return this.flow}
   async resolveTelegramIdentity(){return {userId:7,resolution:'existing' as const}}
   async createSession(i:Parameters<CustomerAuthStore['createSession']>[0]){this.sessions.set(i.tokenHash,{userId:i.userId,locale:'ar',csrfHash:i.csrfHash,
     expiresAt:i.expiresAt,destinationCountryCode:'DZ',destinationCountryConfirmed:true})}
@@ -45,11 +46,18 @@ class IdentityStore implements CustomerIdentityStore {
 
 describe('Google auth and identity decision HTTP',()=>{
   let auth:AuthStore, identity:IdentityStore, tokens:string[], deps:Partial<GoogleAuthDependencies>
+  let warning:ReturnType<typeof vi.spyOn>
   beforeEach(()=>{auth=new AuthStore();identity=new IdentityStore();tokens=[state,verifier,nonce,pending,pendingCsrf,'t'.repeat(43),'c'.repeat(43)];deps={authStore:auth,identityStore:identity,
-    now:()=>now,randomToken:()=>tokens.shift()!,exchangeCode:async()=> 'signed-id-token',verifyToken:async()=>({subject:'google-subject',email:'same@example.test',emailVerified:true})}})
+    now:()=>now,randomToken:()=>tokens.shift()!,exchangeCode:async()=> 'signed-id-token',verifyToken:async()=>({subject:'google-subject',email:'same@example.test',emailVerified:true})}
+    warning=vi.spyOn(console,'warn').mockImplementation(()=>{})})
+  afterEach(()=>vi.restoreAllMocks())
   async function start(){return startGoogleWebLogin(new Request(`${origin}/auth/google/start?return_to=/app&locale=ar`),env,deps)}
   async function callback(){return completeGoogleWebLogin(new Request(`${origin}/auth/google/callback?code=once&state=${state}`,
     {headers:{cookie:`${googleAuthCookieNames.flow}=${verifier}`}}),env,deps)}
+  function warningPayload(){
+    expect(warning).toHaveBeenCalledOnce()
+    return JSON.parse(String(warning.mock.calls[0]?.[0])) as Record<string,unknown>
+  }
 
   it('creates a Google PKCE flow and logs a known subject into its canonical user',async()=>{
     identity.known=7
@@ -57,6 +65,55 @@ describe('Google auth and identity decision HTTP',()=>{
     expect(auth.flow).toMatchObject({provider:'google',purpose:'login'})
     const response=await callback(); expect(response.status).toBe(303)
     expect([...auth.sessions.values()][0]?.userId).toBe(7)
+    expect(warning).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['provider_error',`?error=access_denied&code=sensitive-code&state=${state}`,true],
+    ['missing_code',`?state=${state}`,true],
+    ['oversized_code',`?code=${'x'.repeat(4097)}&state=${state}`,true],
+    ['missing_state','?code=sensitive-code',true],
+    ['invalid_state_format','?code=sensitive-code&state=bad',true],
+    ['missing_or_invalid_flow_cookie',`?code=sensitive-code&state=${state}`,false],
+  ] as const)('logs safe %s diagnostics without changing invalid callback behavior',async(reason,query,withCookie)=>{
+    const sensitiveCode='sensitive-code', sensitiveSubject='google-subject', sensitiveEmail='same@example.test'
+    const request=new Request(`${origin}/auth/google/callback${query}`,{headers:{
+      ...(withCookie?{cookie:`${googleAuthCookieNames.flow}=${verifier}`}:{ }),
+      'cf-ray':'safe-ray-id',
+    }})
+    const response=await completeGoogleWebLogin(request,env,deps)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({error:'invalid_login_callback'})
+    expect(identity.created).toBe(0);expect(identity.pendingRecord).toBeNull();expect(auth.sessions.size).toBe(0)
+    const raw=String(warning.mock.calls[0]?.[0]);const payload=warningPayload()
+    expect(payload).toMatchObject({event:'google_callback_rejected',reason,ray_id:'safe-ray-id',
+      route:'/auth/google/callback',http_status:400,flow_cookie_present:withCookie})
+    for(const sensitive of [sensitiveCode,state,verifier,nonce,sensitiveSubject,sensitiveEmail])expect(raw).not.toContain(sensitive)
+  })
+
+  it.each([
+    ['no matching flow','missing'],
+    ['expired flow','expired'],
+    ['consumed flow','consumed'],
+  ] as const)('uses truthful flow_claim_failed diagnostics for %s',async(_scenario,setup)=>{
+    if(setup!=='missing')await start()
+    if(setup==='expired')auth.flowExpired=true
+    if(setup==='consumed')auth.flow!.used=true
+    const response=await callback()
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({error:'invalid_or_expired_login'})
+    expect(warningPayload()).toMatchObject({event:'google_callback_rejected',reason:'flow_claim_failed',
+      code_present:true,state_present:true,flow_cookie_present:true,http_status:400})
+    expect(identity.created).toBe(0);expect(identity.pendingRecord).toBeNull();expect(auth.sessions.size).toBe(0)
+  })
+
+  it('logs provider_mismatch without changing fail-closed behavior',async()=>{
+    await start();auth.flow!.provider='telegram'
+    const response=await callback()
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({error:'invalid_or_expired_login'})
+    expect(warningPayload()).toMatchObject({event:'google_callback_rejected',reason:'provider_mismatch'})
+    expect(identity.created).toBe(0);expect(identity.pendingRecord).toBeNull();expect(auth.sessions.size).toBe(0)
   })
 
   it('keeps an unknown Google identity pending without creating a user',async()=>{
