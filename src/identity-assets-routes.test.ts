@@ -12,6 +12,8 @@ const identityRoutes = [
   '/auth/identity/conflict',
 ] as const
 
+const canonicalIdentityRoutes = identityRoutes.map((route) => `${route}/`)
+
 function createAssetEnv() {
   const fetch = vi.fn(async (request: Request) => new Response(
     `<main data-path="${new URL(request.url).pathname}">Cashly identity page</main>`,
@@ -39,6 +41,16 @@ describe('customer identity asset routes', () => {
     expect(fetch).toHaveBeenCalledOnce()
     const forwarded = fetch.mock.calls[0]?.[0]
     expect(forwarded).toBeInstanceOf(Request)
+    expect(new URL(forwarded.url).pathname).toBe(route)
+  })
+
+  it.each(canonicalIdentityRoutes)('%s renders after static-assets canonicalization', async (route) => {
+    const { env, fetch } = createAssetEnv()
+    const response = await worker.fetch(new Request(`https://cash-ly.com${route}`), env)
+
+    expect(response.status).toBe(200)
+    expect(fetch).toHaveBeenCalledOnce()
+    const forwarded = fetch.mock.calls[0]?.[0]
     expect(new URL(forwarded.url).pathname).toBe(route)
   })
 
