@@ -2,7 +2,7 @@ import { normalizeCustomerLocale } from '../i18n/customer'
 import { requireCustomerWebOrigin, requireGoogleAuthConfig, safeInternalReturnPath, type CustomerAuthEnv } from './config'
 import { createOpaqueToken, createPkceChallenge, sha256Base64Url, timingSafeEqualText } from './crypto'
 import { buildGoogleAuthorizationUrl, exchangeGoogleAuthorizationCode, GoogleOidcError, verifyGoogleIdToken, type VerifiedGoogleIdentity } from './google-oidc'
-import { createCustomerAuthStore, type CustomerAuthStore } from './store'
+import { createCustomerAuthStore, type CustomerAuthStore, type OidcFlowClaimFailureReason } from './store'
 import { createCustomerIdentityStore, type CustomerIdentityStore } from './identity-store'
 import { authJson, clearHostCookie, configuredRequestOrigin, cookieValue, hostCookie,
   issueCustomerSessionRedirect, PENDING_IDENTITY_COOKIE, PENDING_IDENTITY_CSRF_COOKIE,
@@ -18,7 +18,7 @@ type GoogleCallbackRejectionReason =
   | 'missing_state'
   | 'invalid_state_format'
   | 'missing_or_invalid_flow_cookie'
-  | 'flow_claim_failed'
+  | OidcFlowClaimFailureReason
   | 'provider_mismatch'
 
 function logGoogleCallbackRejected(
@@ -36,6 +36,19 @@ function logGoogleCallbackRejected(
     code_present: url.searchParams.has('code'),
     state_present: url.searchParams.has('state'),
     flow_cookie_present: flowCookiePresent,
+  }))
+}
+
+function logGoogleAuthEvent(
+  request: Request,
+  event: 'google_auth_flow_created' | 'google_callback_received' | 'google_callback_flow_claimed',
+  details: Record<string, string | number | boolean | undefined> = {},
+): void {
+  console.log(JSON.stringify({
+    event,
+    ray_id: request.headers.get('cf-ray') ?? undefined,
+    route: new URL(request.url).pathname,
+    ...details,
   }))
 }
 
@@ -94,6 +107,7 @@ export async function startGoogleWebLogin(request: Request, env: CustomerAuthEnv
       expiresAt: new Date(now.getTime() + FLOW_SECONDS * 1000), provider: 'google', purpose,
       targetUserId, pendingIdentityId })
   } catch { return unavailable() }
+  logGoogleAuthEvent(request, 'google_auth_flow_created', { provider: 'google', purpose, http_status: 302 })
   const location = buildGoogleAuthorizationUrl({ config, state, nonce, codeChallenge: await createPkceChallenge(verifier) })
   return new Response(null, { status: 302, headers: { location, 'cache-control': 'no-store',
     'referrer-policy': 'no-referrer', 'set-cookie': hostCookie(GOOGLE_FLOW_COOKIE, verifier, FLOW_SECONDS, true, 'Lax') } })
@@ -129,14 +143,30 @@ export async function completeGoogleWebLogin(request: Request, env: CustomerAuth
     logGoogleCallbackRejected(request, 'missing_or_invalid_flow_cookie', false)
     return authJson({ error: 'invalid_login_callback' }, 400)
   }
+  logGoogleAuthEvent(request, 'google_callback_received', {
+    code_present: true,
+    state_present: true,
+    flow_cookie_present: true,
+  })
   const d = deps(env, overrides); const now = d.now()
+  const stateHash = await sha256Base64Url(state)
+  const verifierHash = await sha256Base64Url(verifier)
   let flow
-  try { flow = await d.authStore.claimFlow(await sha256Base64Url(state), await sha256Base64Url(verifier), now) }
+  try { flow = await d.authStore.claimFlow(stateHash, verifierHash, now) }
   catch { return unavailable() }
   if (!flow) {
-    logGoogleCallbackRejected(request, 'flow_claim_failed', true)
+    let reason: OidcFlowClaimFailureReason = 'flow_claim_failed'
+    try {
+      reason = await d.authStore.classifyFlowClaimFailure?.(stateHash, verifierHash, now)
+        ?? 'flow_claim_failed'
+    } catch { /* Diagnostic classification must never alter callback behavior. */ }
+    logGoogleCallbackRejected(request, reason, true)
     return authJson({ error: 'invalid_or_expired_login' }, 400)
   }
+  logGoogleAuthEvent(request, 'google_callback_flow_claimed', {
+    provider: flow.provider,
+    purpose: flow.purpose,
+  })
   if (flow.provider !== 'google') {
     logGoogleCallbackRejected(request, 'provider_mismatch', true)
     return authJson({ error: 'invalid_or_expired_login' }, 400)

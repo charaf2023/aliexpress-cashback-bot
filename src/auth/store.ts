@@ -12,6 +12,14 @@ export type OidcFlowRecord = {
   pendingIdentityId: number | null
 }
 
+export type OidcFlowClaimFailureReason =
+  | 'flow_not_found'
+  | 'flow_expired'
+  | 'flow_already_consumed'
+  | 'state_verifier_mismatch'
+  | 'flow_cookie_overwritten'
+  | 'flow_claim_failed'
+
 export type CustomerSessionRecord = {
   userId: number
   locale: CustomerLocale
@@ -36,6 +44,11 @@ export interface CustomerAuthStore {
     pendingIdentityId?: number | null
   }): Promise<void>
   claimFlow(stateHash: string, verifierHash: string, now: Date): Promise<OidcFlowRecord | null>
+  classifyFlowClaimFailure?(
+    stateHash: string,
+    verifierHash: string,
+    now: Date,
+  ): Promise<OidcFlowClaimFailureReason>
   resolveTelegramIdentity(input: {
     subject: string
     telegramUserId: string
@@ -135,6 +148,44 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
         targetUserId: row.target_user_id,
         pendingIdentityId: row.pending_identity_id,
       }
+    },
+    async classifyFlowClaimFailure(stateHash, verifierHash, now) {
+      const result = await db.execute<{ reason: string }>(sql`
+        with state_flow as (
+          select verifier_hash = ${verifierHash} as verifier_matches,
+            consumed_at is not null as consumed,
+            expires_at <= ${now} as expired,
+            created_at
+          from public.customer_oidc_flows
+          where state_hash = ${stateHash}
+          limit 1
+        ), verifier_flow as (
+          select created_at
+          from public.customer_oidc_flows
+          where verifier_hash = ${verifierHash}
+          order by created_at desc
+          limit 1
+        )
+        select case
+          when exists(select 1 from state_flow where verifier_matches and consumed)
+            then 'flow_already_consumed'
+          when exists(select 1 from state_flow where verifier_matches and expired)
+            then 'flow_expired'
+          when exists(select 1 from state_flow where not verifier_matches)
+            and exists(
+              select 1 from state_flow s, verifier_flow v
+              where v.created_at > s.created_at
+            ) then 'flow_cookie_overwritten'
+          when exists(select 1 from state_flow)
+            or exists(select 1 from verifier_flow)
+            then 'state_verifier_mismatch'
+          else 'flow_not_found'
+        end as reason
+      `)
+      const reason = result.rows[0]?.reason
+      return reason === 'flow_not_found' || reason === 'flow_expired'
+        || reason === 'flow_already_consumed' || reason === 'state_verifier_mismatch'
+        || reason === 'flow_cookie_overwritten' ? reason : 'flow_claim_failed'
     },
     async resolveTelegramIdentity(input) {
       const result = await db.execute<{ user_id: number; resolution: string }>(sql`
