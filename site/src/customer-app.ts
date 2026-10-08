@@ -20,7 +20,7 @@ import {
   destinationCountryName,
 } from '../../src/countries/catalog'
 
-export const customerAppRoutes = ['/app', '/app/shop', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'] as const
+export const customerAppRoutes = ['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'] as const
 export type CustomerAppRoute = typeof customerAppRoutes[number] | `/app/orders/${string}` | `/app/support/${string}`
 
 function escapeHtml(value: string | number): string {
@@ -65,11 +65,13 @@ const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' |
 
 function navigation(locale: PublicLocale, active: CustomerAppRoute): string {
   const links: Array<[CustomerAppRoute, CustomerAppTextKey, Parameters<typeof icon>[0]]> = [
-    ['/app', 'dashboard', 'home'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
+    ['/app', 'dashboard', 'home'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders/add', 'addOrder', 'orders'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
     ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
   ]
   return links.map(([href, key, iconName]) => {
-    const selected = active === href || (href !== '/app' && active.startsWith(`${href}/`))
+    const selected = active === href
+      || (href === '/app/orders' && /^\/app\/orders\/[0-9a-f-]{36}$/i.test(active))
+      || (href === '/app/support' && active.startsWith('/app/support/'))
     return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`
   }).join('')
 }
@@ -143,28 +145,69 @@ function orderStatus(locale: PublicLocale, status: CustomerOrderStatus): string 
   return appText(locale, `status_${status}` as CustomerAppTextKey)
 }
 
-function renderOrder(locale: PublicLocale, order: CustomerOrderResponseItem): string {
-  const summary = Object.entries(order.summary).map(([key, amount]) => amount ? `<li><span>${escapeHtml(orderStatus(locale, key === 'availableUsd' ? 'available' : key === 'withdrawalInProgressUsd' ? 'withdrawal_in_progress' : key === 'withdrawnUsd' ? 'withdrawn' : 'processing'))}</span><strong dir="ltr">${formatCustomerUsd(amount)}</strong></li>` : '').join('')
-  const content = `<div class="customer-order-head"><span>${icon('orders')}</span><div><h2>${appText(locale, 'order')}</h2><p>${appText(locale, 'reference')}: <b dir="ltr">${escapeHtml(order.reference)}</b></p></div><span class="customer-status customer-status-${order.status}">${escapeHtml(orderStatus(locale, order.status))}</span></div><p class="customer-order-date">${appText(locale, 'orderDate')}: ${escapeHtml(order.date)}</p>${summary ? `<ul class="customer-order-summary">${summary}</ul>` : ''}`
-  return order.detailReference
-    ? `<a class="customer-order customer-neon-card" href="/app/orders/${encodeURIComponent(order.detailReference)}">${content}</a>`
-    : `<article class="customer-order customer-neon-card">${content}</article>`
+function parentMoney(locale: PublicLocale, amount: string | undefined, hasUnconfirmedAmount = false): string {
+  if (amount) return `<strong class="customer-order-money" dir="ltr">${formatCustomerUsd(amount)}</strong>`
+  return hasUnconfirmedAmount
+    ? `<span class="customer-order-unconfirmed">${appText(locale, 'amountNotConfirmed')}</span>`
+    : '<span class="customer-order-none" aria-label="—">—</span>'
+}
+
+function renderOrderItems(locale: PublicLocale, order: CustomerOrderResponseItem): string {
+  if (order.items.length === 0) return `<p class="customer-order-awaiting">${appText(locale, 'noCashbackItems')}</p>`
+  return `<ol class="customer-order-items">${order.items.map((item, index) => `<li><span class="customer-order-item-name">${appText(locale, 'cashbackItem')} ${index + 1}</span>${parentMoney(locale, item.amountUsd, item.status === 'processing')}<span class="customer-status customer-status-${item.status}">${escapeHtml(orderStatus(locale, item.status))}</span></li>`).join('')}</ol>`
+}
+
+function renderOrder(locale: PublicLocale, order: CustomerOrderResponseItem, index: number, expanded = false): string {
+  const detailsId = `customer-order-details-${index}`
+  const hasUnconfirmedPending = order.items.some((item) => item.status === 'processing' && !item.amountUsd)
+  return `<div class="customer-order-group customer-neon-card" role="rowgroup">
+    <div class="customer-order-row" role="row">
+      <div class="customer-order-cell customer-order-id" role="cell" data-label="${appText(locale, 'orderId')}"><b dir="ltr">${escapeHtml(order.reference)}</b></div>
+      <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'availableCashback')}">${parentMoney(locale, order.summary.availableUsd)}</div>
+      <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'pendingCashback')}">${parentMoney(locale, order.summary.processingUsd, hasUnconfirmedPending)}</div>
+      <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'status')}"><span class="customer-status customer-status-${order.status}">${escapeHtml(orderStatus(locale, order.status))}</span></div>
+      <div class="customer-order-cell customer-order-date" role="cell" data-label="${appText(locale, 'orderDate')}">${escapeHtml(order.date)}</div>
+      <div class="customer-order-cell customer-order-action" role="cell" data-label="${appText(locale, 'details')}"><button class="customer-order-toggle" type="button" data-order-toggle aria-expanded="${expanded}" aria-controls="${detailsId}"><span data-order-toggle-label>${appText(locale, expanded ? 'hideDetails' : 'viewDetails')}</span><span aria-hidden="true">⌄</span></button></div>
+    </div>
+    <div class="customer-order-details" id="${detailsId}" data-order-details${expanded ? '' : ' hidden'}>
+      <h2>${appText(locale, 'cashbackItemsTitle')}</h2>
+      ${renderOrderItems(locale, order)}
+    </div>
+  </div>`
+}
+
+function renderOrdersTable(locale: PublicLocale, orders: CustomerOrderResponseItem[], expandFirst = false): string {
+  return `<div class="customer-orders-table" role="table" aria-label="${appText(locale, 'ordersTitle')}">
+    <div class="customer-orders-header" role="row">
+      <span role="columnheader">${appText(locale, 'orderId')}</span>
+      <span role="columnheader">${appText(locale, 'availableCashback')}</span>
+      <span role="columnheader">${appText(locale, 'pendingCashback')}</span>
+      <span role="columnheader">${appText(locale, 'status')}</span>
+      <span role="columnheader">${appText(locale, 'orderDate')}</span>
+      <span role="columnheader">${appText(locale, 'details')}</span>
+    </div>
+    ${orders.map((order, index) => renderOrder(locale, order, index, expandFirst && index === 0)).join('')}
+  </div>`
 }
 
 function renderOrders(locale: PublicLocale, data: CustomerOrdersResponse): string {
   const body = data.items.length
-    ? `<div class="customer-order-list">${data.items.map((item) => renderOrder(locale, item)).join('')}</div>`
+    ? renderOrdersTable(locale, data.items)
     : `<div class="customer-empty customer-neon-card">${icon('orders')}<h2>${appText(locale, 'emptyOrders')}</h2><a class="customer-button customer-button--primary" href="/app/shop">${appText(locale, 'shop')}</a></div>`
   const pagination = data.totalPages > 1 ? `<nav class="customer-pagination" aria-label="${appText(locale, 'orders')}"><a class="customer-button customer-button--ghost${data.page <= 1 ? ' is-disabled' : ''}" href="/app/orders?page=${data.page - 1}"${data.page <= 1 ? ' aria-disabled="true"' : ''}>${appText(locale, 'previous')}</a><span>${appText(locale, 'page')} ${data.page} ${appText(locale, 'of')} ${data.totalPages}</span><a class="customer-button customer-button--ghost${data.page >= data.totalPages ? ' is-disabled' : ''}" href="/app/orders?page=${data.page + 1}"${data.page >= data.totalPages ? ' aria-disabled="true"' : ''}>${appText(locale, 'next')}</a></nav>` : ''
   return `${pageHeading(appText(locale, 'ordersTitle'), appText(locale, 'ordersIntro'))}${body}${pagination}`
 }
 
 function renderOrderDetail(locale: PublicLocale, data: CustomerOrderResponseItem): string {
-  return `${pageHeading(appText(locale, 'orderDetails'), appText(locale, 'ordersIntro'))}<a class="customer-button customer-button--ghost customer-back" href="/app/orders">${appText(locale, 'backOrders')}</a>${renderOrder(locale, { ...data, detailReference: undefined })}`
+  return `${pageHeading(appText(locale, 'orderDetails'), appText(locale, 'ordersIntro'))}<a class="customer-button customer-button--ghost customer-back" href="/app/orders">${appText(locale, 'backOrders')}</a>${renderOrdersTable(locale, [{ ...data, detailReference: undefined }], true)}`
 }
 
 function renderShop(locale: PublicLocale): string {
-  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-form-card customer-neon-card"><form data-shop-form><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange" type="submit">${icon('shop')} ${appText(locale, 'createOffers')}</button></form><div class="customer-result" data-shop-result aria-live="polite"></div></section>`
+  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-form-card customer-neon-card"><form data-shop-form><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange" type="submit">${icon('shop')} ${appText(locale, 'createOffers')}</button></form><a class="customer-button customer-button--ghost customer-order-shortcut" href="/app/orders/add">${appText(locale, 'alreadyPurchasedAddOrder')}</a><aside class="customer-tracking-warning" role="note"><h2>${appText(locale, 'trackingWarningTitle')}</h2><p>${appText(locale, 'trackingWarningOne')}</p><p>${appText(locale, 'trackingWarningTwo')}</p><p>${appText(locale, 'trackingWarningThree')}</p></aside><div class="customer-result" data-shop-result aria-live="polite"></div></section>`
+}
+
+function renderAddOrder(locale: PublicLocale): string {
+  return `${pageHeading(appText(locale, 'addOrderTitle'), appText(locale, 'addOrderIntro'))}<section class="customer-form-card customer-neon-card"><form data-order-claim-form><label>${appText(locale, 'orderIdLabel')}<input name="orderId" type="text" inputmode="numeric" pattern="[0-9]{10,30}" minlength="10" maxlength="30" required autocomplete="off"></label><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'addOrderAction')}</button></form><div class="customer-result" data-order-claim-result aria-live="polite"></div></section>`
 }
 
 function renderCashback(locale: PublicLocale, data: CustomerCashbackResponse): string {
@@ -227,6 +270,7 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
   if (route === '/app/orders') return { items: [], page: 1, totalPages: 1, total: 0 }
   if (route === '/app/cashback') return { locale, balance: zeroBalance() }
   if (route === '/app/shop') return {}
+  if (route === '/app/orders/add') return {}
   if (route === '/app/withdrawals' && mode === 'replacement') return {
     locale,
     items: [{ amountUsd: '18.40', status: 'processing', method: 'split', methodContext: 'USDT · ••••7K9Q', requestedDate: '2026-10-04' }],
@@ -248,6 +292,7 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
 function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown): string {
   if (route === '/app') return renderDashboard(locale, data as CustomerDashboardResponse)
   if (route === '/app/shop') return renderShop(locale)
+  if (route === '/app/orders/add') return renderAddOrder(locale)
   if (route === '/app/orders') return renderOrders(locale, data as CustomerOrdersResponse)
   if (route.startsWith('/app/orders/')) return renderOrderDetail(locale, data as CustomerOrderResponseItem)
   if (route === '/app/cashback') return renderCashback(locale, data as CustomerCashbackResponse)
@@ -269,6 +314,7 @@ export function renderCustomerAppPage(
 function endpointFor(route: CustomerAppRoute): string {
   if (route === '/app') return '/api/customer/dashboard'
   if (route === '/app/shop') return '/api/customer/account'
+  if (route === '/app/orders/add') return '/api/customer/account'
   if (route.startsWith('/app/orders/')) return `/api/customer/orders/${encodeURIComponent(route.slice('/app/orders/'.length))}`
   if (route.startsWith('/app/support/')) return `/api/customer/support/${encodeURIComponent(route.slice('/app/support/'.length))}`
   const page = route === '/app/orders' ? new URLSearchParams(location.search).get('page') : null
@@ -362,6 +408,16 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
   }))
   root.querySelector<HTMLElement>('[data-customer-retry]')?.addEventListener('click', rerender)
   root.querySelector<HTMLAnchorElement>('[data-customer-login][aria-disabled="true"]')?.addEventListener('click', (event) => event.preventDefault())
+  root.querySelectorAll<HTMLButtonElement>('[data-order-toggle]').forEach((button) => button.addEventListener('click', () => {
+    const detailsId = button.getAttribute('aria-controls')
+    const details = detailsId ? root.querySelector<HTMLElement>(`#${detailsId}`) : null
+    if (!details) return
+    const expanded = button.getAttribute('aria-expanded') === 'true'
+    button.setAttribute('aria-expanded', String(!expanded))
+    details.hidden = expanded
+    const label = button.querySelector<HTMLElement>('[data-order-toggle-label]')
+    if (label) label.textContent = appText(locale, expanded ? 'viewDetails' : 'hideDetails')
+  }))
   if (replacementPreview) {
     root.querySelectorAll<HTMLFormElement>('[data-replacement-form]').forEach((form) => form.addEventListener('submit', (event) => {
       event.preventDefault()
@@ -399,7 +455,35 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
           if (url.protocol !== 'https:' || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) return ''
           return `<a class="customer-button customer-button--primary" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(offer.label)} · ${appText(locale, 'openOffer')}</a>`
         } catch { return '' }
-      }).join('')
+      }).join('') + `<a class="customer-button customer-button--orange customer-order-shortcut" href="/app/orders/add">${appText(locale, 'purchasedAddOrder')}</a>`
+    })
+
+    root.querySelector<HTMLFormElement>('[data-order-claim-form]')?.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      const form = event.currentTarget as HTMLFormElement
+      if (form.dataset.submitting === 'true') return
+      const result = root.querySelector<HTMLElement>('[data-order-claim-result]')
+      const orderId = new FormData(form).get('orderId')
+      form.dataset.submitting = 'true'
+      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+      if (submit) submit.disabled = true
+      const response = await postCustomerJson('/api/customer/orders', { orderId })
+      if (!result) return
+      if (!response.ok) {
+        const data = await response.json().catch(() => null) as { error?: string } | null
+        result.textContent = data?.error === 'invalid_order_id' ? appText(locale, 'invalidOrderId')
+          : data?.error === 'already_claimed' ? appText(locale, 'orderClaimConflict')
+            : appText(locale, 'actionError')
+        form.dataset.submitting = 'false'
+        if (submit) submit.disabled = false
+        return
+      }
+      const data = await response.json() as { claimStatus?: 'awaiting_order' | 'pending' | 'cancelled' }
+      const statusText = data.claimStatus === 'pending' ? appText(locale, 'orderVerified')
+        : data.claimStatus === 'cancelled' ? appText(locale, 'orderNotEligible')
+          : appText(locale, 'orderSubmittedBody')
+      result.innerHTML = `<div class="customer-order-success" role="status"><h2>${appText(locale, 'orderSubmittedTitle')}</h2><p>${statusText}</p><p>${appText(locale, 'orderSubmittedNotice')}</p><a class="customer-button customer-button--primary" href="/app/orders">${appText(locale, 'orders')}</a></div>`
+      form.hidden = true
     })
 
     root.querySelector<HTMLFormElement>('[data-withdraw-form]')?.addEventListener('submit', async (event) => {

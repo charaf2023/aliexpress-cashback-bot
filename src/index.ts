@@ -45,6 +45,7 @@ import {
   postCustomerCountry,
   postCustomerReplacement,
   postCustomerShop,
+  postCustomerOrderClaim,
   postCustomerSupport,
   postCustomerSupportReply,
   postCustomerWithdrawal,
@@ -77,6 +78,7 @@ app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env))
 app.get('/api/customer/sign-in-methods', (c) => getConnectedProviders(c.req.raw, c.env))
 app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
 app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
+app.post('/api/customer/orders', (c) => postCustomerOrderClaim(c.req.raw, c.env))
 app.get('/api/customer/cashback', (c) => getCustomerCashback(c.req.raw, c.env))
 app.get('/api/customer/withdrawals', (c) => getCustomerWithdrawals(c.req.raw, c.env))
 app.get('/api/customer/account', (c) => getCustomerAccount(c.req.raw, c.env))

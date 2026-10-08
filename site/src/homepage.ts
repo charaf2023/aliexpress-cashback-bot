@@ -2,6 +2,38 @@ import { publicSiteConfig } from './config'
 import { localeDirection, publicText, type PublicLocale, type TranslationKey } from './i18n'
 import { escapeHtml, external, icon, renderAuthToast, renderFooter, renderHeader } from './shared'
 
+const homepageOrderFlow: Record<PublicLocale, {
+  steps: Array<{ title: string; body: string }>
+}> = {
+  ar: {
+    steps: [
+      { title: '1️⃣ اختار المنتج وانسخ الرابط', body: 'تسوّق في AliExpress كالمعتاد، ولما تلقى المنتج اللي حاب تشريه، انسخ رابطه.' },
+      { title: '2️⃣ الصق الرابط في Cashly', body: 'الصق رابط AliExpress في Cashly وخلي Cashly ينشئ لك رابط الكاش باك.' },
+      { title: '3️⃣ اشري من رابط Cashly', body: 'افتح رابط الكاش باك وكمل الشراء على AliExpress من خلاله.' },
+      { title: '4️⃣ أضف رقم الطلب', body: 'بعد ما تكمل الشراء، ارجع لـ Cashly وأدخل رقم الطلب من AliExpress.' },
+      { title: '5️⃣ تابع الكاش باك', body: 'Cashly يبحث على الطلب في تقارير AliExpress. إذا AliExpress نسب الطلب لـ Cashly وكان الطلب مؤهلاً، Cashly يتابع حالته حتى يصبح الكاش باك متاحاً حسب دورة الطلب الحالية.' },
+    ],
+  },
+  en: {
+    steps: [
+      { title: '1️⃣ Find your product and copy the link', body: 'Shop on AliExpress as usual and copy the link of the product you want.' },
+      { title: '2️⃣ Paste it into Cashly', body: 'Paste the AliExpress link into Cashly and generate your cashback link.' },
+      { title: '3️⃣ Buy through the Cashly link', body: 'Open the cashback link and complete your purchase on AliExpress through it.' },
+      { title: '4️⃣ Add your Order ID', body: 'After purchasing, return to Cashly and submit your AliExpress Order ID.' },
+      { title: '5️⃣ Track your cashback', body: 'Cashly looks for the order in AliExpress affiliate reporting. If AliExpress attributes the order to Cashly and the order is eligible, Cashly follows the existing order lifecycle until the cashback becomes available.' },
+    ],
+  },
+  fr: {
+    steps: [
+      { title: '1️⃣ Choisissez votre produit et copiez le lien', body: 'Achetez sur AliExpress normalement et copiez le lien du produit souhaité.' },
+      { title: '2️⃣ Collez le lien dans Cashly', body: 'Collez le lien AliExpress dans Cashly et générez votre lien cashback.' },
+      { title: '3️⃣ Achetez via le lien Cashly', body: 'Ouvrez le lien cashback et finalisez votre achat sur AliExpress via ce lien.' },
+      { title: '4️⃣ Ajoutez votre numéro de commande', body: 'Après l’achat, revenez sur Cashly et ajoutez votre numéro de commande AliExpress.' },
+      { title: '5️⃣ Suivez votre cashback', body: 'Cashly recherche la commande dans les rapports d’affiliation AliExpress. Si AliExpress attribue la commande à Cashly et qu’elle est éligible, Cashly suit son cycle jusqu’à ce que le cashback devienne disponible.' },
+    ],
+  },
+}
+
 function moneyBagAccent(): string {
   return `<span class="money-bag-accent" aria-hidden="true">
     <svg viewBox="0 0 120 142" fill="none">
@@ -46,6 +78,7 @@ function channelLink(href: string, label: string, type: string): string {
 export function renderHomepage(locale: PublicLocale, currentPath = '/'): string {
   const t = (key: TranslationKey) => escapeHtml(publicText(locale, key))
   const direction = localeDirection(locale)
+  const orderFlow = homepageOrderFlow[locale]
   const faqKeys: Array<[TranslationKey, TranslationKey]> = [
     ['faqOneQ', 'faqOneA'], ['faqTwoQ', 'faqTwoA'], ['faqThreeQ', 'faqThreeA'],
     ['faqFourQ', 'faqFourA'], ['faqFiveQ', 'faqFiveA'], ['faqSixQ', 'faqSixA'],
@@ -64,7 +97,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
             ${locale === 'ar' ? moneyBagAccent() : ''}
             <p class="hero-lead">${t('heroLead')}</p>
             <div class="hero-actions">
-              <a class="button button-primary" href="${publicSiteConfig.links.bot}" ${external}>${icon('telegram')}<span>${t('start')}</span>${icon('arrow')}</a>
+              <a class="button button-primary" href="/app/">${icon('sparkle')}<span>${t('start')}</span>${icon('arrow')}</a>
               <a class="button button-secondary" href="#how">${icon('play')}<span>${t('learn')}</span></a>
             </div>
             <div class="hero-flow" aria-label="${t('howTitle')}">
@@ -95,8 +128,8 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
 
       <section class="section" id="how">
         <div class="container">${sectionHeading(locale, 'howKicker', 'howTitle', 'howLead')}
-          <div class="steps-grid">
-            ${[['01','bag','howOneTitle','howOneBody'],['02','cashback','howTwoTitle','howTwoBody'],['03','wallet','howThreeTitle','howThreeBody']].map(([number, glyph, title, body]) => `<article class="glass-card step-card reveal"><div class="card-top"><span class="icon-box">${icon(glyph as 'bag')}</span><span class="step-number">${number}</span></div><h3>${t(title as TranslationKey)}</h3><p>${t(body as TranslationKey)}</p></article>`).join('')}
+          <div class="steps-grid steps-grid--five">
+            ${orderFlow.steps.map((step, index) => `<article class="glass-card step-card reveal"><div class="card-top"><span class="icon-box">${icon((['bag','cashback','bag','history','wallet'] as const)[index])}</span><span class="step-number">0${index + 1}</span></div><h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.body)}</p></article>`).join('')}
           </div>
         </div>
       </section>
@@ -154,7 +187,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
         <div class="container final-card reveal">
           <picture><source srcset="/assets/cashly-neon-logo.webp" type="image/webp" /><img class="final-logo" src="/assets/cashly_neon_cashback_logo.png" width="181" height="60" alt="Cashly" loading="lazy" decoding="async" /></picture>
           <div><h2>${t('finalTitle')}</h2><p>${t('finalLead')}</p></div>
-          <a class="button button-primary" href="${publicSiteConfig.links.bot}" ${external}>${icon('telegram')}<span>${t('start')}</span>${icon('arrow')}</a>
+          <a class="button button-primary" href="/app/">${icon('sparkle')}<span>${t('start')}</span>${icon('arrow')}</a>
         </div>
       </section>
     </main>

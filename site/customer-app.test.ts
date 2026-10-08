@@ -18,7 +18,7 @@ const zeroBalance = {
 
 describe('Cashly authenticated customer web app', () => {
   it('covers every authenticated route and preserves Arabic RTL by default', () => {
-    expect(customerAppRoutes).toEqual(['/app', '/app/shop', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'])
+    expect(customerAppRoutes).toEqual(['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'])
     expect(normalizeCustomerAppRoute('/app/unknown')).toBe('/app')
     const html = renderCustomerAppPage('/app', 'ar', {
       locale: 'ar', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
@@ -102,6 +102,57 @@ describe('Cashly authenticated customer web app', () => {
     expect(`${orders}${cashback}${withdrawals}`).not.toMatch(/testimonial|live activity|provider order|wallet address/i)
   })
 
+  it('renders one expandable parent row with all customer-friendly child outcomes', () => {
+    const html = renderCustomerAppPage('/app/orders', 'en', {
+      items: [{
+        merchant: 'AliExpress', reference: '••••1234', date: '08 Oct 2026', status: 'mixed',
+        items: [
+          { status: 'available', amountUsd: '1.50' },
+          { status: 'processing', amountUsd: '2.00' },
+          { status: 'not_eligible' },
+        ],
+        summary: { availableUsd: '1.50', processingUsd: '2.00' },
+      }],
+      page: 1, totalPages: 1, total: 1,
+    })
+    expect(html.match(/class="customer-order-group customer-neon-card"/g)).toHaveLength(1)
+    expect(html.match(/class="customer-order-item-name"/g)).toHaveLength(3)
+    expect(html).toContain('Available cashback')
+    expect(html).toContain('$1.50')
+    expect(html).toContain('Pending cashback')
+    expect(html).toContain('$2.00')
+    expect(html).toContain('Multiple states')
+    expect(html).toContain('View details')
+    expect(html).toContain('Cashback items in this order')
+    expect(html).toContain('aria-expanded="false"')
+    expect(html).toContain('data-order-details hidden')
+    expect(html).not.toMatch(/sub_order_id|affiliate_orders|cashback_items|awaiting_order|reserved_for_withdrawal/)
+  })
+
+  it('shows a waiting parent with no children without fabricating a zero amount', () => {
+    const html = renderCustomerAppPage('/app/orders', 'en', {
+      items: [{ merchant: 'AliExpress', reference: '••••9876', date: '08 Oct 2026', status: 'processing', items: [], summary: {} }],
+      page: 1, totalPages: 1, total: 1,
+    })
+    expect(html).toContain('Waiting for this order’s items to appear in AliExpress reporting.')
+    expect(html).not.toContain('$0.00')
+  })
+
+  it.each([
+    ['ar', 'lang="ar" dir="rtl"', 'عرض التفاصيل', 'عناصر الكاش باك في هذا الطلب'],
+    ['en', 'lang="en" dir="ltr"', 'View details', 'Cashback items in this order'],
+    ['fr', 'lang="fr" dir="ltr"', 'Voir les détails', 'Éléments cashback de cette commande'],
+  ] as const)('localizes the %s parent table and child expansion', (locale, direction, viewDetails, itemsTitle) => {
+    const html = renderCustomerAppPage('/app/orders', locale, {
+      items: [{ merchant: 'AliExpress', reference: '••••1234', date: '08 Oct 2026', status: 'processing', items: [{ status: 'processing' }], summary: {} }],
+      page: 1, totalPages: 1, total: 1,
+    })
+    expect(html).toContain(direction)
+    expect(html).toContain(viewDetails)
+    expect(html).toContain(itemsTitle)
+    expect(html).toContain(locale === 'ar' ? 'المبلغ غير مؤكد بعد' : locale === 'fr' ? 'Montant pas encore confirmé' : 'Amount not confirmed yet')
+  })
+
   it('renders website-native shopping, withdrawal, support, and language action surfaces', () => {
     const dashboard = renderCustomerAppPage('/app', 'en', {
       locale: 'en', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
@@ -114,6 +165,28 @@ describe('Cashly authenticated customer web app', () => {
     expect(withdrawals).toContain('data-withdraw-form')
     expect(withdrawals).not.toContain('name="amount"')
     expect(support).toContain('data-support-create')
+  })
+
+  it.each(['ar', 'en', 'fr'] as const)('renders the %s Add Order flow and tracking guidance', (locale) => {
+    const addOrder = renderCustomerAppPage('/app/orders/add', locale, {})
+    const shop = renderCustomerAppPage('/app/shop', locale, {})
+    expect(addOrder).toContain('data-order-claim-form')
+    expect(addOrder).toContain('name="orderId"')
+    expect(addOrder).toContain('pattern="[0-9]{10,30}"')
+    expect(addOrder).not.toMatch(/name="userId"|parseInt|Number\(/)
+    expect(shop).toContain('customer-tracking-warning')
+    expect(shop).toContain(locale === 'ar' ? 'ممكن AliExpress ما ينسبش الطلب' : locale === 'fr' ? 'peut ne pas attribuer la commande' : 'may not attribute the order')
+    expect(shop).toContain('href="/app/orders/add"')
+    expect(shop).toContain(locale === 'ar'
+      ? 'ابدأ بإنشاء رابط الكاش باك'
+      : locale === 'fr'
+        ? 'Commencez par créer votre lien cashback'
+        : 'Start by creating your cashback link')
+    expect(shop).toContain(locale === 'ar'
+      ? 'اشتريت بالفعل؟ أضف رقم الطلب'
+      : locale === 'fr'
+        ? 'Achat déjà effectué ? Ajouter le numéro de commande'
+        : 'Already purchased? Add Order ID')
   })
 
   it('contains no public-data query, polling loop, or client customer authority', () => {
@@ -159,6 +232,9 @@ describe('Cashly authenticated customer web app', () => {
     const vite = readFileSync('site/vite.config.mts', 'utf8')
     expect(css).toContain('.customer-mobile-nav')
     expect(css).toContain('@media (max-width: 520px)')
+    expect(css).toContain('.customer-orders-header { display: none; }')
+    expect(css).toContain('.customer-order-row { grid-template-columns: 1fr; }')
+    expect(css).toContain('.customer-order-cell::before { content: attr(data-label);')
     expect(css).toContain('@media (prefers-reduced-motion: reduce)')
     expect(vite).toContain('noindex,nofollow')
     for (const route of customerAppRoutes) expect(vite).toContain(`'${route}'`)

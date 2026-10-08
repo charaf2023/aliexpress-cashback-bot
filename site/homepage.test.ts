@@ -17,11 +17,46 @@ describe('Cashly public homepage', () => {
   it('renders complete natural English and French LTR variants', () => {
     expect(localeDirection('en')).toBe('ltr')
     expect(localeDirection('fr')).toBe('ltr')
-    expect(renderHomepage('en')).toContain('aria-label="Shopping that gives back."')
-    expect(renderHomepage('fr')).toContain('aria-label="Vos achats vous récompensent."')
+    expect(renderHomepage('en')).toContain('aria-label="Buy and earn cashback. Shop smarter!"')
+    expect(renderHomepage('fr')).toContain('aria-label="Achetez et gagnez du cashback. Achetez plus malin !"')
     const keys = Object.keys(translations.ar).sort()
     expect(Object.keys(translations.en).sort()).toEqual(keys)
     expect(Object.keys(translations.fr).sort()).toEqual(keys)
+  })
+
+  it.each([
+    ['ar', 'كيف تربح ؟'],
+    ['en', 'Learn how'],
+    ['fr', 'Découvrez comment'],
+  ] as const)('routes the %s primary CTA to the app and the secondary CTA to How It Works', (locale, learnLabel) => {
+    const html = renderHomepage(locale)
+    expect(html.match(/class="button button-primary" href="\/app\/"/g)).toHaveLength(2)
+    expect(html).toContain('class="button button-secondary" href="#how"')
+    expect(html).toContain(`<span>${learnLabel}</span>`)
+    expect(html).toContain('<section class="section" id="how">')
+  })
+
+  it('renders the approved Arabic, English, and French hero and five-step order flow', () => {
+    expect(translations.ar).toMatchObject({
+      eyebrow: 'اشري واربح كاش باك. تسوّق أذكى!',
+      heroTitle: 'دراهمك ترجعلك',
+      heroLead: 'انسخ رابط المنتج من AliExpress، الصقه في Cashly، اشري عبر رابط الكاش باك، وبعد الشراء أضف رقم الطلب باش Cashly يتابع الكاش باك تاعك.',
+    })
+    expect(translations.en).toMatchObject({
+      heroTitle: 'Buy and earn cashback. Shop smarter!',
+      heroLead: 'Copy the AliExpress product link, paste it into Cashly, buy through your cashback link, then submit your AliExpress Order ID so Cashly can track your cashback claim.',
+    })
+    expect(translations.fr).toMatchObject({
+      heroTitle: 'Achetez et gagnez du cashback. Achetez plus malin !',
+      heroLead: 'Copiez le lien du produit AliExpress, collez-le dans Cashly, achetez via votre lien cashback, puis ajoutez votre numéro de commande AliExpress pour que Cashly puisse suivre votre demande de cashback.',
+    })
+    for (const locale of ['ar', 'en', 'fr'] as const) {
+      const html = renderHomepage(locale)
+      expect(html.match(/class="glass-card step-card reveal"/g)).toHaveLength(5)
+      expect(html).toContain('AliExpress')
+      expect(html).not.toContain('tracking-warning')
+      expect(html).not.toContain('⚠️')
+    }
   })
 
   it('provides accessible desktop and mobile navigation with a persistent language control', () => {
@@ -40,6 +75,11 @@ describe('Cashly public homepage', () => {
     const css = readFileSync('site/src/styles.css', 'utf8')
     expect(html).toContain('class="hero-flow"')
     expect(html.match(/class="hero-flow-item"/g)).toHaveLength(3)
+    expect(html).toContain('تسوّق عبر Cashly')
+    expect(html).toContain('اجمع الكاش باك')
+    expect(html).toContain('اسحب رصيدك المتاح')
+    expect(css).toContain('grid-template-columns: minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr)')
+    expect(css).toContain('.hero-flow { grid-template-columns: 1fr; gap: 8px; }')
     expect(html.match(/data-demo-card/g)).toHaveLength(4)
     expect(html).toContain('data-production-asset="/assets/cheerful_winking_robot_coin_mascot.png"')
     expect(css).toContain('@media (max-width: 430px)')
@@ -47,6 +87,7 @@ describe('Cashly public homepage', () => {
     expect(css).toContain(':focus-visible')
     expect(css).toContain('[dir="rtl"] .hero h1 strong')
     expect(css).toContain('padding-block: .015em .15em')
+    expect(css).toContain('.card-added { inset-block-end: 5%; inset-inline-end: -9%;')
   })
 
   it('keeps Telegram web login safely disabled while preserving the Phase 3J.1C route', () => {

@@ -150,6 +150,12 @@ function safeOrderStatus(status: CustomerOrderHistoryItem['status'] | CustomerOr
   return 'processing'
 }
 
+function safeParentOrderStatus(order: CustomerOrderHistoryItem): CustomerSafeOrderStatus {
+  const itemStatuses = [...new Set((order.items ?? []).map((item) => safeOrderStatus(item.status)))]
+  if (itemStatuses.length === 0) return safeOrderStatus(order.status)
+  return itemStatuses.length === 1 ? itemStatuses[0] : 'mixed'
+}
+
 function maskedOrderReference(orderId: string): string {
   const suffix = orderId.trim().slice(-4).replace(/[^A-Za-z0-9]/g, '')
   return `••••${suffix || '••••'}`
@@ -163,7 +169,7 @@ function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
     reference: maskedOrderReference(order.orderId),
     ...(order.webReference ? { detailReference: order.webReference } : {}),
     date: order.date,
-    status: safeOrderStatus(order.status),
+    status: safeParentOrderStatus(order),
     items: (order.items ?? []).map((item) => ({
       status: safeOrderStatus(item.status) as Exclude<CustomerSafeOrderStatus, 'mixed'>,
       ...(item.amount ? { amountUsd: item.amount } : {}),

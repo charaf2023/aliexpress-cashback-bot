@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   getSupport: vi.fn(), createSupport: vi.fn(), replySupport: vi.fn(),
   replacementOptions: vi.fn(), replacement: vi.fn(),
   getCountry: vi.fn(), updateCountry: vi.fn(),
+  claim: vi.fn(),
 }))
 
 vi.mock('../auth/http', () => ({
@@ -22,6 +23,7 @@ vi.mock('./actions', () => ({
   updateCustomerLocale: mocks.locale,
   getCustomerCountry: mocks.getCountry,
   updateCustomerCountry: mocks.updateCountry,
+  submitCustomerOrderClaim: mocks.claim,
   listCustomerWebSupport: mocks.listSupport,
   getCustomerWebSupport: mocks.getSupport,
   createCustomerWebSupport: mocks.createSupport,
@@ -35,6 +37,7 @@ import {
   postCustomerCountry,
   postCustomerLocale,
   postCustomerShop,
+  postCustomerOrderClaim,
   postCustomerReplacement,
   postCustomerSupport,
   postCustomerWithdrawal,
@@ -66,6 +69,33 @@ describe('C2 customer action HTTP boundary', () => {
     const result = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
     expect(result.status).toBe(200)
     expect(mocks.shop).toHaveBeenCalledWith(71, 'https://www.aliexpress.com/item/1.html', env)
+  })
+
+  it('binds an Order-ID claim only to the authenticated session customer', async () => {
+    mocks.claim.mockResolvedValue({ result: 'awaiting_order', claimCreated: true, claimStatus: 'awaiting_order' })
+    const result = await postCustomerOrderClaim(request('/api/customer/orders', { orderId: '12345678901234567890' }), env)
+    expect(result.status).toBe(201)
+    expect(mocks.claim).toHaveBeenCalledWith(71, '12345678901234567890', env)
+    expect(await result.json()).toEqual({ result: 'awaiting_order', claimCreated: true, claimStatus: 'awaiting_order' })
+  })
+
+  it('rejects customer authority smuggling and cross-owner conflicts safely', async () => {
+    const smuggled = await postCustomerOrderClaim(request('/api/customer/orders', { orderId: '12345678901234567890', userId: 999 }), env)
+    expect(smuggled.status).toBe(400)
+    expect(mocks.claim).not.toHaveBeenCalled()
+    mocks.claim.mockResolvedValue({ result: 'already_claimed', claimCreated: false, claimStatus: null })
+    const conflict = await postCustomerOrderClaim(request('/api/customer/orders', { orderId: '12345678901234567890' }), env)
+    expect(conflict.status).toBe(409)
+    expect(await conflict.json()).toEqual({ error: 'already_claimed' })
+  })
+
+  it('preserves the existing mutation boundary for unauthenticated, CSRF, Origin, and JSON failures', async () => {
+    for (const error of ['unauthenticated', 'invalid_csrf', 'invalid_origin', 'invalid_request'] as const) {
+      mocks.resolveMutation.mockResolvedValueOnce({ ok: false, error })
+      const result = await postCustomerOrderClaim(request('/api/customer/orders', { orderId: '12345678901234567890' }), env)
+      expect(result.status).toBe(error === 'unauthenticated' ? 401 : error === 'invalid_request' ? 415 : 403)
+    }
+    expect(mocks.claim).not.toHaveBeenCalled()
   })
 
   it('fails safely when destination onboarding or provider support is unavailable', async () => {

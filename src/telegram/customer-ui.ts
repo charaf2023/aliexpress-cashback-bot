@@ -6,6 +6,8 @@ import type {
 } from './types'
 
 export type CustomerMenuAction =
+  | 'how'
+  | 'claim'
   | 'orders'
   | 'balance'
   | 'withdraw'
@@ -18,6 +20,8 @@ export type CustomerMenuAction =
   | 'cancel'
 
 const MENU_KEYS: ReadonlyArray<readonly [CustomerMenuAction, Parameters<typeof t>[1]]> = [
+  ['how', 'keyboard.how'],
+  ['claim', 'keyboard.add_order'],
   ['orders', 'keyboard.orders'],
   ['balance', 'keyboard.cashback'],
   ['withdraw', 'keyboard.withdraw'],
@@ -33,10 +37,12 @@ const MENU_KEYS: ReadonlyArray<readonly [CustomerMenuAction, Parameters<typeof t
 export function createMainReplyKeyboard(locale: CustomerLocale): TelegramReplyKeyboardMarkup {
   return {
     keyboard: [
+      [{ text: t(locale, 'keyboard.how') }],
+      [{ text: t(locale, 'keyboard.shop') }, { text: t(locale, 'keyboard.add_order') }],
       [{ text: t(locale, 'keyboard.orders') }, { text: t(locale, 'keyboard.cashback') }],
-      [{ text: t(locale, 'keyboard.withdraw') }, { text: t(locale, 'keyboard.shop') }],
-      [{ text: t(locale, 'keyboard.offers') }, { text: t(locale, 'keyboard.account') }],
-      [{ text: t(locale, 'keyboard.support') }, { text: t(locale, 'keyboard.language') }],
+      [{ text: t(locale, 'keyboard.withdraw') }, { text: t(locale, 'keyboard.offers') }],
+      [{ text: t(locale, 'keyboard.account') }, { text: t(locale, 'keyboard.support') }],
+      [{ text: t(locale, 'keyboard.language') }],
     ],
     is_persistent: true,
     resize_keyboard: true,

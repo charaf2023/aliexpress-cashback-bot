@@ -1249,6 +1249,22 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     return `select result_code || '|' || changed_order_count::text || '|' || items_created::text || '|' || items_settled::text || '|' || items_cancelled::text || '|' || items_reversed::text || '|' || settlement_issues::text from order_reconciliation_api.reconcile_parent_order('${parentOrderId}','${observedAt}'::timestamptz,'bot','DZ',3000,'${options.source ?? 'scheduled'}','${payload}'::jsonb);`
   }
 
+  function reconcileChildRowsCall(
+    rows: Array<{ subOrderId: string; status: 'Payment Completed'|'Buyer Confirmed Receipt'|'Completed Settlement'|'Invalid'; commission: string }>,
+    observedAt: string,
+    parentOrderId = 'ORDER-RECON-1',
+  ) {
+    const payload = JSON.stringify(rows.map((row) => ({
+      subOrderId: row.subOrderId, orderId: parentOrderId, trackingId: 'bot', orderPlatform: 'AE',
+      shipToCountry: 'DZ', orderStatus: row.status, productId: `PRODUCT-${row.subOrderId}`,
+      productTitle: 'Synthetic product', productCount: 1, settledCurrency: 'USD', paidAmount: '40.00',
+      commissionRate: '0.25', estimatedPaidCommission: row.commission,
+      estimatedFinishedCommission: row.commission, finishedAmount: '40.00', paidTime: null,
+      finishedTime: null, completedSettlementTime: null, createdTime: null, observedAt,
+    }))).replace(/'/g, "''")
+    return `select result_code from order_reconciliation_api.reconcile_parent_order('${parentOrderId}','${observedAt}'::timestamptz,'bot','DZ',3000,'scheduled','${payload}'::jsonb);`
+  }
+
   it('uses the shared boundary for detection, exact settlement, cancellation and notification dedupe', () => {
     resetOrderReconciliationFixture()
     expect(query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')).output).toBe('reconciled|1|1|0|0|0|0')
@@ -1266,6 +1282,91 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select state from cashback_items where claim_id=1;").output).toBe('reversed')
     expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_invalid:1';").output).toBe('1')
     expect(query("select count(*) from public.public_activity_outbox where source_reference='cashback_item:1';").output).toBe('1')
+  })
+
+  it('maps one explicit parent order to one explicit child order without deriving either identifier', () => {
+    resetOrderReconciliationFixture('PARENT-EXPLICIT-9001')
+    query(reconcileChildRowsCall([{ subOrderId: 'CHILD-EXPLICIT-17', status: 'Payment Completed', commission: '4.00' }], '2026-09-20T10:00:00Z', 'PARENT-EXPLICIT-9001'))
+    expect(query("select order_id||'|'||sub_order_id from affiliate_orders;").output).toBe('PARENT-EXPLICIT-9001|CHILD-EXPLICIT-17')
+    expect(query("select count(*) from cashback_items where sub_order_id='CHILD-EXPLICIT-17';").output).toBe('1')
+  })
+
+  it('lets the runtime create only the parent claim while creating zero cashback, funding, or withdrawal state', () => {
+    query('truncate public.users cascade; delete from public.affiliate_orders; truncate public.funding_batches cascade;')
+    query("insert into public.users(id,telegram_user_id) values(1,'CLAIM-ONLY-CUSTOMER');")
+    query("set role cashly_runtime; insert into public.cashback_claims(order_id,user_id,status) values('90071992547409931234',1,'awaiting_order'); reset role;")
+    expect(query("select count(*) from cashback_claims where order_id='90071992547409931234' and user_id=1 and status='awaiting_order';").output).toBe('1')
+    expect(query('select (select count(*) from cashback_items)||\'|\'||(select count(*) from funding_batches)||\'|\'||(select count(*) from withdrawal_requests);').output).toBe('0|0|0')
+    expect(query("set role cashly_runtime; update public.cashback_claims set user_id=2 where order_id='90071992547409931234'; reset role;", true).status).not.toBe(0)
+    expect(query("select user_id from cashback_claims where order_id='90071992547409931234';").output).toBe('1')
+  })
+
+  it('creates independent cashback items for multiple eligible children under one parent claim', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileChildRowsCall([
+      { subOrderId: 'CHILD-A', status: 'Payment Completed', commission: '10.00' },
+      { subOrderId: 'CHILD-B', status: 'Payment Completed', commission: '4.00' },
+    ], '2026-09-20T10:00:00Z'))
+    expect(query('select count(*) from cashback_claims;').output).toBe('1')
+    expect(query('select count(*) from cashback_items;').output).toBe('2')
+    expect(query("select string_agg(sub_order_id,',' order by sub_order_id) from cashback_items;").output).toBe('CHILD-A,CHILD-B')
+  })
+
+  it('keeps mixed eligible and Invalid children distinct under the same parent', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileChildRowsCall([
+      { subOrderId: 'CHILD-ELIGIBLE', status: 'Payment Completed', commission: '10.00' },
+      { subOrderId: 'CHILD-INVALID', status: 'Invalid', commission: '6.00' },
+    ], '2026-09-20T10:00:00Z'))
+    expect(query('select status from cashback_claims;').output).toBe('pending')
+    expect(query("select count(*) from cashback_items where sub_order_id='CHILD-ELIGIBLE';").output).toBe('1')
+    expect(query("select count(*) from cashback_items where sub_order_id='CHILD-INVALID';").output).toBe('0')
+  })
+
+  it('settles children at different provider observation times', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileChildRowsCall([
+      { subOrderId: 'CHILD-A', status: 'Payment Completed', commission: '10.00' },
+      { subOrderId: 'CHILD-B', status: 'Payment Completed', commission: '4.00' },
+    ], '2026-09-20T10:00:00Z'))
+    query(reconcileChildRowsCall([
+      { subOrderId: 'CHILD-A', status: 'Completed Settlement', commission: '10.00' },
+      { subOrderId: 'CHILD-B', status: 'Payment Completed', commission: '4.00' },
+    ], '2026-09-20T11:00:00Z'))
+    expect(query("select state from cashback_items where sub_order_id='CHILD-A';").output).toBe('settled_waiting_withdrawal')
+    expect(query("select state from cashback_items where sub_order_id='CHILD-B';").output).toBe('pending')
+    query(reconcileChildRowsCall([
+      { subOrderId: 'CHILD-A', status: 'Completed Settlement', commission: '10.00' },
+      { subOrderId: 'CHILD-B', status: 'Completed Settlement', commission: '4.00' },
+    ], '2026-09-20T12:00:00Z'))
+    expect(query("select count(*) from cashback_items where state='settled_waiting_withdrawal';").output).toBe('2')
+  })
+
+  it('fails closed when an existing child is presented under a different parent', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileChildRowsCall([{ subOrderId: 'CHILD-SHARED', status: 'Payment Completed', commission: '10.00' }], '2026-09-20T10:00:00Z'))
+    query("insert into users(id,telegram_user_id) values(2,'ORDER-TEST-CUSTOMER-2'); insert into cashback_claims(id,order_id,user_id,status) values(2,'OTHER-PARENT',2,'awaiting_order');")
+    expect(query(reconcileChildRowsCall([{ subOrderId: 'CHILD-SHARED', status: 'Payment Completed', commission: '10.00' }], '2026-09-20T11:00:00Z', 'OTHER-PARENT'), true).status).not.toBe(0)
+    expect(query("select order_id from affiliate_orders where sub_order_id='CHILD-SHARED';").output).toBe('ORDER-RECON-1')
+  })
+
+  it('reconciles a duplicate child idempotently without duplicate cashback', () => {
+    resetOrderReconciliationFixture()
+    const call = reconcileChildRowsCall([{ subOrderId: 'CHILD-ONCE', status: 'Payment Completed', commission: '10.00' }], '2026-09-20T10:00:00Z')
+    query(call)
+    query(call)
+    expect(query("select count(*) from affiliate_orders where sub_order_id='CHILD-ONCE';").output).toBe('1')
+    expect(query("select count(*) from cashback_items where sub_order_id='CHILD-ONCE';").output).toBe('1')
+  })
+
+  it('calculates cashback independently per eligible child and never changes parent ownership', () => {
+    resetOrderReconciliationFixture()
+    query(reconcileChildRowsCall([
+      { subOrderId: 'CHILD-A', status: 'Completed Settlement', commission: '10.00' },
+      { subOrderId: 'CHILD-B', status: 'Completed Settlement', commission: '4.00' },
+    ], '2026-09-20T10:00:00Z'))
+    expect(query("select count(*) from cashback_items where (sub_order_id='CHILD-A' and cashback_amount=3) or (sub_order_id='CHILD-B' and cashback_amount=1.2);").output).toBe('2')
+    expect(query('select user_id from cashback_claims where id=1;').output).toBe('1')
   })
 
   it('executes the expanded order read model and exact provider/cashback filters', async () => {

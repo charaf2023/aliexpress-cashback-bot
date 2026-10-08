@@ -1,5 +1,7 @@
 import { SmartAffiliateLinkError, type AffiliateLinkEnv } from '../aliexpress/affiliate-links'
+import { parseAliExpressOrderId } from '../aliexpress/order-id'
 import { getUserUsdCashbackBalance } from '../cashback/balance'
+import { claimOrderForUser, type ClaimEnv } from '../claims/service'
 import type { DatabaseEnv } from '../db/client'
 import { isCustomerLocale, type CustomerLocale } from '../i18n/customer'
 import {
@@ -31,7 +33,19 @@ import {
 } from '../withdrawals/service'
 import { getCustomerWebOrderDetail } from './service'
 
-export type CustomerActionEnv = DatabaseEnv & AffiliateLinkEnv & WithdrawalEnv & ReplacementBotEnv
+export type CustomerActionEnv = DatabaseEnv & AffiliateLinkEnv & WithdrawalEnv & ReplacementBotEnv & ClaimEnv
+
+export async function submitCustomerOrderClaim(
+  userId: number,
+  orderId: unknown,
+  env: CustomerActionEnv,
+) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('invalid_customer')
+  if (typeof orderId !== 'string') throw new Error('invalid_order_id')
+  const parentOrderId = parseAliExpressOrderId(orderId)
+  if (!parentOrderId) throw new Error('invalid_order_id')
+  return claimOrderForUser(parentOrderId, userId, env)
+}
 
 export async function createCustomerShoppingOffers(
   userId: number,

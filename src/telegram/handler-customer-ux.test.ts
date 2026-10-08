@@ -1,11 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 
-const { findExisting, findUser, setLocale, setCountry } = vi.hoisted(() => ({
+const {
+  findExisting,
+  findUser,
+  setLocale,
+  setCountry,
+  hasActiveWithdrawal,
+  deleteWithdrawalDraft,
+  getWithdrawalDraft,
+  resetWithdrawalDraft,
+  listPaymentMethods,
+} = vi.hoisted(() => ({
   findExisting: vi.fn(),
   findUser: vi.fn(),
   setLocale: vi.fn(),
   setCountry: vi.fn(),
+  hasActiveWithdrawal: vi.fn(),
+  deleteWithdrawalDraft: vi.fn(),
+  getWithdrawalDraft: vi.fn(),
+  resetWithdrawalDraft: vi.fn(),
+  listPaymentMethods: vi.fn(),
 }))
 
 vi.mock('../users/service', () => ({
@@ -17,8 +32,27 @@ vi.mock('../countries/service', async () => {
   const actual = await vi.importActual<typeof import('../countries/service')>('../countries/service')
   return { ...actual, setCustomerDestination: setCountry }
 })
+vi.mock('../withdrawals/service', async () => {
+  const actual = await vi.importActual<typeof import('../withdrawals/service')>('../withdrawals/service')
+  return { ...actual, hasActiveWithdrawalRequest: hasActiveWithdrawal }
+})
+vi.mock('../withdrawals/drafts', async () => {
+  const actual = await vi.importActual<typeof import('../withdrawals/drafts')>('../withdrawals/drafts')
+  return {
+    ...actual,
+    deleteWithdrawalDraft,
+    getWithdrawalDraftForUser: getWithdrawalDraft,
+    resetWithdrawalAllocationDraft: resetWithdrawalDraft,
+  }
+})
+vi.mock('../withdrawals/payment-methods', async () => {
+  const actual = await vi.importActual<typeof import('../withdrawals/payment-methods')>('../withdrawals/payment-methods')
+  return { ...actual, listEnabledPaymentMethods: listPaymentMethods }
+})
 
 import { handleTelegramUpdate, type TelegramMessageTransport } from './handler'
+import { createMainReplyKeyboard } from './customer-ui'
+import { t, type CustomerLocale } from '../i18n/customer'
 
 const env = {
   DATABASE_URL: 'unused',
@@ -65,6 +99,11 @@ beforeEach(() => {
   findUser.mockReset().mockResolvedValue({ id: 7, telegramUserId: '42', telegramUsername: 'customer', locale: 'ar', createdAt: new Date() })
   setLocale.mockReset().mockImplementation(async (_id, locale) => ({ id: 7, locale }))
   setCountry.mockReset().mockImplementation(async (_id, code) => ({ code, confirmed: true, confirmedAt: new Date(), providerSupported: true }))
+  hasActiveWithdrawal.mockReset().mockResolvedValue(false)
+  deleteWithdrawalDraft.mockReset().mockResolvedValue(true)
+  getWithdrawalDraft.mockReset().mockResolvedValue({ draft: null, expired: false })
+  resetWithdrawalDraft.mockReset()
+  listPaymentMethods.mockReset()
 })
 
 describe('Cashly core Telegram handler UX', () => {
@@ -126,6 +165,161 @@ describe('Cashly core Telegram handler UX', () => {
       ]) }),
     }))
   })
+
+  it.each(['ar', 'en', 'fr'] as const)('prompts for an Order ID from the localized %s persistent menu', async (locale) => {
+    findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale, createdAt: new Date() })
+    const bot = transport()
+    await expect(handleTelegramUpdate(message(t(locale, 'keyboard.add_order')), env, bot)).resolves.toMatchObject({ responseType: 'help' })
+    expect(bot.sendMessage).toHaveBeenCalledWith('42', t(locale, 'claim.prompt'), expect.objectContaining({
+      replyMarkup: expect.objectContaining({ is_persistent: true }),
+    }))
+  })
+
+  it('submits the exact Order ID for the verified Telegram canonical customer through the shared claim service', async () => {
+    findExisting.mockResolvedValue({ id: 71, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    findUser.mockResolvedValue({ id: 71, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    const bot = transport()
+    const claim = vi.fn().mockResolvedValue({ claimSuccessful: true, claimCreated: true, result: 'awaiting_order', eligibleSubOrderCount: 0, claimStatus: 'awaiting_order' })
+    await expect(handleTelegramUpdate(message('90071992547409931234'), env, bot, undefined, claim)).resolves.toMatchObject({ responseType: 'claim_awaiting_order' })
+    expect(claim).toHaveBeenCalledWith('90071992547409931234', 71, env)
+    expect(bot.sendMessage.mock.calls.at(-1)?.[1]).toContain('does not guarantee cashback')
+  })
+
+  it.each(['ar', 'en', 'fr'] as const)('rejects a malformed numeric Order ID with a localized %s error', async (locale) => {
+    findExisting.mockResolvedValue({ id: 71, telegramUserId: '42', locale, createdAt: new Date() })
+    findUser.mockResolvedValue({ id: 71, telegramUserId: '42', locale, createdAt: new Date() })
+    const bot = transport()
+    const claim = vi.fn()
+    await expect(handleTelegramUpdate(message('12345'), env, bot, undefined, claim)).resolves.toMatchObject({ responseType: 'claim_error' })
+    expect(claim).not.toHaveBeenCalled()
+    expect(bot.sendMessage.mock.calls.at(-1)?.[1]).toBe(t(locale, 'claim.invalid'))
+  })
+
+  it.each(['ar', 'en', 'fr'] as const)('shows one localized Add Order shortcut and tracking warning after %s link generation', async (locale) => {
+    findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale, destinationCountryCode: 'DZ', destinationCountryConfirmedAt: new Date(), createdAt: new Date() })
+    const bot = transport()
+    const generate = vi.fn().mockResolvedValue([{ key: 'standard', label: 'Standard', affiliateUrl: 'https://s.click.aliexpress.com/example' }])
+    await expect(handleTelegramUpdate(message('https://www.aliexpress.com/item/1005000000000000.html'), env, bot, generate)).resolves.toMatchObject({ responseType: 'affiliate_link' })
+    const sent = bot.sendMessage.mock.calls.at(-1)
+    expect(sent?.[1]).toContain(t(locale, 'shop.found'))
+    const buttons = (sent?.[2]?.replyMarkup as { inline_keyboard?: Array<Array<{ text: string; callback_data?: string }>> })?.inline_keyboard?.flat() ?? []
+    expect(buttons.filter((button) => button.callback_data)).toEqual([{ text: t(locale, 'claim.shortcut'), callback_data: 'claim:start' }])
+  })
+
+  it.each(['ar', 'en', 'fr'] as const)('keeps localized How It Works first in the %s menu with the five-step provider-authoritative explanation', async (locale) => {
+    const keyboard = createMainReplyKeyboard(locale)
+    expect(keyboard.keyboard[0]).toEqual([{ text: t(locale, 'keyboard.how') }])
+    expect(t(locale, 'help.text')).toContain('5️⃣')
+    expect(t(locale, 'help.text')).toMatch(/AliExpress/)
+  })
+
+  it.each(['ar', 'en', 'fr'] as const)(
+    'shows the %s insufficient-balance withdrawal message without redundant inline navigation',
+    async (locale) => {
+      findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale, createdAt: new Date() })
+      const bot = transport()
+      const balance = {
+        pendingUsd: '0',
+        waitingForFundingUsd: '0',
+        availableUsd: '0',
+        reservedForWithdrawalUsd: '0',
+        paidUsd: '0',
+        minimumWithdrawalUsd: '5',
+        canRequestWithdrawal: false,
+        remainingToMinimumUsd: '5',
+        excludedNonUsdItemCount: 0,
+      }
+
+      await expect(handleTelegramUpdate(
+        message(t(locale, 'keyboard.withdraw')),
+        env,
+        bot,
+        undefined,
+        undefined,
+        vi.fn().mockResolvedValue(balance),
+      )).resolves.toMatchObject({ responseType: 'withdrawal_below_minimum' })
+
+      expect(bot.sendMessage).toHaveBeenCalledOnce()
+      const sent = bot.sendMessage.mock.calls[0]
+      expect(sent?.[1]).toBe(t(locale, 'withdraw.below_minimum', {
+        available: '$0.00',
+        minimum: '$5.00',
+        remaining: '$5.00',
+      }))
+      expect(sent?.[2]).toBeUndefined()
+      expect(deleteWithdrawalDraft).toHaveBeenCalledWith(7, env)
+      expect(resetWithdrawalDraft).not.toHaveBeenCalled()
+
+      const persistentMenu = createMainReplyKeyboard(locale)
+      expect(persistentMenu.is_persistent).toBe(true)
+      expect(persistentMenu.keyboard.flat().map(button => button.text))
+        .toContain(t(locale, 'keyboard.withdraw'))
+    },
+  )
+
+  it.each(['ar', 'en', 'fr'] as const)(
+    'keeps the %s eligible withdrawal method and cancel actions intact',
+    async (locale: CustomerLocale) => {
+      findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale, createdAt: new Date() })
+      const bot = transport()
+      const balance = {
+        pendingUsd: '0',
+        waitingForFundingUsd: '0',
+        availableUsd: '12.50',
+        reservedForWithdrawalUsd: '0',
+        paidUsd: '0',
+        minimumWithdrawalUsd: '5',
+        canRequestWithdrawal: true,
+        remainingToMinimumUsd: '0',
+        excludedNonUsdItemCount: 0,
+      }
+      const draft = {
+        id: 11,
+        userId: 7,
+        stage: 'choose_method',
+        payoutMethod: null,
+        walletNetwork: null,
+        walletAddress: null,
+        phoneNumber: null,
+        mobileOperator: null,
+        expectedAmountUsd: '12.50',
+        currentPaymentMethodId: null,
+        pendingAllocationAmountUsd: null,
+        allocationPlan: [],
+        expiresAt: new Date(Date.now() + 60_000),
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      }
+      resetWithdrawalDraft.mockResolvedValue(draft)
+      listPaymentMethods.mockResolvedValue([
+        { id: 1, code: 'usdt_wallet', displayName: 'USDT', payoutCurrency: 'USDT', displayOrder: 1, minimumAllocationUsd: '1', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Wallet' },
+        { id: 2, code: 'mobile_topup', displayName: 'Mobile top-up', payoutCurrency: 'DZD', displayOrder: 2, minimumAllocationUsd: '1', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone' },
+      ])
+
+      await expect(handleTelegramUpdate(
+        message(t(locale, 'keyboard.withdraw')),
+        env,
+        bot,
+        undefined,
+        undefined,
+        vi.fn().mockResolvedValue(balance),
+      )).resolves.toMatchObject({ responseType: 'withdrawal_choose_method' })
+
+      expect(resetWithdrawalDraft).toHaveBeenCalledWith(7, '12.50', env)
+      expect(bot.sendMessage).toHaveBeenCalledTimes(2)
+      const keyboard = bot.sendMessage.mock.calls[1]?.[2]?.replyMarkup as {
+        inline_keyboard?: Array<Array<{ text: string; callback_data?: string }>>
+      } | undefined
+      const actions = keyboard?.inline_keyboard
+        ?.flat().map((button) => ({ text: button.text, callback_data: button.callback_data }))
+      expect(actions).toEqual([
+        { text: 'USDT', callback_data: 'withdraw:method:1' },
+        { text: 'Mobile top-up', callback_data: 'withdraw:method:2' },
+        { text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' },
+      ])
+      expect(deleteWithdrawalDraft).not.toHaveBeenCalled()
+    },
+  )
 
   it('requires only genuinely new customers to confirm the preselected DZ destination', async () => {
     findUser.mockResolvedValue({ id: 8, telegramUserId: '42', locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmedAt: null, createdAt: new Date() })

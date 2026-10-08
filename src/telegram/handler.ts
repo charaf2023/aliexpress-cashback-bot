@@ -210,13 +210,6 @@ export const WITHDRAWAL_CANCEL_KEYBOARD: TelegramInlineKeyboardMarkup = {
   inline_keyboard: [[{ text: '\u274C Cancel Withdrawal', callback_data: 'withdraw:cancel' }]],
 }
 
-export const WITHDRAWAL_BELOW_MINIMUM_KEYBOARD: TelegramInlineKeyboardMarkup = {
-  inline_keyboard: [
-    [{ text: 'Balance', callback_data: 'nav:balance' }, { text: '\u2705 My Orders', callback_data: 'nav:orders' }],
-    [{ text: '\u23F3 Withdrawals', callback_data: 'nav:withdrawals' }, { text: 'Main Menu', callback_data: 'nav:home' }],
-  ],
-}
-
 const NAV = {
   balance: 'nav:balance',
   orders: 'nav:orders',
@@ -422,8 +415,7 @@ function createOfferKeyboard(
     inline_keyboard: [...offers.map((offer) => [
       { text: offer.label, url: offer.affiliateUrl },
     ]), [
-      { text: t(locale, 'keyboard.orders'), callback_data: NAV.orders },
-      { text: t(locale, 'keyboard.cashback'), callback_data: NAV.balance },
+      { text: t(locale, 'claim.shortcut'), callback_data: 'claim:start' },
     ]],
   }
 }
@@ -1395,6 +1387,15 @@ export async function handleTelegramUpdate(
         return result('country_error')
       }
     }
+    if (callback.data === 'claim:start') {
+      await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      const blocked = await requireOfficialMembership(callback.from.id, chatId, locale, env, messageTransport)
+      if (blocked) return blocked
+      await messageTransport.sendMessage(chatId, t(locale, 'claim.prompt'), {
+        replyMarkup: createMainReplyKeyboard(locale),
+      })
+      return result('help')
+    }
     if (callback.data === 'country:change') {
       await safelyAnswerCallbackQuery(messageTransport, callback.id)
       await sendCountryPrompt(chatId, locale, messageTransport)
@@ -1778,6 +1779,18 @@ export async function handleTelegramUpdate(
     })
     return result('support_preview')
   }
+  if (menuAction === 'how') {
+    await messageTransport.sendMessage(chatId, t(locale, 'help.text'), {
+      replyMarkup: createMainReplyKeyboard(locale),
+    })
+    return result('help')
+  }
+  if (menuAction === 'claim') {
+    await messageTransport.sendMessage(chatId, t(locale, 'claim.prompt'), {
+      replyMarkup: createMainReplyKeyboard(locale),
+    })
+    return result('help')
+  }
   if (menuAction === 'back') command = '/menu'
   else if (menuAction === 'cancel') command = '/cancel'
   else if (menuAction === 'orders') command = '/orders'
@@ -2035,7 +2048,6 @@ export async function handleTelegramUpdate(
         await messageTransport.sendMessage(
           chatId,
           renderBelowMinimum(locale, balance),
-          { replyMarkup: WITHDRAWAL_BELOW_MINIMUM_KEYBOARD },
         )
         return result('withdrawal_below_minimum')
       }
@@ -2210,6 +2222,13 @@ export async function handleTelegramUpdate(
       messageTransport,
       balanceService,
     )
+  }
+
+  if (/^\d+$/.test(text.trim())) {
+    await messageTransport.sendMessage(chatId, t(locale, 'claim.invalid'), {
+      replyMarkup: createMainReplyKeyboard(locale),
+    })
+    return result('claim_error')
   }
 
   await messageTransport.sendMessage(chatId, t(locale, 'common.unknown'), {

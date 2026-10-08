@@ -118,7 +118,39 @@ const fr: TranslationTable = {
   pageTitle: 'Cashly | Vos achats vous récompensent', pageDescription: 'Achetez via Cashly, suivez votre cashback éligible et retirez simplement votre solde disponible.', skip: 'Aller au contenu', menuOpen: 'Ouvrir le menu', menuClose: 'Fermer le menu', language: 'Langue', navHow: 'Fonctionnement', navCashback: 'Cashback', navWithdrawals: 'Retraits', navFaq: 'FAQ', login: 'Continuer avec Telegram', loginUnavailable: 'La connexion Web arrive bientôt', eyebrow: 'Un cashback plus clair. Des achats plus malins.', heroTitle: 'Vos achats vous récompensent.', heroLead: 'Commencez vos achats depuis Cashly, achetez des produits éligibles sur AliExpress et suivez votre cashback jusqu’à ce qu’il soit disponible au retrait.', start: 'Commencer avec Cashly', learn: 'Comment fonctionne Cashly ?', availableNow: 'Disponible maintenant via le bot Telegram', mascotAlt: 'Emplacement réservé à la mascotte robot officielle Cashly', mascotPending: 'Robot officiel Cashly', mascotNote: 'L’illustration finale approuvée remplacera cet emplacement sans modifier la page.', demo: 'Aperçu produit illustratif', previewShop: 'Achetez via un lien suivi', previewEarn: 'Suivez clairement le cashback', previewWithdraw: 'Retirez lorsqu’il est disponible', howKicker: 'Trois étapes seulement', howTitle: 'Comment fonctionne Cashly ?', howLead: 'Un parcours simple de l’achat au retrait, avec des informations claires à chaque étape.', howOneTitle: 'Achetez via Cashly', howOneBody: 'Commencez dans Cashly et utilisez le parcours d’achat suivi avant de finaliser votre commande.', howTwoTitle: 'Gagnez du cashback', howTwoBody: 'Les commandes éligibles peuvent générer du cashback après le traitement du fournisseur.', howThreeTitle: 'Retirez le cashback disponible', howThreeBody: 'Lorsque le cashback devient disponible, retirez la totalité du solde selon les règles Cashly.', whyKicker: 'Pensé pour être clair', whyTitle: 'Pourquoi Cashly ?', whyLead: 'Une interface simple pour comprendre vos commandes et votre solde sans vocabulaire technique.', whyTrackingTitle: 'Suivi simple', whyTrackingBody: 'Suivez vos commandes cashback avec des mots faciles à comprendre.', whyHistoryTitle: 'Historique clair', whyHistoryBody: 'Commandes, cashback et retraits dans un seul compte Cashly.', whyWithdrawTitle: 'Retraits organisés', whyWithdrawBody: 'Consultez le minimum actuel et les méthodes disponibles avant de confirmer.', whyLanguageTitle: 'Trois langues', whyLanguageBody: 'Arabe, anglais et français, avec une véritable expérience arabe de droite à gauche.', whyEcosystemTitle: 'Telegram + Web', whyEcosystemBody: 'Plusieurs interfaces pour le même compte Cashly, sans comptes en double.', cashbackKicker: 'La vérité avant le décor', cashbackTitle: 'Comment un achat devient-il du cashback ?', cashbackLead: 'Commencez toujours par le parcours suivi de Cashly. Certains achats éligibles peuvent générer du cashback, mais chaque commande n’est pas garantie.', cashbackStepOne: 'Commencez dans Cashly avant l’achat', cashbackStepTwo: 'Finalisez la commande AliExpress via le parcours suivi', cashbackStepThree: 'Attendez le traitement et la vérification de l’éligibilité', cashbackStepFour: 'Retirez le cashback lorsqu’il devient disponible', processingNote: 'Le traitement du fournisseur peut prendre du temps avant que le cashback soit retirable.', withdrawalsKicker: 'Des retraits clairs', withdrawalsTitle: 'Solde disponible. Décision simple.', withdrawalsLead: 'Lorsque le minimum est atteint, Cashly retire la totalité de votre solde disponible. Les méthodes de paiement disponibles sont affichées dynamiquement dans Cashly.', withdrawalsPointOne: 'Seul le cashback disponible peut être retiré', withdrawalsPointTwo: 'Le minimum actuel est affiché avant de continuer', withdrawalsPointThree: 'Un même cashback n’est jamais divisé entre deux paiements', trustKicker: 'Uniquement de l’activité réelle', trustTitle: 'Découvrez l’activité réelle de Cashly', trustLead: 'Aucun faux témoignage ni chiffre inventé. Le canal Activité montre des événements réels tout en protégeant la vie privée des clients.', activity: 'Activité cashback et retraits', official: 'Actualités officielles', deals: 'Offres', ecosystemKicker: 'Cashly est disponible aujourd’hui', ecosystemTitle: 'Commencez sur Telegram', ecosystemLead: 'Le bot Cashly est aujourd’hui l’espace client : achats, commandes, cashback, retraits, langue et assistance.', bot: 'Ouvrir le bot Cashly', faqKicker: 'Des réponses directes', faqTitle: 'Questions importantes avant de commencer', faqOneQ: 'Qu’est-ce que Cashly ?', faqOneA: 'Cashly vous aide à commencer vos achats AliExpress via un parcours suivi, à suivre le cashback éligible et à le retirer lorsqu’il devient disponible.', faqTwoQ: 'Comment fonctionne le cashback ?', faqTwoA: 'Commencez dans Cashly, ouvrez le lien d’achat suivi puis finalisez votre commande. Si elle est éligible et confirmée par le fournisseur, le cashback est enregistré sur votre compte.', faqThreeQ: 'Pourquoi le cashback n’est-il pas immédiatement retirable ?', faqThreeA: 'Le fournisseur doit traiter la commande et vérifier son état et son éligibilité. Le cashback peut donc rester indisponible pendant un certain temps.', faqFourQ: 'Comment fonctionnent les retraits ?', faqFourA: 'Lorsque le minimum est atteint, choisissez une méthode disponible et retirez la totalité du solde disponible selon les règles affichées par Cashly.', faqFiveQ: 'Ai-je besoin de Telegram ?', faqFiveA: 'Telegram est aujourd’hui l’interface client disponible. Le site public explique le service et le futur portail Web utilisera le même compte Cashly.', faqSixQ: 'Toutes les commandes AliExpress sont-elles éligibles ?', faqSixA: 'Non. L’éligibilité dépend du suivi, des conditions de l’offre et du résultat du fournisseur. Cashly ne garantit pas du cashback pour chaque achat.', finalTitle: 'Achetez. Gagnez. Retirez.', finalLead: 'Commencez votre expérience Cashly sur Telegram dès aujourd’hui.', footerTagline: 'Shopping that gives back.', footerNavigate: 'Explorer', footerCommunity: 'Canaux Cashly', footerNote: 'Cashly est un service indépendant et n’est pas le site officiel d’AliExpress.',
 }
 
-export const translations: Record<PublicLocale, TranslationTable> = { ar, en, fr }
+const approvedHomepageCopy: Record<PublicLocale, Partial<TranslationTable>> = {
+  ar: {
+    eyebrow: 'اشري واربح كاش باك. تسوّق أذكى!',
+    heroTitle: 'دراهمك ترجعلك',
+    heroTitleLead: 'دراهمك',
+    heroTitleAccent: 'ترجعلك',
+    heroLead: 'انسخ رابط المنتج من AliExpress، الصقه في Cashly، اشري عبر رابط الكاش باك، وبعد الشراء أضف رقم الطلب باش Cashly يتابع الكاش باك تاعك.',
+    learn: 'كيف تربح ؟',
+    howKicker: 'خمس خطوات واضحة',
+  },
+  en: {
+    heroTitle: 'Buy and earn cashback. Shop smarter!',
+    heroTitleLead: 'Buy and earn cashback.',
+    heroTitleAccent: 'Shop smarter!',
+    heroLead: 'Copy the AliExpress product link, paste it into Cashly, buy through your cashback link, then submit your AliExpress Order ID so Cashly can track your cashback claim.',
+    learn: 'Learn how',
+    howKicker: 'Five clear steps',
+  },
+  fr: {
+    heroTitle: 'Achetez et gagnez du cashback. Achetez plus malin !',
+    heroTitleLead: 'Achetez et gagnez du cashback.',
+    heroTitleAccent: 'Achetez plus malin !',
+    heroLead: 'Copiez le lien du produit AliExpress, collez-le dans Cashly, achetez via votre lien cashback, puis ajoutez votre numéro de commande AliExpress pour que Cashly puisse suivre votre demande de cashback.',
+    learn: 'Découvrez comment',
+    howKicker: 'Cinq étapes claires',
+  },
+}
+
+export const translations: Record<PublicLocale, TranslationTable> = {
+  ar: { ...ar, ...approvedHomepageCopy.ar },
+  en: { ...en, ...approvedHomepageCopy.en },
+  fr: { ...fr, ...approvedHomepageCopy.fr },
+}
 
 export function normalizePublicLocale(value: string | null | undefined): PublicLocale {
   return supportedLocales.includes(value as PublicLocale) ? value as PublicLocale : 'ar'

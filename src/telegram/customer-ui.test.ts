@@ -28,18 +28,37 @@ describe('Cashly Telegram customer UI', () => {
     expect(keyboard.is_persistent).toBe(true)
     expect(keyboard.resize_keyboard).toBe(true)
     expect(keyboard.keyboard).toEqual([
+      [{ text: t(locale, 'keyboard.how') }],
+      [{ text: t(locale, 'keyboard.shop') }, { text: t(locale, 'keyboard.add_order') }],
       [{ text: t(locale, 'keyboard.orders') }, { text: t(locale, 'keyboard.cashback') }],
-      [{ text: t(locale, 'keyboard.withdraw') }, { text: t(locale, 'keyboard.shop') }],
-      [{ text: t(locale, 'keyboard.offers') }, { text: t(locale, 'keyboard.account') }],
-      [{ text: t(locale, 'keyboard.support') }, { text: t(locale, 'keyboard.language') }],
+      [{ text: t(locale, 'keyboard.withdraw') }, { text: t(locale, 'keyboard.offers') }],
+      [{ text: t(locale, 'keyboard.account') }, { text: t(locale, 'keyboard.support') }],
+      [{ text: t(locale, 'keyboard.language') }],
     ])
   })
 
   it('routes localized labels to stable internal actions', () => {
     expect(resolveCustomerMenuAction('📦 طلباتي')).toBe('orders')
     expect(resolveCustomerMenuAction('💰 My Cashback')).toBe('balance')
-    expect(resolveCustomerMenuAction('🛍️ Acheter')).toBe('shop')
+    expect(resolveCustomerMenuAction('Créer votre lien cashback')).toBe('shop')
+    expect(resolveCustomerMenuAction('➕ Add Order ID')).toBe('claim')
+    expect(resolveCustomerMenuAction('❓ Comment ça marche ?')).toBe('how')
     expect(resolveCustomerMenuAction('arbitrary')).toBeNull()
+  })
+
+  it.each([
+    ['ar', 'ابدأ بإنشاء رابط الكاش باك'],
+    ['en', 'Start your cashback link'],
+    ['fr', 'Créer votre lien cashback'],
+  ] as const)('keeps How It Works first and the %s start-link and Add Order actions separate', (locale, startLabel) => {
+    const keyboard = createMainReplyKeyboard(locale)
+    expect(keyboard.keyboard[0]).toEqual([{ text: t(locale, 'keyboard.how') }])
+    expect(keyboard.keyboard[1]).toEqual([
+      { text: startLabel },
+      { text: t(locale, 'keyboard.add_order') },
+    ])
+    expect(resolveCustomerMenuAction(startLabel)).toBe('shop')
+    expect(resolveCustomerMenuAction(t(locale, 'keyboard.add_order'))).toBe('claim')
   })
 
   it('uses compact callbacks and only the Official channel for membership', () => {
