@@ -223,6 +223,18 @@ describe('Cashly authenticated customer web app', () => {
     expect(addOrder).toContain('pattern="[0-9]{10,30}"')
     expect(addOrder).not.toMatch(/name="userId"|parseInt|Number\(/)
     expect(shop).toContain('customer-tracking-warning')
+    expect(shop.match(/customer-eligibility-notice/g)).toHaveLength(1)
+    expect(shop.indexOf('customer-eligibility-notice')).toBeLessThan(shop.indexOf('customer-tracking-warning'))
+    expect(shop).toContain(locale === 'ar'
+      ? 'ملاحظة حول أهلية الكاش باك'
+      : locale === 'fr'
+        ? 'Éligibilité au cashback'
+        : 'Cashback eligibility')
+    expect(shop).toContain(locale === 'ar'
+      ? 'قد لا تكون بعض المنتجات أو العروض مؤهلة للكاش باك'
+      : locale === 'fr'
+        ? 'Certains produits ou certaines offres peuvent ne pas être éligibles au cashback'
+        : 'Some products or offers may not be eligible for cashback')
     expect(shop).toContain(locale === 'ar' ? 'فقد لا ينسب AliExpress الطلب' : locale === 'fr' ? 'peut ne pas attribuer la commande' : 'may not attribute the order')
     expect(shop).toContain('href="/app/orders/add/"')
     expect(shop).toContain(locale === 'ar'
@@ -370,6 +382,41 @@ describe('Cashly authenticated customer web app', () => {
     expect(source).toContain('form.dataset.idempotencyKey ?? crypto.randomUUID()')
     expect(source).toContain('if (!successful && submit) submit.disabled = false')
     expect(source).toContain('methodLabel')
+  })
+
+  it.each([
+    ['ar', 'rtl', 'ملاحظة حول سعر صرف فليكسي', 'السوق الموازية'],
+    ['en', 'ltr', 'Flexy exchange rate', 'parallel-market exchange rate'],
+    ['fr', 'ltr', 'Taux de change Flexy', 'marché parallèle'],
+  ] as const)('renders one contextual %s Flexy rate notice without changing withdrawal amounts', (locale, direction, title, rateTerm) => {
+    const html = renderCustomerAppPage('/app/withdrawals', locale, {
+      locale,
+      items: [],
+      options: {
+        availableUsd: '9007199254740993.01', minimumUsd: '5.00', canRequest: true, remainingUsd: '0',
+        methods: [
+          { id: 1, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Network and wallet' },
+          { id: 2, code: 'flexy', displayName: 'FLEXY', payoutCurrency: 'DZD', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone and operator' },
+          { id: 3, code: 'flexy_backup', displayName: 'FLEXY 2', payoutCurrency: 'DZD', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone and operator' },
+        ],
+      },
+    })
+    expect(html).toContain(`lang="${locale}" dir="${direction}"`)
+    expect(html.match(/customer-flexy-rate-notice/g)).toHaveLength(1)
+    expect(html).toContain(title)
+    expect(html).toContain(rateTerm)
+    expect(html.indexOf('customer-flexy-rate-notice')).toBeGreaterThan(html.indexOf('FLEXY'))
+    expect(html).toContain('data-expected="9007199254740993.01"')
+    expect(html).not.toMatch(/parseFloat|Number\(.*amount|exchangeRate/)
+  })
+
+  it('ships visually distinct informational treatments for eligibility and Flexy rates', () => {
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(css).toContain('.customer-eligibility-notice {')
+    expect(css).toContain('border: 1px solid rgba(77,231,255,.46)')
+    expect(css).toContain('.customer-flexy-rate-notice { grid-column: 1 / -1;')
+    expect(css).toContain('border: 1px solid rgba(51,245,178,.42)')
+    expect(css).toContain('.customer-shop-dialog-backdrop { position: fixed;')
   })
 
   it('renders an owner-safe localized allocation replacement action without amount or internal IDs', () => {
