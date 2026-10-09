@@ -1,4 +1,4 @@
-import { Hono } from 'hono'
+import { Hono, type MiddlewareHandler } from 'hono'
 import {
   runScheduledOrderJob,
   type OrderSyncJobEnv,
@@ -23,9 +23,17 @@ import {
 import type { CustomerAuthEnv } from './auth/config'
 import type { PhaseARateLimitEnv } from './abuse/rate-limit'
 import {
+  applyPreSessionRateLimits,
+  type PhaseBLiteRateLimitEnv,
+  type PreSessionRateLimitCategory,
+} from './abuse/pre-session-rate-limit'
+import { declaredLengthExceeds, payloadTooLargeResponse } from './http/bounded-body'
+import {
   completeGoogleWebLogin,
   getConnectedProviders,
   getPendingIdentityDecision,
+  IDENTITY_DECISION_BODY_BYTE_CAP,
+  pendingIdentityDecisionEnvelope,
   postPendingIdentityDecision,
   startGoogleWebLogin,
 } from './auth/google-http'
@@ -51,13 +59,83 @@ import {
   postCustomerSupport,
   postCustomerSupportReply,
   postCustomerWithdrawal,
+  customerBodyByteCaps,
+  customerMutationEnvelopeError,
 } from './customer-web/actions-http'
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 
-type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & PhaseARateLimitEnv & { ASSETS: Fetcher }
+type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & PhaseARateLimitEnv
+  & PhaseBLiteRateLimitEnv & { ASSETS: Fetcher }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
+
+function preSessionRateLimit(
+  categories: readonly PreSessionRateLimitCategory[],
+  method?: 'GET' | 'POST',
+): MiddlewareHandler<{ Bindings: WorkerEnv }> {
+  return async (c, next) => {
+    if (method && c.req.method !== method) return next()
+    const rejected = await applyPreSessionRateLimits({ request: c.req.raw, env: c.env, categories })
+    if (rejected) return rejected
+    return next()
+  }
+}
+
+function customerMutationPreflight(maximumBytes: number): MiddlewareHandler<{ Bindings: WorkerEnv }> {
+  return async (c, next) => {
+    if (c.req.method !== 'POST') return next()
+    if (declaredLengthExceeds(c.req.raw, maximumBytes)) return payloadTooLargeResponse()
+    const envelopeError = customerMutationEnvelopeError(c.req.raw, c.env)
+    return envelopeError ?? next()
+  }
+}
+
+function identityDecisionPreflight(): MiddlewareHandler<{ Bindings: WorkerEnv }> {
+  return async (c, next) => {
+    if (c.req.method !== 'POST') return next()
+    if (declaredLengthExceeds(c.req.raw, IDENTITY_DECISION_BODY_BYTE_CAP)) return payloadTooLargeResponse()
+    const envelope = pendingIdentityDecisionEnvelope(c.req.raw, c.env)
+    return 'response' in envelope ? envelope.response : next()
+  }
+}
+
+for (const path of ['/api/customer/shop', '/api/customer/shop/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.shop))
+for (const path of ['/api/customer/orders', '/api/customer/orders/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.orderClaim))
+for (const path of ['/api/customer/country', '/api/customer/country/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.country))
+for (const path of ['/api/customer/locale', '/api/customer/locale/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.locale))
+for (const path of ['/api/customer/support', '/api/customer/support/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.support))
+for (const path of ['/api/customer/support/:reference/messages', '/api/customer/support/:reference/messages/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.supportReply))
+for (const path of ['/api/customer/withdrawals', '/api/customer/withdrawals/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.withdrawal))
+for (const path of ['/api/customer/replacements/:reference', '/api/customer/replacements/:reference/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.replacement))
+for (const path of ['/auth/identity/decision', '/auth/identity/decision/']) app.use(path, identityDecisionPreflight())
+
+app.use('/api/customer/*', preSessionRateLimit(['customer_api'], 'GET'))
+app.use('/api/me', preSessionRateLimit(['customer_api'], 'GET'))
+app.use('/api/me/', preSessionRateLimit(['customer_api'], 'GET'))
+
+for (const path of ['/auth/google/start', '/auth/google/start/', '/auth/telegram/start', '/auth/telegram/start/']) {
+  app.use(path, preSessionRateLimit(['auth_start'], 'GET'))
+}
+for (const path of ['/auth/identity/decision', '/auth/identity/decision/']) {
+  app.use(path, preSessionRateLimit(['identity_decision'], 'POST'))
+}
+for (const path of ['/api/customer/shop', '/api/customer/shop/']) {
+  app.use(path, preSessionRateLimit(['customer_api', 'customer_mutation', 'shop'], 'POST'))
+}
+for (const path of ['/api/customer/orders', '/api/customer/orders/']) {
+  app.use(path, preSessionRateLimit(['customer_api', 'customer_mutation', 'order_claim'], 'POST'))
+}
+for (const path of [
+  '/api/customer/country', '/api/customer/country/',
+  '/api/customer/locale', '/api/customer/locale/',
+  '/api/customer/support', '/api/customer/support/',
+  '/api/customer/support/:reference/messages', '/api/customer/support/:reference/messages/',
+]) app.use(path, preSessionRateLimit(['customer_api', 'customer_mutation'], 'POST'))
+for (const path of [
+  '/api/customer/withdrawals', '/api/customer/withdrawals/',
+  '/api/customer/replacements/:reference', '/api/customer/replacements/:reference/',
+]) app.use(path, preSessionRateLimit(['customer_api', 'customer_mutation', 'financial'], 'POST'))
 
 export function hasNamedCookie(request: Request, name: string): boolean {
   const header = request.headers.get('cookie')
@@ -81,8 +159,10 @@ app.get('/', (c) => {
 app.get('/health', (c) => c.json({ status: 'ok' }))
 
 app.get('/auth/telegram/start', (c) => startTelegramWebLogin(c.req.raw, c.env))
+app.get('/auth/telegram/start/', (c) => startTelegramWebLogin(c.req.raw, c.env))
 app.get('/auth/telegram/callback', (c) => completeTelegramWebLogin(c.req.raw, c.env))
 app.get('/auth/google/start', (c) => startGoogleWebLogin(c.req.raw, c.env))
+app.get('/auth/google/start/', (c) => startGoogleWebLogin(c.req.raw, c.env))
 app.get('/auth/google/callback', (c) => completeGoogleWebLogin(c.req.raw, c.env))
 app.get('/auth/identity/pending', (c) => getPendingIdentityDecision(c.req.raw, c.env))
 app.get('/auth/identity/decision', (c) => c.env.ASSETS.fetch(c.req.raw))
@@ -94,29 +174,39 @@ app.get('/auth/identity/conflict/', (c) => c.env.ASSETS.fetch(c.req.raw))
 app.get('/auth/onboarding/country', (c) => c.env.ASSETS.fetch(c.req.raw))
 app.get('/auth/onboarding/country/', (c) => c.env.ASSETS.fetch(c.req.raw))
 app.post('/auth/identity/decision', (c) => postPendingIdentityDecision(c.req.raw, c.env))
+app.post('/auth/identity/decision/', (c) => postPendingIdentityDecision(c.req.raw, c.env))
 app.get('/auth/handoff/:token', (c) => consumeCustomerWebHandoff(c.req.raw, c.req.param('token'), c.env))
 app.post('/auth/logout', (c) => logoutCustomerSession(c.req.raw, c.env))
 app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env))
+app.get('/api/me/', (c) => getCustomerSession(c.req.raw, c.env))
 app.get('/api/customer/sign-in-methods', (c) => getConnectedProviders(c.req.raw, c.env))
 app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
 app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
 app.post('/api/customer/orders', (c) => postCustomerOrderClaim(c.req.raw, c.env))
+app.post('/api/customer/orders/', (c) => postCustomerOrderClaim(c.req.raw, c.env))
 app.get('/api/customer/cashback', (c) => getCustomerCashback(c.req.raw, c.env))
 app.get('/api/customer/withdrawals', (c) => getCustomerWithdrawals(c.req.raw, c.env))
 app.get('/api/customer/account', (c) => getCustomerAccount(c.req.raw, c.env))
 app.post('/api/customer/shop', (c) => postCustomerShop(c.req.raw, c.env))
+app.post('/api/customer/shop/', (c) => postCustomerShop(c.req.raw, c.env))
 app.get('/api/customer/orders/:reference', (c) => getCustomerOrderDetailHttp(c.req.raw, c.req.param('reference'), c.env))
 app.get('/api/customer/withdrawal-options', (c) => getCustomerWithdrawalOptionsHttp(c.req.raw, c.env))
 app.post('/api/customer/withdrawals', (c) => postCustomerWithdrawal(c.req.raw, c.env))
+app.post('/api/customer/withdrawals/', (c) => postCustomerWithdrawal(c.req.raw, c.env))
 app.get('/api/customer/replacements', (c) => getCustomerReplacementOptionsHttp(c.req.raw, c.env))
 app.post('/api/customer/replacements/:reference', (c) => postCustomerReplacement(c.req.raw, c.req.param('reference'), c.env))
+app.post('/api/customer/replacements/:reference/', (c) => postCustomerReplacement(c.req.raw, c.req.param('reference'), c.env))
 app.post('/api/customer/locale', (c) => postCustomerLocale(c.req.raw, c.env))
+app.post('/api/customer/locale/', (c) => postCustomerLocale(c.req.raw, c.env))
 app.get('/api/customer/country', (c) => getCustomerCountryHttp(c.req.raw, c.env))
 app.post('/api/customer/country', (c) => postCustomerCountry(c.req.raw, c.env))
+app.post('/api/customer/country/', (c) => postCustomerCountry(c.req.raw, c.env))
 app.get('/api/customer/support', (c) => getCustomerSupportListHttp(c.req.raw, c.env))
 app.post('/api/customer/support', (c) => postCustomerSupport(c.req.raw, c.env))
+app.post('/api/customer/support/', (c) => postCustomerSupport(c.req.raw, c.env))
 app.get('/api/customer/support/:reference', (c) => getCustomerSupportDetailHttp(c.req.raw, c.req.param('reference'), c.env))
 app.post('/api/customer/support/:reference/messages', (c) => postCustomerSupportReply(c.req.raw, c.req.param('reference'), c.env))
+app.post('/api/customer/support/:reference/messages/', (c) => postCustomerSupportReply(c.req.raw, c.req.param('reference'), c.env))
 
 app.post('/telegram/webhook', async (c) => {
   try {

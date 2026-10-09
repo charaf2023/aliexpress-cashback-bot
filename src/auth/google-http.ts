@@ -238,11 +238,25 @@ export async function getPendingIdentityDecision(request: Request, env: Customer
     : authJson({ error: 'invalid_or_expired_link' }, 400)
 }
 
-export async function postPendingIdentityDecision(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+export function pendingIdentityDecisionEnvelope(
+  request: Request,
+  env: CustomerAuthEnv,
+): { origin: string } | { response: Response } {
   let origin: string
-  try { origin = requireCustomerWebOrigin(env) } catch { return unavailable() }
-  if (!configuredRequestOrigin(request, origin) || request.headers.get('origin') !== origin) return authJson({ error: 'invalid_origin' }, 403)
-  if (request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase() !== 'application/json') return authJson({ error: 'invalid_request' }, 415)
+  try { origin = requireCustomerWebOrigin(env) } catch { return { response: unavailable() } }
+  if (!configuredRequestOrigin(request, origin) || request.headers.get('origin') !== origin) {
+    return { response: authJson({ error: 'invalid_origin' }, 403) }
+  }
+  if (request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase() !== 'application/json') {
+    return { response: authJson({ error: 'invalid_request' }, 415) }
+  }
+  return { origin }
+}
+
+export async function postPendingIdentityDecision(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+  const envelope = pendingIdentityDecisionEnvelope(request, env)
+  if ('response' in envelope) return envelope.response
+  const { origin } = envelope
   const token = cookieValue(request, PENDING_IDENTITY_COOKIE)
   if (!token) return authJson({ error: 'invalid_or_expired_link' }, 400)
   let bounded

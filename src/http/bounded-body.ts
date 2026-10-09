@@ -2,7 +2,7 @@ export type BoundedBodyResult =
   | { ok: true; bytes: Uint8Array }
   | { ok: false; error: 'payload_too_large' }
 
-function declaredLengthExceeds(request: Request, maximumBytes: number): boolean {
+export function declaredLengthExceeds(request: Request, maximumBytes: number): boolean {
   const value = request.headers.get('content-length')
   if (value === null || !/^\d+$/.test(value)) return false
   try {

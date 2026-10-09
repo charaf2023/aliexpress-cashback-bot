@@ -37,7 +37,14 @@
     { "name": "FINANCIAL_MUTATION_MINUTE_LIMITER", "namespace_id": "10014", "simple": { "limit": 5, "period": 60 } },
     { "name": "LOGOUT_MINUTE_LIMITER", "namespace_id": "10015", "simple": { "limit": 5, "period": 60 } },
     { "name": "IDENTITY_DECISION_BURST_LIMITER", "namespace_id": "10016", "simple": { "limit": 2, "period": 10 } },
-    { "name": "IDENTITY_DECISION_MINUTE_LIMITER", "namespace_id": "10017", "simple": { "limit": 5, "period": 60 } }
+    { "name": "IDENTITY_DECISION_MINUTE_LIMITER", "namespace_id": "10017", "simple": { "limit": 5, "period": 60 } },
+    { "name": "AUTH_START_IP_LIMITER", "namespace_id": "73001", "simple": { "limit": 30, "period": 60 } },
+    { "name": "SHOP_IP_LIMITER", "namespace_id": "73007", "simple": { "limit": 60, "period": 60 } },
+    { "name": "ORDER_CLAIM_IP_LIMITER", "namespace_id": "73013", "simple": { "limit": 60, "period": 60 } },
+    { "name": "FINANCIAL_IP_LIMITER", "namespace_id": "73019", "simple": { "limit": 30, "period": 60 } },
+    { "name": "IDENTITY_DECISION_IP_LIMITER", "namespace_id": "73031", "simple": { "limit": 60, "period": 60 } },
+    { "name": "CUSTOMER_MUTATION_IP_LIMITER", "namespace_id": "73037", "simple": { "limit": 120, "period": 60 } },
+    { "name": "CUSTOMER_API_IP_LIMITER", "namespace_id": "73043", "simple": { "limit": 300, "period": 60 } }
   ],
   "exports": {
     "AliExpressProviderController": {

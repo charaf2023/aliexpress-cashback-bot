@@ -70,7 +70,7 @@ async function mutationContext(request: Request, env: CustomerActionHttpEnv) {
   return { response: response({ error: resolution.error }, status) }
 }
 
-function mutationEnvelopeError(request: Request, env: CustomerActionHttpEnv): Response | null {
+export function customerMutationEnvelopeError(request: Request, env: CustomerActionHttpEnv): Response | null {
   let webOrigin: string
   try { webOrigin = requireCustomerWebOrigin(env) } catch {
     return response({ error: 'authentication_unavailable' }, 503)
@@ -114,7 +114,7 @@ async function prepareMutation(
   maximumBytes: number,
   category: RateLimitCategory,
 ): Promise<{ response: Response } | { session: { userId: number; locale: 'ar' | 'en' | 'fr' }; body: Record<string, unknown> | null }> {
-  const envelopeError = mutationEnvelopeError(request, env)
+  const envelopeError = customerMutationEnvelopeError(request, env)
   if (envelopeError) return { response: envelopeError }
   let bounded
   try { bounded = await readBoundedBody(request, maximumBytes) }

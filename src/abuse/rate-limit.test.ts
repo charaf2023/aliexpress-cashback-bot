@@ -62,6 +62,8 @@ describe('Phase A Workers application rate limits', () => {
       LOGOUT_MINUTE_LIMITER: { limit: 5, period: 60 },
       IDENTITY_DECISION_BURST_LIMITER: { limit: 2, period: 10 }, IDENTITY_DECISION_MINUTE_LIMITER: { limit: 5, period: 60 },
     })
-    expect(new Set(config.ratelimits.map(binding => binding.namespace_id)).size).toBe(17)
+    const phaseA = config.ratelimits.filter(binding => !binding.name.endsWith('_IP_LIMITER'))
+    expect(phaseA).toHaveLength(17)
+    expect(new Set(phaseA.map(binding => binding.namespace_id)).size).toBe(17)
   })
 })
