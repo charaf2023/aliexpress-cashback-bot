@@ -93,8 +93,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
         <div class="container hero-grid">
           <div class="hero-copy reveal is-visible">
             <span class="eyebrow"><span class="status-dot"></span>${t('eyebrow')}</span>
-            <h1 aria-label="${t('heroTitle')}"><span aria-hidden="true">${t('heroTitleLead')}</span><strong aria-hidden="true">${t('heroTitleAccent')}</strong></h1>
-            ${locale === 'ar' ? moneyBagAccent() : ''}
+            <h1 aria-label="${t('heroTitle')}"><span aria-hidden="true">${t('heroTitleLead')}</span><strong aria-hidden="true"><span class="hero-title-accent-text">${t('heroTitleAccent')}</span>${locale === 'ar' ? moneyBagAccent() : ''}</strong></h1>
             <p class="hero-lead">${t('heroLead')}</p>
             <div class="hero-actions">
               <a class="button button-primary" href="/app/">${icon('sparkle')}<span>${t('start')}</span>${icon('arrow')}</a>

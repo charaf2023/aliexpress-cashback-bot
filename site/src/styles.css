@@ -93,8 +93,9 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .hero h1 span { color: #fff; -webkit-text-fill-color: #fff; text-shadow: 0 0 10px rgba(190,245,255,.68), 0 0 24px rgba(53,167,255,.38), 0 0 43px rgba(53,167,255,.16); }
 .hero h1 strong { font: inherit; background: none; -webkit-text-fill-color: #54f1c1; color: #54f1c1; text-shadow: 0 0 10px rgba(77,231,255,.72), 0 0 25px rgba(53,167,255,.42), 0 0 42px rgba(51,245,154,.23); }
 [dir="rtl"] .hero h1 { letter-spacing: -.045em; line-height: 1.4; padding-block-end: .12em; }
-[dir="rtl"] .hero h1 strong { line-height: inherit; padding-block: .015em .15em; margin-block-end: -.13em; }
-.money-bag-accent { position: absolute; z-index: 4; width: 128px; inset-block-start: 17%; inset-inline-end: auto; left: clamp(158px, 24%, 190px); pointer-events: none; filter: drop-shadow(0 0 10px rgba(255,174,39,.55)) drop-shadow(0 0 23px rgba(255,111,22,.28)) drop-shadow(0 0 17px rgba(77,231,255,.22)); transform: rotate(-8deg); }
+[dir="rtl"] .hero h1 strong { display: flex; align-items: center; gap: clamp(12px, 1.5vw, 24px); line-height: inherit; padding-block: .015em .15em; margin-block-end: -.13em; }
+.hero h1 strong .hero-title-accent-text { min-width: 0; color: inherit; -webkit-text-fill-color: currentColor; text-shadow: inherit; }
+.money-bag-accent { position: relative; z-index: 4; display: block; flex: 0 0 auto; width: clamp(64px, 7vw, 130px); pointer-events: none; filter: drop-shadow(0 0 10px rgba(255,174,39,.55)) drop-shadow(0 0 23px rgba(255,111,22,.28)) drop-shadow(0 0 17px rgba(77,231,255,.22)); }
 .money-bag-accent::before { content: ""; position: absolute; inset: 18% 13%; z-index: -1; border-radius: 50%; background: radial-gradient(circle, rgba(255,192,65,.25), rgba(77,231,255,.1) 48%, transparent 72%); filter: blur(12px); }
 .money-bag-accent svg { display: block; width: 100%; height: auto; overflow: visible; }
 .hero-lead { max-width: 570px; margin-bottom: 0; color: #b8c8db; font-size: clamp(.98rem, 1.35vw, 1.12rem); line-height: 1.66; }
@@ -323,7 +324,6 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .hero { min-height: auto; }
   .hero-grid { grid-template-columns: minmax(0, 1fr) 430px; gap: 14px; }
   .hero h1 { font-size: clamp(3.7rem, 7vw, 5.4rem); }
-  .money-bag-accent { width: 108px; inset-block-start: 18%; inset-inline-end: auto; left: clamp(110px, 20%, 138px); }
   .hero-visual { min-height: 520px; }
   .card-withdraw { inset-block-end: -3%; inset-inline-start: -4%; }
   .mascot-stage { transform: scale(.82); }
@@ -352,7 +352,6 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .hero { min-height: auto; padding: 108px 0 54px; }
   .hero-grid { grid-template-columns: 1fr; gap: 6px; }
   .hero h1 { font-size: clamp(3.15rem, 14vw, 4.8rem); max-width: 620px; }
-  .money-bag-accent { width: 96px; inset-block-start: 13%; inset-inline-end: auto; left: clamp(44px, 10%, 76px); transform: rotate(-7deg); }
   .hero-lead { font-size: .98rem; }
   .hero-actions .button { flex: 1 1 180px; min-height: 56px; }
   .hero-flow { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; padding: 9px; margin-top: 24px; }
@@ -402,7 +401,6 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 @media (max-width: 430px) {
   .hero { padding-top: 108px; }
   .hero h1 { font-size: clamp(2.8rem, 15vw, 4rem); }
-  .money-bag-accent { width: 84px; inset-block-start: 14%; inset-inline-end: auto; left: 28px; }
   .hero-actions { align-items: stretch; }
   .hero-actions .button { width: 100%; }
   .hero-flow { grid-template-columns: 1fr; gap: 8px; }
