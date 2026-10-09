@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   CUSTOMER_LOCALES,
@@ -36,5 +37,15 @@ describe('Cashly customer localization', () => {
     expect(t('en', 'start.welcome')).toContain('Welcome to Cashly')
     expect(t('fr', 'start.welcome')).toContain('Bienvenue sur Cashly')
     expect(t('ar', 'start.welcome').split('\n').filter(Boolean).every(line => line === line.trimStart())).toBe(true)
+  })
+
+  it('uses formal Arabic for the customer menu, shopping, and order-claim flow', () => {
+    expect(t('ar', 'keyboard.how')).toBe('❓ كيف أربح كاش باك؟')
+    expect(t('ar', 'keyboard.add_order')).toBe('➕ إضافة رقم الطلب')
+    expect(t('ar', 'shop.found')).toContain('قبل الشراء')
+    expect(t('ar', 'claim.prompt')).toContain('رقم الطلب وحده لا يضمن الكاش باك')
+    expect(t('ar', 'claim.awaiting')).toContain('يجب أن ينسب AliExpress الطلب إلى Cashly')
+    const customerCopy = readFileSync('src/i18n/customer.ts', 'utf8')
+    expect(customerCopy).not.toMatch(/اشري|كيفاش|دراهم|ترجعلك|\bباش\b|تاعك|\bراح\b|ما تضمنش|ما ينسبش|ما يتسجلش|شريت|لقى|حاب|تاعو|\bكمل\b/)
   })
 })

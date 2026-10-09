@@ -10,7 +10,7 @@ describe('Cashly public homepage', () => {
     expect(normalizePublicLocale('de')).toBe('ar')
     expect(localeDirection('ar')).toBe('rtl')
     expect(renderHomepage('ar')).toContain('lang="ar" dir="rtl"')
-    expect(renderHomepage('ar')).toContain('aria-label="دراهمك ترجعلك"')
+    expect(renderHomepage('ar')).toContain('aria-label="استرجع جزءاً من أموالك"')
     expect(renderHomepage('ar')).toContain('class="money-bag-accent"')
   })
 
@@ -25,7 +25,7 @@ describe('Cashly public homepage', () => {
   })
 
   it.each([
-    ['ar', 'كيف تربح ؟'],
+    ['ar', 'كيف أربح؟'],
     ['en', 'Learn how'],
     ['fr', 'Découvrez comment'],
   ] as const)('routes the %s primary CTA to the app and the secondary CTA to How It Works', (locale, learnLabel) => {
@@ -38,9 +38,9 @@ describe('Cashly public homepage', () => {
 
   it('renders the approved Arabic, English, and French hero and five-step order flow', () => {
     expect(translations.ar).toMatchObject({
-      eyebrow: 'اشري واربح كاش باك. تسوّق أذكى!',
-      heroTitle: 'دراهمك ترجعلك',
-      heroLead: 'انسخ رابط المنتج من AliExpress، الصقه في Cashly، اشري عبر رابط الكاش باك، وبعد الشراء أضف رقم الطلب باش Cashly يتابع الكاش باك تاعك.',
+      eyebrow: 'تسوّق واربح كاش باك. تسوّق بذكاء!',
+      heroTitle: 'استرجع جزءاً من أموالك',
+      heroLead: 'انسخ رابط المنتج من AliExpress، وألصقه في Cashly، واشترِ عبر رابط الكاش باك، ثم أضف رقم الطلب بعد الشراء ليتمكن Cashly من متابعة الكاش باك الخاص بك.',
     })
     expect(translations.en).toMatchObject({
       heroTitle: 'Buy and earn cashback. Shop smarter!',

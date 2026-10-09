@@ -221,7 +221,7 @@ function renderOrderDetail(locale: PublicLocale, data: CustomerOrderResponseItem
 }
 
 function renderShop(locale: PublicLocale): string {
-  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-shop-flow"><div class="customer-form-card customer-neon-card customer-shop-generator"><form data-shop-form aria-busy="false"><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span>${icon('shop')}<span data-shop-submit-label>${appText(locale, 'createOffers')}</span></button></form><aside class="customer-tracking-warning" role="note"><h2>${appText(locale, 'trackingWarningTitle')}</h2><p>${appText(locale, 'trackingWarningOne')}</p><p>${appText(locale, 'trackingWarningTwo')}</p><p>${appText(locale, 'trackingWarningThree')}</p></aside></div><div class="customer-shop-results" data-shop-results><div class="customer-result customer-shop-offers" data-shop-result aria-live="polite"></div><a class="customer-button customer-order-shortcut customer-order-shortcut--neon" href="/app/orders/add">${appText(locale, 'alreadyPurchasedAddOrder')}</a></div></section>`
+  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-shop-flow"><div class="customer-form-card customer-neon-card customer-shop-generator"><form data-shop-form aria-busy="false"><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span>${icon('shop')}<span data-shop-submit-label>${appText(locale, 'createOffers')}</span></button></form><aside class="customer-tracking-warning" role="note"><h2>${appText(locale, 'trackingWarningTitle')}</h2><p>${appText(locale, 'trackingWarningOne')}</p><p>${appText(locale, 'trackingWarningTwo')}</p><p>${appText(locale, 'trackingWarningThree')}</p></aside></div><div class="customer-result customer-shop-feedback" data-shop-feedback aria-live="polite"></div><section class="customer-shop-popup customer-neon-card" data-shop-popup aria-labelledby="customer-shop-popup-title" hidden><button class="customer-shop-popup-close" type="button" data-shop-popup-close aria-label="${appText(locale, 'closePopup')}">×</button><h2 id="customer-shop-popup-title">${appText(locale, 'popupTitle')}</h2><div class="customer-shop-offers" data-shop-result></div><a class="customer-button customer-order-shortcut customer-order-shortcut--neon" href="/app/orders/add/">${appText(locale, 'alreadyPurchasedAddOrder')}</a></section></section>`
 }
 
 function renderAddOrder(locale: PublicLocale): string {
@@ -415,13 +415,18 @@ type CustomerShopOffer = { key: string; label: string; url: string }
 type ShopRequest = (path: string, body: object) => Promise<Response>
 
 export function renderShopOffers(locale: PublicLocale, offers: CustomerShopOffer[]): string {
-  return offers.map((offer) => {
+  return offers.map((offer, index) => {
     try {
       const url = new URL(offer.url)
       if (url.protocol !== 'https:' || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) return ''
-      return `<a class="customer-button customer-button--primary customer-shop-offer" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(offer.label)} · ${appText(locale, 'openOffer')}</a>`
+      const safeUrl = escapeHtml(url.href)
+      return `<article class="customer-shop-offer"><strong>${escapeHtml(offer.label || `${appText(locale, 'popupTitle')} ${index + 1}`)}</strong><p dir="ltr">${safeUrl}</p><div class="customer-shop-offer-actions"><button class="customer-button customer-button--ghost" type="button" data-copy-shop-url="${safeUrl}">${appText(locale, 'copyOffer')}</button><a class="customer-button customer-button--primary" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${appText(locale, 'openOffer')}</a></div></article>`
     } catch { return '' }
   }).join('')
+}
+
+export function closeShopResultPopup(popup: HTMLElement): void {
+  popup.hidden = true
 }
 
 export async function submitCustomerShopLink(input: {
@@ -429,22 +434,26 @@ export async function submitCustomerShopLink(input: {
   submit: HTMLButtonElement
   label: HTMLElement
   result: HTMLElement
+  feedback: HTMLElement
+  popup: HTMLElement
   productUrl: FormDataEntryValue | null
   locale: PublicLocale
   request?: ShopRequest
 }): Promise<boolean> {
-  const { form, submit, label, result, productUrl, locale, request = postCustomerJson } = input
+  const { form, submit, label, result, feedback, popup, productUrl, locale, request = postCustomerJson } = input
   if (form.dataset.submitting === 'true') return false
   form.dataset.submitting = 'true'
   form.setAttribute('aria-busy', 'true')
   submit.disabled = true
   submit.classList.add('is-loading')
   label.textContent = appText(locale, 'generatingOffers')
+  feedback.textContent = ''
+  closeShopResultPopup(popup)
   try {
     const response = await request('/api/customer/shop', { productUrl })
     if (!response.ok) {
       const error = await response.json().catch(() => null) as { error?: string } | null
-      result.textContent = error?.error === 'destination_required'
+      feedback.textContent = error?.error === 'destination_required'
         ? appText(locale, 'destinationRequired')
         : error?.error === 'destination_unavailable'
           ? appText(locale, 'destinationUnavailable')
@@ -452,10 +461,12 @@ export async function submitCustomerShopLink(input: {
       return true
     }
     const data = await response.json() as { offers: CustomerShopOffer[] }
-    result.innerHTML = renderShopOffers(locale, data.offers)
+    const renderedOffers = renderShopOffers(locale, data.offers)
+    result.innerHTML = renderedOffers
+    popup.hidden = renderedOffers.length === 0
     return true
   } catch {
-    result.textContent = appText(locale, 'actionError')
+    feedback.textContent = appText(locale, 'actionError')
     return true
   } finally {
     form.dataset.submitting = 'false'
@@ -517,13 +528,25 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       event.preventDefault()
       const form = event.currentTarget as HTMLFormElement
       const result = root.querySelector<HTMLElement>('[data-shop-result]')
+      const feedback = root.querySelector<HTMLElement>('[data-shop-feedback]')
+      const popup = root.querySelector<HTMLElement>('[data-shop-popup]')
       const submit = form.querySelector<HTMLButtonElement>('[data-shop-submit]')
       const label = submit?.querySelector<HTMLElement>('[data-shop-submit-label]')
-      if (!result || !submit || !label) return
+      if (!result || !feedback || !popup || !submit || !label) return
       await submitCustomerShopLink({
-        form, submit, label, result, locale,
+        form, submit, label, result, feedback, popup, locale,
         productUrl: new FormData(form).get('productUrl'),
       })
+    })
+    root.querySelector<HTMLButtonElement>('[data-shop-popup-close]')?.addEventListener('click', (event) => {
+      const popup = (event.currentTarget as HTMLElement).closest<HTMLElement>('[data-shop-popup]')
+      if (popup) closeShopResultPopup(popup)
+    })
+    root.querySelector<HTMLElement>('[data-shop-popup]')?.addEventListener('click', async (event) => {
+      const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-copy-shop-url]')
+      const url = button?.dataset.copyShopUrl
+      if (!button || !url) return
+      await navigator.clipboard.writeText(url).catch(() => undefined)
     })
 
     root.querySelector<HTMLFormElement>('[data-order-claim-form]')?.addEventListener('submit', async (event) => {
