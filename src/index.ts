@@ -64,11 +64,13 @@ import {
   customerBodyByteCaps,
   customerMutationEnvelopeError,
 } from './customer-web/actions-http'
+import { refreshFeatureControlSnapshot, type FeatureControlEnv } from './feature-controls/service'
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
+export { FeatureControlCoordinator } from './feature-controls/coordinator'
 
 export type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & PhaseARateLimitEnv
-  & PhaseBLiteRateLimitEnv & { ASSETS: Fetcher }
+  & PhaseBLiteRateLimitEnv & FeatureControlEnv & { ASSETS: Fetcher }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
 
@@ -350,6 +352,11 @@ export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
     return runFullAliExpressSync(this.env as WorkerEnv & {
       ALIEXPRESS_PROVIDER_CONTROLLER: NonNullable<WorkerEnv['ALIEXPRESS_PROVIDER_CONTROLLER']>
     })
+  }
+
+  async refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }> {
+    const snapshot = await refreshFeatureControlSnapshot(this.env)
+    return { refreshed: true, loadedAt: snapshot.loadedAt }
   }
 }
 

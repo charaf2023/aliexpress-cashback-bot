@@ -15,7 +15,7 @@ import {
   safeCountryOnboardingReturn,
   submitCustomerShopLink,
 } from './src/customer-app'
-import { appText, customerAppTranslationsComplete } from './src/customer-app-i18n'
+import { appText, customerAppTranslationsComplete, featureUnavailableText } from './src/customer-app-i18n'
 
 const zeroBalance = {
   availableUsd: '0', processingUsd: '0', totalUsd: '0', paidUsd: '0',
@@ -434,6 +434,30 @@ describe('Cashly authenticated customer web app', () => {
     })
     expect(feedback.textContent).toBe(message)
     expect(appText(locale, 'rateLimited')).toBe(message)
+    expect(request).toHaveBeenCalledWith('/api/customer/shop', { productUrl })
+    expect(submit.disabled).toBe(false)
+    expect(form.dataset.submitting).toBe('false')
+    expect(popup.hidden).toBe(true)
+  })
+
+  it.each([
+    ['ar', 'هذه الخدمة متوقفة مؤقتاً. يُرجى المحاولة مرة أخرى لاحقاً.'],
+    ['en', 'This service is temporarily unavailable. Please try again later.'],
+    ['fr', 'Ce service est temporairement indisponible. Veuillez réessayer plus tard.'],
+  ] as const)('shows the localized %s feature-disabled response and preserves Shop input', async (locale, message) => {
+    const form = { dataset: {}, setAttribute: vi.fn() } as unknown as HTMLFormElement
+    const submit = { disabled: false, classList: { add: vi.fn(), remove: vi.fn() } } as unknown as HTMLButtonElement
+    const feedback = { textContent: '' } as HTMLElement
+    const popup = { hidden: true } as HTMLElement
+    const productUrl = 'https://www.aliexpress.com/item/100500.html'
+    const request = vi.fn(async () => Response.json({ error: 'feature_temporarily_unavailable' }, { status: 503 }))
+    await submitCustomerShopLink({
+      form, submit, label: { textContent: '' } as HTMLElement,
+      result: { innerHTML: '' } as HTMLElement, feedback, popup,
+      dialog: { focus: vi.fn() } as unknown as HTMLElement, locale, request, productUrl,
+    })
+    expect(feedback.textContent).toBe(message)
+    expect(featureUnavailableText(locale)).toBe(message)
     expect(request).toHaveBeenCalledWith('/api/customer/shop', { productUrl })
     expect(submit.disabled).toBe(false)
     expect(form.dataset.submitting).toBe('false')

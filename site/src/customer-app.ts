@@ -1,5 +1,5 @@
 import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
-import { appText, type CustomerAppTextKey } from './customer-app-i18n'
+import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
   CustomerAccountResponse,
   CustomerCashbackResponse,
@@ -440,8 +440,13 @@ export function renderShopOffers(locale: PublicLocale, offers: CustomerShopOffer
   }).join('')
 }
 
-function actionFailureText(locale: PublicLocale, response: Response, fallback: Parameters<typeof appText>[1] = 'actionError'): string {
-  return appText(locale, response.status === 429 ? 'rateLimited' : fallback)
+async function actionFailureText(locale: PublicLocale, response: Response, fallback: Parameters<typeof appText>[1] = 'actionError'): Promise<string> {
+  if (response.status === 429) return appText(locale, 'rateLimited')
+  if (response.status === 503) {
+    const data = await response.clone().json().catch(() => null) as { error?: string } | null
+    if (data?.error === 'feature_temporarily_unavailable') return featureUnavailableText(locale)
+  }
+  return appText(locale, fallback)
 }
 
 export function closeShopResultPopup(popup: HTMLElement, returnFocus?: Pick<HTMLElement, 'focus'>): void {
@@ -481,7 +486,9 @@ export async function submitCustomerShopLink(input: {
         ? appText(locale, 'destinationRequired')
         : error?.error === 'destination_unavailable'
           ? appText(locale, 'destinationUnavailable')
-          : appText(locale, 'actionError')
+          : error?.error === 'feature_temporarily_unavailable'
+            ? featureUnavailableText(locale)
+            : appText(locale, 'actionError')
       return true
     }
     const data = await response.json() as { offers: CustomerShopOffer[] }
@@ -605,6 +612,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       if (!response.ok) {
         const data = await response.json().catch(() => null) as { error?: string } | null
         result.textContent = response.status === 429 ? appText(locale, 'rateLimited')
+          : data?.error === 'feature_temporarily_unavailable' ? featureUnavailableText(locale)
           : data?.error === 'invalid_order_id' ? appText(locale, 'invalidOrderId')
           : data?.error === 'already_claimed' ? appText(locale, 'orderClaimConflict')
             : appText(locale, 'actionError')
@@ -659,7 +667,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
         if (successful) {
           if (result) result.textContent = appText(locale, 'withdrawalSuccess')
           window.setTimeout(rerender, 700)
-        } else if (result) result.textContent = actionFailureText(locale, response)
+        } else if (result) result.textContent = await actionFailureText(locale, response)
       } catch {
         if (result) result.textContent = appText(locale, 'actionError')
       } finally {
@@ -696,7 +704,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
           if (result) result.textContent = appText(locale, 'replacementSuccess')
           window.setTimeout(rerender, 700)
         } else if (result) result.textContent = response.status === 409
-          ? appText(locale, 'replacementUnavailable') : actionFailureText(locale, response)
+          ? appText(locale, 'replacementUnavailable') : await actionFailureText(locale, response)
       } catch {
         if (result) result.textContent = appText(locale, 'actionError')
       } finally {
@@ -710,7 +718,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       const form = event.currentTarget as HTMLFormElement
       const response = await postCustomerJson('/api/customer/locale', { locale: new FormData(form).get('locale') })
       if (response.ok) rerender()
-      else { const result = root.querySelector<HTMLElement>('[data-locale-result]'); if (result) result.textContent = actionFailureText(locale, response) }
+      else { const result = root.querySelector<HTMLElement>('[data-locale-result]'); if (result) result.textContent = await actionFailureText(locale, response) }
     })
 
     root.querySelector<HTMLFormElement>('[data-country-form]')?.addEventListener('submit', async (event) => {
@@ -724,7 +732,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
         const result = root.querySelector<HTMLElement>('[data-country-result]')
         if (result) result.textContent = response.status === 422
           ? appText(locale, 'destinationUnavailable')
-          : actionFailureText(locale, response)
+          : await actionFailureText(locale, response)
       }
     })
 
@@ -735,7 +743,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
         message: values.get('message'), idempotencyKey: crypto.randomUUID(),
       })
       if (response.ok) rerender()
-      else { const result = root.querySelector<HTMLElement>('[data-support-result]'); if (result) result.textContent = actionFailureText(locale, response) }
+      else { const result = root.querySelector<HTMLElement>('[data-support-result]'); if (result) result.textContent = await actionFailureText(locale, response) }
     }
     root.querySelector<HTMLFormElement>('[data-support-create]')?.addEventListener('submit', (event) => {
       event.preventDefault(); void submitSupport(event.currentTarget as HTMLFormElement, '/api/customer/support')
@@ -898,7 +906,7 @@ export async function initializeCountryOnboarding(root: HTMLElement): Promise<vo
     }
     const result = root.querySelector<HTMLElement>('[data-country-result]')
     if (result) result.textContent = response.status === 422
-      ? appText(locale, 'destinationUnavailable') : actionFailureText(locale, response)
+      ? appText(locale, 'destinationUnavailable') : await actionFailureText(locale, response)
     if (submit) submit.disabled = false
   })
 }

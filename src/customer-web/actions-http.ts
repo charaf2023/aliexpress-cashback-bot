@@ -8,6 +8,12 @@ import {
   type RateLimitCategory,
 } from '../abuse/rate-limit'
 import { parseJsonObject, payloadTooLargeResponse, readBoundedBody } from '../http/bounded-body'
+import {
+  checkFeatureControl,
+  featureTemporarilyUnavailableResponse,
+  type FeatureControlEnv,
+} from '../feature-controls/service'
+import type { FeatureControlId } from '../feature-controls/registry'
 import type { WithdrawalAllocationInput } from '../withdrawals/service'
 import {
   createCustomerShoppingOffers,
@@ -27,7 +33,7 @@ import {
   type CustomerActionEnv,
 } from './actions'
 
-export type CustomerActionHttpEnv = CustomerAuthEnv & CustomerActionEnv & PhaseARateLimitEnv
+export type CustomerActionHttpEnv = CustomerAuthEnv & CustomerActionEnv & PhaseARateLimitEnv & FeatureControlEnv
 
 export const customerBodyByteCaps = {
   shop: 4 * 1024,
@@ -113,9 +119,15 @@ async function prepareMutation(
   env: CustomerActionHttpEnv,
   maximumBytes: number,
   category: RateLimitCategory,
+  featureId?: FeatureControlId,
+  authorizeBeforeFeatureCheck = false,
 ): Promise<{ response: Response } | { session: { userId: number; locale: 'ar' | 'en' | 'fr' }; body: Record<string, unknown> | null }> {
   const envelopeError = customerMutationEnvelopeError(request, env)
   if (envelopeError) return { response: envelopeError }
+  if (featureId && !authorizeBeforeFeatureCheck) {
+    const feature = await checkFeatureControl(featureId, env, category)
+    if (!feature.enabled) return { response: featureTemporarilyUnavailableResponse() }
+  }
   let bounded
   try { bounded = await readBoundedBody(request, maximumBytes) }
   catch { return { response: response({ error: 'invalid_request' }, 400) } }
@@ -123,6 +135,10 @@ async function prepareMutation(
 
   const context = await mutationContext(request, env)
   if ('response' in context) return context
+  if (featureId && authorizeBeforeFeatureCheck) {
+    const feature = await checkFeatureControl(featureId, env, category)
+    if (!feature.enabled) return { response: featureTemporarilyUnavailableResponse() }
+  }
   const limited = await limitCustomer(env, category, context.session.userId)
   if (limited) return { response: limited }
   return { session: context.session, body: parseJsonObject(bounded.bytes) }
@@ -140,7 +156,7 @@ async function readContext(request: Request, env: CustomerActionHttpEnv) {
 }
 
 export async function postCustomerShop(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await prepareMutation(request, env, customerBodyByteCaps.shop, 'shop')
+  const context = await prepareMutation(request, env, customerBodyByteCaps.shop, 'shop', 'SHOP_LINK_GENERATION')
   if ('response' in context) return context.response
   const body = context.body
   if (!body || !keysExactly(body, ['productUrl']) || typeof body.productUrl !== 'string') {
@@ -160,7 +176,7 @@ export async function postCustomerShop(request: Request, env: CustomerActionHttp
 }
 
 export async function postCustomerOrderClaim(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await prepareMutation(request, env, customerBodyByteCaps.orderClaim, 'order_claim')
+  const context = await prepareMutation(request, env, customerBodyByteCaps.orderClaim, 'order_claim', 'ORDER_CLAIM_SUBMISSION')
   if ('response' in context) return context.response
   const body = context.body
   if (!body || !keysExactly(body, ['orderId']) || typeof body.orderId !== 'string') {
@@ -254,7 +270,7 @@ function withdrawalAllocations(value: unknown): WithdrawalAllocationInput[] | nu
 }
 
 export async function postCustomerWithdrawal(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await prepareMutation(request, env, customerBodyByteCaps.withdrawal, 'financial_mutation')
+  const context = await prepareMutation(request, env, customerBodyByteCaps.withdrawal, 'financial_mutation', 'WITHDRAWAL_SUBMISSION', true)
   if ('response' in context) return context.response
   const body = context.body
   if (!body || !keysExactly(body, ['expectedAmountUsd', 'allocations', 'idempotencyKey', 'confirmed'])
@@ -291,7 +307,7 @@ export async function postCustomerReplacement(
   reference: string,
   env: CustomerActionHttpEnv,
 ): Promise<Response> {
-  const context = await prepareMutation(request, env, customerBodyByteCaps.replacement, 'financial_mutation')
+  const context = await prepareMutation(request, env, customerBodyByteCaps.replacement, 'financial_mutation', 'PAYOUT_DESTINATION_REPLACEMENT', true)
   if ('response' in context) return context.response
   if (!opaqueReference(reference)) return response({ error: 'not_found' }, 404)
   const body = context.body
@@ -356,7 +372,7 @@ export async function getCustomerSupportDetailHttp(
 }
 
 export async function postCustomerSupport(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await prepareMutation(request, env, customerBodyByteCaps.support, 'support_create')
+  const context = await prepareMutation(request, env, customerBodyByteCaps.support, 'support_create', 'SUPPORT_TICKET_CREATION')
   if ('response' in context) return context.response
   const body = context.body
   if (!body || !keysExactly(body, ['category', 'message', 'idempotencyKey'])
@@ -374,7 +390,7 @@ export async function postCustomerSupport(request: Request, env: CustomerActionH
 export async function postCustomerSupportReply(
   request: Request, reference: string, env: CustomerActionHttpEnv,
 ): Promise<Response> {
-  const context = await prepareMutation(request, env, customerBodyByteCaps.supportReply, 'support_reply')
+  const context = await prepareMutation(request, env, customerBodyByteCaps.supportReply, 'support_reply', 'SUPPORT_REPLIES')
   if ('response' in context) return context.response
   const body = context.body
   if (!body || !keysExactly(body, ['message', 'idempotencyKey']) || typeof body.message !== 'string') {

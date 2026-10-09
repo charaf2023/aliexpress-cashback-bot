@@ -167,6 +167,8 @@ import {
   saveSupportDraft,
   type SupportEnv,
 } from '../support/service'
+import { checkFeatureControl, type FeatureControlEnv } from '../feature-controls/service'
+import type { FeatureControlId } from '../feature-controls/registry'
 
 export const TELEGRAM_WELCOME_TEXT =
   'Welcome to AliExpress Cashback\n\nEarn cashback when you shop on AliExpress.\n\n1. Send an AliExpress product link\n2. Choose a cashback offer\n3. Buy normally on AliExpress\n4. Send your AliExpress Order ID\n5. Track your cashback here\n\nWhat would you like to do?'
@@ -277,7 +279,8 @@ export type TelegramHandlerEnv = TelegramEnv &
   TelegramAdminEnv &
   TelegramChannelEnv &
   SupportEnv &
-  CustomerAuthEnv
+  CustomerAuthEnv &
+  FeatureControlEnv
 
 export interface TelegramMessageTransport {
   sendMessage(
@@ -377,6 +380,7 @@ export interface TelegramUpdateResult {
     | 'admin_status_conflict'
     | 'admin_invalid_command'
     | 'admin_error'
+    | 'feature_disabled'
     | null
 }
 
@@ -461,6 +465,21 @@ function result(responseType: TelegramUpdateResult['responseType']): TelegramUpd
 
 function unhandled(): TelegramUpdateResult {
   return { handled: false, responseSent: false, responseType: null }
+}
+
+async function rejectDisabledTelegramFeature(
+  featureId: FeatureControlId,
+  locale: CustomerLocale,
+  chatId: string,
+  env: TelegramHandlerEnv,
+  transport: TelegramMessageTransport,
+): Promise<TelegramUpdateResult | null> {
+  const decision = await checkFeatureControl(featureId, env, 'telegram_customer_mutation')
+  if (decision.enabled) return null
+  await transport.sendMessage(chatId, t(locale, 'common.feature_unavailable'), {
+    replyMarkup: createMainReplyKeyboard(locale),
+  })
+  return result('feature_disabled')
 }
 
 async function sendCustomerOrdersPage(
@@ -775,6 +794,11 @@ async function handleWithdrawalCallback(
     await transport.sendMessage(chatId, t(locale, 'withdraw.no_draft'))
     return result('withdrawal_no_draft')
   }
+
+  const featureBlocked = await rejectDisabledTelegramFeature(
+    'WITHDRAWAL_SUBMISSION', locale, chatId, env, transport,
+  )
+  if (featureBlocked) return featureBlocked
 
   if (!draft.expectedAmountUsd) {
     await deleteWithdrawalDraft(userId, env)
@@ -1421,6 +1445,10 @@ export async function handleTelegramUpdate(
     const supportCategory = /^support:preview:(order|cashback|withdrawal|other)$/.exec(callback.data)?.[1]
     if (supportCategory && isSupportCategory(supportCategory)) {
       await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      const featureBlocked = await rejectDisabledTelegramFeature(
+        'SUPPORT_TICKET_CREATION', locale, chatId, env, messageTransport,
+      )
+      if (featureBlocked) return featureBlocked
       try {
         await saveSupportDraft(telegramUser.id, supportCategory, env)
         await messageTransport.sendMessage(chatId, t(locale, 'support.message_prompt'), {
@@ -1535,10 +1563,18 @@ export async function handleTelegramUpdate(
     const telegramReference = normalizeTelegramUserId(callback.from.id)
     const replacementStart = /^replace:start:(\d+)$/.exec(callback.data)
     if (replacementStart && telegramReference) {
+      const featureBlocked = await rejectDisabledTelegramFeature(
+        'PAYOUT_DESTINATION_REPLACEMENT', locale, chatId, env, messageTransport,
+      )
+      if (featureBlocked) return featureBlocked
       return startReplacementFlow(Number(replacementStart[1]), telegramReference, chatId, locale, env, messageTransport)
     }
     const replacementMethod = /^replace:method:(\d+):(\d+)$/.exec(callback.data)
     if (replacementMethod && telegramReference) {
+      const featureBlocked = await rejectDisabledTelegramFeature(
+        'PAYOUT_DESTINATION_REPLACEMENT', locale, chatId, env, messageTransport,
+      )
+      if (featureBlocked) return featureBlocked
       const requestId = Number(replacementMethod[1])
       const methodId = Number(replacementMethod[2])
       const request = await getReplacementRequestForCustomer(requestId, telegramReference, env)
@@ -1555,6 +1591,10 @@ export async function handleTelegramUpdate(
     }
     const replacementConfirm = /^replace:confirm:(\d+)$/.exec(callback.data)
     if (replacementConfirm && telegramReference) {
+      const featureBlocked = await rejectDisabledTelegramFeature(
+        'PAYOUT_DESTINATION_REPLACEMENT', locale, chatId, env, messageTransport,
+      )
+      if (featureBlocked) return featureBlocked
       const requestId = Number(replacementConfirm[1])
       const draft = await getActiveReplacementDraft(telegramReference, env)
       const request = await getReplacementRequestForCustomer(requestId, telegramReference, env)
@@ -1866,6 +1906,10 @@ export async function handleTelegramUpdate(
   }
 
   if (command === '/replace' && telegramReference) {
+    const featureBlocked = await rejectDisabledTelegramFeature(
+      'PAYOUT_DESTINATION_REPLACEMENT', locale, chatId, env, messageTransport,
+    )
+    if (featureBlocked) return featureBlocked
     const rawRequestId = text.split(/\s+/, 2)[1]
     const requestId = rawRequestId && /^\d+$/.test(rawRequestId) ? Number(rawRequestId) : 0
     if (!requestId) {
@@ -1878,6 +1922,10 @@ export async function handleTelegramUpdate(
   if (telegramReference) {
     const replacementDraft = await getActiveReplacementDraft(telegramReference, env)
     if (replacementDraft) {
+      const featureBlocked = await rejectDisabledTelegramFeature(
+        'PAYOUT_DESTINATION_REPLACEMENT', locale, chatId, env, messageTransport,
+      )
+      if (featureBlocked) return featureBlocked
       const request = await getReplacementRequestForCustomer(replacementDraft.requestId, telegramReference, env)
       const methods = await listEnabledReplacementMethods(env)
       const method = methods.find((item) => item.id === replacementDraft.paymentMethodId)
@@ -1938,6 +1986,11 @@ export async function handleTelegramUpdate(
 
   if (menuAction === null && !text.startsWith('/')
     && (supportState.hasDraft || supportState.activeTicketId !== null)) {
+    const supportFeature = supportState.hasDraft ? 'SUPPORT_TICKET_CREATION' : 'SUPPORT_REPLIES'
+    const featureBlocked = await rejectDisabledTelegramFeature(
+      supportFeature, locale, chatId, env, messageTransport,
+    )
+    if (featureBlocked) return featureBlocked
     try {
       const supportMessage = await recordCustomerSupportMessage({
         userId: telegramUser.id,
@@ -2032,6 +2085,10 @@ export async function handleTelegramUpdate(
   }
 
   if (command === '/withdraw') {
+    const featureBlocked = await rejectDisabledTelegramFeature(
+      'WITHDRAWAL_SUBMISSION', locale, chatId, env, messageTransport,
+    )
+    if (featureBlocked) return featureBlocked
     try {
       if (await hasActiveWithdrawalRequest(telegramUser.id, env)) {
         await deleteWithdrawalDraft(telegramUser.id, env)
@@ -2096,6 +2153,10 @@ export async function handleTelegramUpdate(
   }
 
   if (isLinkCandidate(text)) {
+    const featureBlocked = await rejectDisabledTelegramFeature(
+      'SHOP_LINK_GENERATION', locale, chatId, env, messageTransport,
+    )
+    if (featureBlocked) return featureBlocked
     try {
       const destination = {
         code: telegramUser.destinationCountryCode ?? DEFAULT_DESTINATION_COUNTRY_CODE,
@@ -2147,6 +2208,10 @@ export async function handleTelegramUpdate(
 
   const orderId = parseAliExpressOrderId(text)
   if (orderId) {
+    const featureBlocked = await rejectDisabledTelegramFeature(
+      'ORDER_CLAIM_SUBMISSION', locale, chatId, env, messageTransport,
+    )
+    if (featureBlocked) return featureBlocked
     let claimResult: ClaimOrderResult
     try {
       claimResult = await orderClaimService(

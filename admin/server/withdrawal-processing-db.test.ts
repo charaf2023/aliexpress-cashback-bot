@@ -283,6 +283,28 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       .toBe('7|7|7|7|7|0')
     expect(query("select rolcanlogin::text from pg_roles where rolname='admin_action_executor';").output).toBe('false')
   })
+  it('applies 0057 with deterministic enabled defaults and least-privilege snapshot access',()=>{
+    expect(query("select count(*)||'|'||count(*) filter(where enabled) from admin_actions_api.feature_control_versions where effective_to is null;").output).toBe('7|7')
+    expect(query("select pg_get_userbyid(proowner)||'|'||prosecdef::text||'|'||array_to_string(proconfig,',') from pg_proc where oid='cashly_runtime_api.read_feature_controls()'::regprocedure;").output)
+      .toBe('admin_action_executor|true|search_path=pg_catalog, admin_actions_api')
+    expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.read_feature_controls()','EXECUTE')||'|'||has_table_privilege('cashly_runtime','admin_actions_api.feature_control_versions','SELECT');").output).toBe('true|false')
+    expect(query("select has_function_privilege('admin_readonly','admin_actions_api.read_feature_controls()','EXECUTE')||'|'||has_function_privilege('admin_actions','admin_actions_api.set_feature_control(text,boolean,integer,text,text,text,text,text,text,boolean)','EXECUTE');").output).toBe('true|true')
+    expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_feature_controls(); reset role;").output).toBe('7')
+    expect(query("set role admin_actions; select count(*) from admin_actions_api.feature_control_versions; reset role;",true).status).not.toBe(0)
+    expect(query("set role admin_readonly; select * from admin_actions_api.set_feature_control('SHOP_LINK_GENERATION',false,1,'reader','reader@example.invalid','operations','reader-request','reader-idempotency-0001','Unauthorized attempt',true); reset role;",true).status).not.toBe(0)
+  })
+  it('serializes versioned feature-control changes, idempotent retries, stale writes, and durable audit',()=>{
+    const initial=Number(query("select id from admin_actions_api.feature_control_versions where feature_id='SHOP_LINK_GENERATION' and effective_to is null;").output)
+    const call=`set role admin_actions; select result_code||'|'||enabled::text||'|'||version::text from admin_actions_api.set_feature_control('SHOP_LINK_GENERATION',false,${initial},'operations-subject','operator@example.invalid','operations','feature-request-1','feature-idempotency-0001','Pause provider link generation',true); reset role;`
+    const updated=query(call).output.split(/\r?\n/)[0]
+    expect(updated).toMatch(/^updated\|false\|\d+$/)
+    const changedVersion=Number(updated.split('|')[2])
+    expect(query(call).output.split(/\r?\n/)[0]).toBe(`duplicate|false|${changedVersion}`)
+    const stale=query(`set role admin_actions; select result_code||'|'||version::text from admin_actions_api.set_feature_control('SHOP_LINK_GENERATION',true,${initial},'finance-subject','finance@example.invalid','finance','feature-request-2','feature-idempotency-0002','Concurrent stale control change',true); reset role;`).output.split(/\r?\n/)[0]
+    expect(stale).toBe(`stale|${changedVersion}`)
+    expect(query("select count(*)||'|'||count(*) filter(where outcome='completed')||'|'||count(*) filter(where outcome='rejected' and error_category='stale_version') from admin_actions_api.admin_action_audit where action_type='feature_control.change' and target_reference='SHOP_LINK_GENERATION';").output).toBe('2|1|1')
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.set_feature_control('SHOP_LINK_GENERATION',true,${changedVersion},'operations-subject','operator@example.invalid','operations','feature-request-3','feature-idempotency-0003','Restore normal link generation',true); reset role;`).output.split(/\r?\n/)[0]).toBe('updated')
+  })
   it('creates or links exactly one canonical customer only through the verified identity API',async()=>{
     const financialBefore=query("select count(*)||'|'||coalesce(sum(cashback_amount),0)::text from public.cashback_items;").output
     const googleHash='h'.repeat(43), googleCsrf='i'.repeat(43)

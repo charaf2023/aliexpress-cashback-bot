@@ -393,6 +393,13 @@
       "when": 1792767600000,
       "tag": "0055_identity_security_definer_ownership",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1792854000000,
+      "tag": "0057_feature_control_center",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   replacementOptions: vi.fn(), replacement: vi.fn(),
   getCountry: vi.fn(), updateCountry: vi.fn(),
   claim: vi.fn(),
+  feature: vi.fn(),
 }))
 
 vi.mock('../auth/http', () => ({
@@ -29,6 +30,13 @@ vi.mock('./actions', () => ({
   getCustomerWebSupport: mocks.getSupport,
   createCustomerWebSupport: mocks.createSupport,
   replyCustomerWebSupport: mocks.replySupport,
+}))
+vi.mock('../feature-controls/service', () => ({
+  checkFeatureControl: mocks.feature,
+  featureTemporarilyUnavailableResponse: () => Response.json(
+    { error: 'feature_temporarily_unavailable' },
+    { status: 503, headers: { 'cache-control': 'no-store' } },
+  ),
 }))
 
 import {
@@ -72,6 +80,7 @@ describe('C2 customer action HTTP boundary', () => {
     }
     mocks.resolveMutation.mockResolvedValue(session)
     mocks.resolveSession.mockResolvedValue(session)
+    mocks.feature.mockResolvedValue({ enabled: true })
   })
 
   it('fails closed before shopping when the session or CSRF boundary rejects', async () => {
@@ -115,6 +124,44 @@ describe('C2 customer action HTTP boundary', () => {
     expect(await result.json()).toEqual({ error: 'rate_limited' })
     expect(result.headers.get('cache-control')).toBe('no-store')
     expect(mocks.shop).not.toHaveBeenCalled()
+  })
+
+  it('returns a no-store 503 before disabled non-financial business actions', async () => {
+    mocks.feature.mockResolvedValue({ enabled: false })
+    const responses = await Promise.all([
+      postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env),
+      postCustomerOrderClaim(request('/api/customer/orders', { orderId: '12345678901234567890' }), env),
+      postCustomerSupport(request('/api/customer/support', { category: 'order', message: 'Help', idempotencyKey: 'support_key_1234' }), env),
+      postCustomerSupportReply(request('/api/customer/support/ref/messages', { message: 'Help', idempotencyKey: 'support_key_1234' }), 'ref', env),
+    ])
+    for (const response of responses) {
+      expect(response.status).toBe(503)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(await response.json()).toEqual({ error: 'feature_temporarily_unavailable' })
+    }
+    expect(mocks.resolveMutation).not.toHaveBeenCalled()
+    expect(mocks.shop).not.toHaveBeenCalled()
+    expect(mocks.claim).not.toHaveBeenCalled()
+    expect(mocks.createSupport).not.toHaveBeenCalled()
+    expect(mocks.replySupport).not.toHaveBeenCalled()
+  })
+
+  it('authenticates financial actions before the breaker and rejects before mutation', async () => {
+    mocks.feature.mockResolvedValue({ enabled: false })
+    const withdrawal = await postCustomerWithdrawal(request('/api/customer/withdrawals', {
+      expectedAmountUsd: '5.00', allocations: [], idempotencyKey: 'request_key_123456', confirmed: true,
+    }), env)
+    const replacementReference = '123e4567-e89b-42d3-a456-426614174000'
+    const replacement = await postCustomerReplacement(request(`/api/customer/replacements/${replacementReference}`, {
+      paymentMethodId: 2, destinationType: 'usdt_wallet',
+      destinationData: { walletAddress: 'wallet123', walletNetwork: 'TRC20' },
+      idempotencyKey: 'replacement_key_1234', confirmed: true,
+    }), replacementReference, env)
+    expect(withdrawal.status).toBe(503)
+    expect(replacement.status).toBe(503)
+    expect(mocks.resolveMutation).toHaveBeenCalledTimes(2)
+    expect(mocks.withdrawal).not.toHaveBeenCalled()
+    expect(mocks.replacement).not.toHaveBeenCalled()
   })
 
   it('fails closed before business work when a limiter binding is unavailable', async () => {

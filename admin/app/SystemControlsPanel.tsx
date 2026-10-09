@@ -1,0 +1,66 @@
+import { useEffect, useState } from 'react'
+import { adminGet, adminPost } from './api'
+import { formatAdminDate } from './presentation'
+import { ErrorState, LoadingState, SectionCard, StatusBadge } from './design-system'
+
+interface FeatureControlView {
+  featureId:string;enabled:boolean;effectiveEnabled:boolean;masterOverride:boolean;version:number
+  effectiveAt:string;disabledUntil:string|null;changedBy:string;changedByRole:string;reason:string
+  transitionSource:string;label:string;group:string;description:string
+}
+
+interface FeatureControlsResponse { controls:FeatureControlView[];canManage:boolean }
+
+const GROUPS=['Global','Shopping','Support','Withdrawals'] as const
+
+export function SystemControlsPanel(){
+  const [data,setData]=useState<FeatureControlsResponse|null>(null)
+  const [error,setError]=useState('')
+  const [busy,setBusy]=useState<string|null>(null)
+  const [message,setMessage]=useState('')
+  const load=()=>adminGet<FeatureControlsResponse>('/api/admin/feature-controls')
+    .then((value)=>{setData(value);setError('')})
+    .catch(()=>setError('System controls are temporarily unavailable.'))
+  useEffect(()=>{void load()},[])
+
+  const change=async(control:FeatureControlView)=>{
+    const enabled=!control.enabled
+    const verb=enabled?'Enable':'Disable'
+    const reason=window.prompt(`${verb} ${control.label}?\n\nReason (3-500 characters):`)?.trim()
+    if(!reason||reason.length<3||reason.length>500)return
+    const effect=control.featureId==='CUSTOMER_MUTATIONS'
+      ? 'Disabling this control puts customer mutations into read-only mode. Customer reads and Admin remain available.'
+      : control.description
+    if(!window.confirm(`${verb} ${control.label}?\n\n${effect}\n\nExisting business and financial state will remain unchanged.`))return
+    setBusy(control.featureId);setMessage('')
+    try{
+      const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
+      const result=await adminPost<{warning:string|null}>(
+        `/api/admin/actions/feature-controls/${encodeURIComponent(control.featureId)}`,
+        {featureId:control.featureId,enabled,expectedVersion:control.version,idempotencyKey:crypto.randomUUID(),reason,confirmed:true},
+        csrf.csrfToken,
+      )
+      setMessage(result.warning==='saved_propagation_verification_pending'
+        ? 'Saved; propagation verification pending.'
+        : `${control.label} ${enabled?'enabled':'disabled'}.`)
+      await load()
+    }catch{setMessage('The control could not be changed. Refresh and try again.')}
+    finally{setBusy(null)}
+  }
+
+  return <section className="system-controls" aria-labelledby="system-controls-title">
+    <div className="section-heading"><div><h2 id="system-controls-title">System Controls</h2><p>Runtime circuit breakers deny new actions only. They never edit customer or financial state.</p></div></div>
+    {message&&<p className="scope-note" role="status">{message}</p>}
+    {error?<SectionCard className="system-control-card"><StatusBadge label="State unavailable" tone="gray"/><ErrorState title="System controls unavailable" message={error}/></SectionCard>:!data?<LoadingState label="Reading system controls."/>:
+      GROUPS.map(group=><div className="system-control-group" key={group}><h3>{group}</h3><div className="operations-grid">
+        {data.controls.filter(control=>control.group===group).map(control=><SectionCard className="operations-card system-control-card" key={control.featureId}>
+          <div className="operations-card-heading"><h2>{control.label}</h2><StatusBadge
+            label={control.effectiveEnabled?'Operational':control.masterOverride?'Disabled by read-only mode':'Disabled'}
+            tone={control.effectiveEnabled?'green':control.masterOverride?'gray':'red'}/></div>
+          <p>{control.description}</p>
+          <dl><div><dt>Stored state</dt><dd>{control.enabled?'Enabled':'Disabled'}</dd></div><div><dt>Version</dt><dd>{control.version}</dd></div><div><dt>Last changed</dt><dd>{formatAdminDate(control.effectiveAt)}</dd></div><div><dt>Changed by</dt><dd>{control.changedBy} · {control.changedByRole}</dd></div><div><dt>Reason</dt><dd>{control.reason}</dd></div></dl>
+          {data.canManage&&<button type="button" className={control.enabled?'danger-button':'secondary-button'} disabled={busy!==null} onClick={()=>void change(control)}>{busy===control.featureId?'Saving…':control.enabled?'Disable':'Enable'}</button>}
+        </SectionCard>)}
+      </div></div>)}
+  </section>
+}

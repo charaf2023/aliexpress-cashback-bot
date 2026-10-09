@@ -67,6 +67,23 @@ export const businessSettingVersions = adminActionsApi.table('business_setting_v
   idempotencyKey: text('idempotency_key').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 })
+
+export const featureControlVersions = adminActionsApi.table('feature_control_versions', {
+  id: serial('id').primaryKey(),
+  featureId: text('feature_id').notNull(),
+  enabled: boolean('enabled').notNull(),
+  effectiveAt: timestamp('effective_at', { withTimezone: true }).notNull(),
+  effectiveTo: timestamp('effective_to', { withTimezone: true }),
+  disabledUntil: timestamp('disabled_until', { withTimezone: true }),
+  actorSubject: text('actor_subject').notNull(),
+  actorEmail: text('actor_email'),
+  actorRole: text('actor_role').notNull(),
+  reason: text('reason').notNull(),
+  incidentReference: text('incident_reference'),
+  idempotencyKey: text('idempotency_key').notNull(),
+  transitionSource: text('transition_source').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+})
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   telegramUserId: text('telegram_user_id').unique(),

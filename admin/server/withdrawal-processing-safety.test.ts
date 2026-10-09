@@ -8,6 +8,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
     const worker = source('admin/worker.ts')
     const routes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(routes).toEqual([
+      '/api/admin/actions/feature-controls/:featureId',
       '/api/admin/actions/notifications/:notificationId/retry',
       '/api/admin/actions/notifications/:notificationId/acknowledge',
       '/api/admin/actions/withdrawals/:withdrawalId/start-processing',

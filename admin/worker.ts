@@ -23,6 +23,7 @@ import { enqueueReplacementNotification, parseReplacementRequestBody, requestAll
 import { finalizeWithdrawalPaid, parseFinalizeWithdrawalBody } from './server/withdrawal-finalization'
 import { parseOrderResyncBody, resyncKnownOrder } from './server/order-resync'
 import { parseManualProviderSyncBody } from './server/manual-provider-sync'
+import { changeFeatureControl, listFeatureControls, parseFeatureControlChange } from './server/feature-controls'
 import { parseFinancialReconciliationPageInput } from './server/financial-reconciliation-query'
 import {
   getFinancialReconciliationConflict,
@@ -60,6 +61,7 @@ interface MainWorkerSyncBinding {
       cashbackItemsCancelled:number; cashbackItemsReversed:number
     }>
   }>
+  refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }>
 }
 
 interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv, AdminSubjectRoleConfig {
@@ -234,6 +236,58 @@ export function createAdminApp(
     catch (error) {
       console.error(JSON.stringify({...operationsErrorDiagnostic(error),requestId:crypto.randomUUID()}))
       return c.json({error:'unavailable',database:{status:'critical'}},503)
+    }
+  })
+  app.get('/api/admin/feature-controls', async (c) => {
+    try {
+      return c.json({
+        controls: await listFeatureControls(c.env),
+        canManage: hasCapability(c.get('actionActor'), 'system_controls_manage'),
+      })
+    } catch {
+      return c.json({ error: 'unavailable' }, 503)
+    }
+  })
+  app.post('/api/admin/actions/feature-controls/:featureId', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'system_controls_manage')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    let body: unknown
+    try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    const parsed = parseFeatureControlChange(body)
+    if (!parsed || parsed.featureId !== c.req.param('featureId')) return c.json({ error: 'invalid_request' }, 400)
+    const requestId = crypto.randomUUID()
+    try {
+      const changed = await changeFeatureControl({
+        ...parsed,
+        actorSubject: actor.subject,
+        actorEmail: actor.email,
+        actorRole: actor.roles[0],
+        requestId,
+      }, c.env)
+      if (changed.result_code === 'stale') {
+        return c.json({ error: 'stale_feature_control_version', currentVersion: Number(changed.version) }, 409)
+      }
+      let propagation: 'refreshed' | 'pending' = 'refreshed'
+      try { await c.env.MAIN_WORKER.refreshFeatureControls() } catch { propagation = 'pending' }
+      console.info(JSON.stringify({
+        event: 'feature_control_changed',
+        feature_id: parsed.featureId,
+        route_category: 'admin_system_controls',
+        outcome: changed.result_code,
+      }))
+      return c.json({
+        status: changed.result_code,
+        featureId: changed.feature_id,
+        enabled: changed.enabled,
+        version: Number(changed.version),
+        effectiveAt: changed.effective_at,
+        propagation,
+        warning: propagation === 'pending' ? 'saved_propagation_verification_pending' : null,
+      })
+    } catch {
+      return c.json({ error: 'unavailable' }, 503)
     }
   })
   app.get('/api/admin/csrf', (c) => {

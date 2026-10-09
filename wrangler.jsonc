@@ -17,6 +17,10 @@
       {
         "name": "ALIEXPRESS_PROVIDER_CONTROLLER",
         "class_name": "AliExpressProviderController"
+      },
+      {
+        "name": "FEATURE_CONTROL_COORDINATOR",
+        "class_name": "FeatureControlCoordinator"
       }
     ]
   },
@@ -48,6 +52,10 @@
   ],
   "exports": {
     "AliExpressProviderController": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    },
+    "FeatureControlCoordinator": {
       "type": "durable-object",
       "storage": "sqlite"
     }

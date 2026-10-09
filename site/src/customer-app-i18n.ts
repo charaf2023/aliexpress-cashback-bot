@@ -160,3 +160,13 @@ export function customerAppTranslationsComplete(): boolean {
   const expected = Object.keys(translations.ar).sort().join('|')
   return (['en', 'fr'] as const).every((locale) => Object.keys(translations[locale]).sort().join('|') === expected)
 }
+
+const featureUnavailableTextByLocale: Record<PublicLocale, string> = {
+  ar: 'هذه الخدمة متوقفة مؤقتاً. يُرجى المحاولة مرة أخرى لاحقاً.',
+  en: 'This service is temporarily unavailable. Please try again later.',
+  fr: 'Ce service est temporairement indisponible. Veuillez réessayer plus tard.',
+}
+
+export function featureUnavailableText(locale: PublicLocale): string {
+  return featureUnavailableTextByLocale[locale]
+}

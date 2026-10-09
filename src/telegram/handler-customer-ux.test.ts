@@ -11,6 +11,7 @@ const {
   getWithdrawalDraft,
   resetWithdrawalDraft,
   listPaymentMethods,
+  checkFeatureControl,
 } = vi.hoisted(() => ({
   findExisting: vi.fn(),
   findUser: vi.fn(),
@@ -21,7 +22,13 @@ const {
   getWithdrawalDraft: vi.fn(),
   resetWithdrawalDraft: vi.fn(),
   listPaymentMethods: vi.fn(),
+  checkFeatureControl: vi.fn(),
 }))
+
+vi.mock('../feature-controls/service', async () => {
+  const actual = await vi.importActual<typeof import('../feature-controls/service')>('../feature-controls/service')
+  return { ...actual, checkFeatureControl }
+})
 
 vi.mock('../users/service', () => ({
   findTelegramUser: findExisting,
@@ -104,6 +111,13 @@ beforeEach(() => {
   getWithdrawalDraft.mockReset().mockResolvedValue({ draft: null, expired: false })
   resetWithdrawalDraft.mockReset()
   listPaymentMethods.mockReset()
+  checkFeatureControl.mockReset().mockImplementation(async (featureId: string) => ({
+    featureId,
+    enabled: true,
+    effectiveSource: 'authoritative',
+    disabledUntil: null,
+    masterOverride: false,
+  }))
 })
 
 describe('Cashly core Telegram handler UX', () => {
@@ -185,6 +199,17 @@ describe('Cashly core Telegram handler UX', () => {
     expect(bot.sendMessage.mock.calls.at(-1)?.[1]).toContain('does not guarantee cashback')
   })
 
+  it('blocks Telegram Add Order before the shared claim service when the breaker is disabled', async () => {
+    checkFeatureControl.mockResolvedValue({ featureId: 'ORDER_CLAIM_SUBMISSION', enabled: false, effectiveSource: 'authoritative', disabledUntil: null, masterOverride: false })
+    findExisting.mockResolvedValue({ id: 71, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    findUser.mockResolvedValue({ id: 71, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    const bot = transport()
+    const claim = vi.fn()
+    await expect(handleTelegramUpdate(message('90071992547409931234'), env, bot, undefined, claim)).resolves.toMatchObject({ responseType: 'feature_disabled' })
+    expect(claim).not.toHaveBeenCalled()
+    expect(bot.sendMessage.mock.calls.at(-1)?.[1]).toBe(t('en', 'common.feature_unavailable'))
+  })
+
   it.each(['ar', 'en', 'fr'] as const)('rejects a malformed numeric Order ID with a localized %s error', async (locale) => {
     findExisting.mockResolvedValue({ id: 71, telegramUserId: '42', locale, createdAt: new Date() })
     findUser.mockResolvedValue({ id: 71, telegramUserId: '42', locale, createdAt: new Date() })
@@ -204,6 +229,15 @@ describe('Cashly core Telegram handler UX', () => {
     expect(sent?.[1]).toContain(t(locale, 'shop.found'))
     const buttons = (sent?.[2]?.replyMarkup as { inline_keyboard?: Array<Array<{ text: string; callback_data?: string }>> })?.inline_keyboard?.flat() ?? []
     expect(buttons.filter((button) => button.callback_data)).toEqual([{ text: t(locale, 'claim.shortcut'), callback_data: 'claim:start' }])
+  })
+
+  it('blocks Telegram Shop before provider link generation when the breaker is disabled', async () => {
+    checkFeatureControl.mockResolvedValue({ featureId: 'SHOP_LINK_GENERATION', enabled: false, effectiveSource: 'authoritative', disabledUntil: null, masterOverride: false })
+    findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale: 'en', destinationCountryCode: 'DZ', destinationCountryConfirmedAt: new Date(), createdAt: new Date() })
+    const bot = transport()
+    const generate = vi.fn()
+    await expect(handleTelegramUpdate(message('https://www.aliexpress.com/item/1005000000000000.html'), env, bot, generate)).resolves.toMatchObject({ responseType: 'feature_disabled' })
+    expect(generate).not.toHaveBeenCalled()
   })
 
   it.each(['ar', 'en', 'fr'] as const)('keeps localized How It Works first in the %s menu with the five-step provider-authoritative explanation', async (locale) => {
@@ -256,6 +290,29 @@ describe('Cashly core Telegram handler UX', () => {
         .toContain(t(locale, 'keyboard.withdraw'))
     },
   )
+
+  it('blocks Telegram withdrawal before balance and withdrawal mutation work', async () => {
+    checkFeatureControl.mockResolvedValue({ featureId: 'WITHDRAWAL_SUBMISSION', enabled: false, effectiveSource: 'authoritative', disabledUntil: null, masterOverride: false })
+    findExisting.mockResolvedValue({ id: 7, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    const balance = vi.fn()
+    const createWithdrawal = vi.fn()
+    await expect(handleTelegramUpdate(
+      message(t('en', 'keyboard.withdraw')), env, transport(), undefined, undefined, balance, createWithdrawal,
+    )).resolves.toMatchObject({ responseType: 'feature_disabled' })
+    expect(balance).not.toHaveBeenCalled()
+    expect(createWithdrawal).not.toHaveBeenCalled()
+  })
+
+  it('blocks Telegram destination replacement before reading or mutating replacement state', async () => {
+    checkFeatureControl.mockResolvedValue({ featureId: 'PAYOUT_DESTINATION_REPLACEMENT', enabled: false, effectiveSource: 'authoritative', disabledUntil: null, masterOverride: false })
+    findExisting.mockResolvedValue({ id: 7, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    const bot = transport()
+    const update = callback('replace:start:12')
+    update.callback_query.from.id = 42000
+    await expect(handleTelegramUpdate(update, env, bot)).resolves.toMatchObject({ responseType: 'feature_disabled' })
+    expect(bot.sendMessage.mock.calls.at(-1)?.[1]).toBe(t('en', 'common.feature_unavailable'))
+  })
 
   it.each(['ar', 'en', 'fr'] as const)(
     'keeps the %s eligible withdrawal method and cancel actions intact',

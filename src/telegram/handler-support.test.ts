@@ -9,7 +9,13 @@ const mocks = vi.hoisted(() => ({
   recordStaff: vi.fn(),
   closeTicket: vi.fn(),
   deliver: vi.fn(),
+  checkFeatureControl: vi.fn(),
 }))
+
+vi.mock('../feature-controls/service', async () => {
+  const actual = await vi.importActual<typeof import('../feature-controls/service')>('../feature-controls/service')
+  return { ...actual, checkFeatureControl: mocks.checkFeatureControl }
+})
 
 vi.mock('../users/service', () => ({
   findTelegramUser: mocks.findUser,
@@ -52,6 +58,7 @@ beforeEach(() => {
   mocks.findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale: 'ar', createdAt: new Date() })
   mocks.state.mockResolvedValue({ hasDraft: false, activeTicketId: null, waitingCustomer: false })
   mocks.deliver.mockResolvedValue({ sent: 1, manualReview: 0 })
+  mocks.checkFeatureControl.mockResolvedValue({ enabled: true })
 })
 
 describe('Cashly support Telegram routing', () => {
@@ -67,6 +74,22 @@ describe('Cashly support Telegram routing', () => {
     await expect(handleTelegramUpdate(update, env, bot)).resolves.toMatchObject({ responseType: 'support_prompt' })
     expect(mocks.saveDraft).toHaveBeenCalledWith(7, 'order', env)
     expect(mocks.recordCustomer).not.toHaveBeenCalled()
+  })
+
+  it('blocks a disabled ticket-creation path before draft, ticket, or outbox mutation', async () => {
+    mocks.checkFeatureControl.mockResolvedValue({ enabled: false })
+    const bot = transport()
+    const update = {
+      update_id: 1,
+      callback_query: {
+        id: 'callback', from: { id: 42 }, data: 'support:preview:order',
+        message: { message_id: 2, chat: { id: 42, type: 'private' }, text: 'Support' },
+      },
+    }
+    await expect(handleTelegramUpdate(update, env, bot)).resolves.toMatchObject({ responseType: 'feature_disabled' })
+    expect(mocks.saveDraft).not.toHaveBeenCalled()
+    expect(mocks.recordCustomer).not.toHaveBeenCalled()
+    expect(mocks.deliver).not.toHaveBeenCalled()
   })
 
   it('persists one customer message and uses its Telegram message ID for replay safety', async () => {
@@ -96,6 +119,21 @@ describe('Cashly support Telegram routing', () => {
     expect(mocks.recordCustomer).toHaveBeenCalledWith(expect.objectContaining({
       userId: 7, sourceMessageId: 82, body: 'One more detail',
     }), env)
+  })
+
+  it('blocks a disabled support reply before reply and outbox mutation', async () => {
+    mocks.state.mockResolvedValue({ hasDraft: false, activeTicketId: 1042, waitingCustomer: false })
+    mocks.checkFeatureControl.mockImplementation(async (featureId: string) => ({
+      enabled: featureId !== 'SUPPORT_REPLIES',
+    }))
+    const bot = transport()
+    const update = {
+      update_id: 22,
+      message: { message_id: 82, chat: { id: 42, type: 'private' }, from: { id: 42 }, text: 'One more detail' },
+    }
+    await expect(handleTelegramUpdate(update, env, bot)).resolves.toMatchObject({ responseType: 'feature_disabled' })
+    expect(mocks.recordCustomer).not.toHaveBeenCalled()
+    expect(mocks.deliver).not.toHaveBeenCalled()
   })
 
   it('accepts a staff reply only from the configured topic and Telegram administrator', async () => {

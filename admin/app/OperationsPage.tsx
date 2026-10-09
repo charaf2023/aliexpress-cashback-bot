@@ -4,6 +4,7 @@ import { adminGet } from './api'
 import { formatAdminDate } from './presentation'
 import { ErrorState, LoadingState, PageHeader, SectionCard, StatusBadge } from './design-system'
 import { AliExpressSyncAction } from './AliExpressSyncAction'
+import { SystemControlsPanel } from './SystemControlsPanel'
 
 type Level='healthy'|'warning'|'critical'|'unknown'
 interface OperationsData {
@@ -39,6 +40,7 @@ export function OperationsPage(){
     <PageHeader title="Operations" description="Advisory production health and guarded operational controls."/>
     <AliExpressSyncAction canSync={data.canSync} onComplete={setActionMessage}/>
     {actionMessage&&<p role="status" className="scope-note">{actionMessage}</p>}
+    <SystemControlsPanel/>
     <div className="operations-grid">{cards.map(card=><SectionCard className="operations-card" key={card.key}>
       <div className="operations-card-heading"><h2>{card.title}</h2><StatusBadge label={data.health[card.key]??'unknown'} tone={data.health[card.key]==='healthy'?'green':data.health[card.key]==='warning'?'amber':data.health[card.key]==='critical'?'red':'gray'}/></div>
       {card.lines.map(line=><p key={line}>{line}</p>)}{card.key!=='database'&&card.key!=='adminWorker'&&card.key!=='botWorker'&&<Link to={card.href}>Open {card.title}</Link>}
