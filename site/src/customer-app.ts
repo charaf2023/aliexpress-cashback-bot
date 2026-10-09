@@ -221,7 +221,7 @@ function renderOrderDetail(locale: PublicLocale, data: CustomerOrderResponseItem
 }
 
 function renderShop(locale: PublicLocale): string {
-  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-shop-flow"><div class="customer-form-card customer-neon-card customer-shop-generator"><form data-shop-form aria-busy="false"><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span>${icon('shop')}<span data-shop-submit-label>${appText(locale, 'createOffers')}</span></button></form><aside class="customer-tracking-warning" role="note"><h2>${appText(locale, 'trackingWarningTitle')}</h2><p>${appText(locale, 'trackingWarningOne')}</p><p>${appText(locale, 'trackingWarningTwo')}</p><p>${appText(locale, 'trackingWarningThree')}</p></aside></div><div class="customer-result customer-shop-feedback" data-shop-feedback aria-live="polite"></div><section class="customer-shop-popup customer-neon-card" data-shop-popup aria-labelledby="customer-shop-popup-title" hidden><button class="customer-shop-popup-close" type="button" data-shop-popup-close aria-label="${appText(locale, 'closePopup')}">×</button><h2 id="customer-shop-popup-title">${appText(locale, 'popupTitle')}</h2><div class="customer-shop-offers" data-shop-result></div><a class="customer-button customer-order-shortcut customer-order-shortcut--neon" href="/app/orders/add/">${appText(locale, 'alreadyPurchasedAddOrder')}</a></section></section>`
+  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-shop-flow"><div class="customer-form-card customer-neon-card customer-shop-generator"><form data-shop-form aria-busy="false"><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span>${icon('shop')}<span data-shop-submit-label>${appText(locale, 'createOffers')}</span></button></form><aside class="customer-tracking-warning" role="note"><h2>${appText(locale, 'trackingWarningTitle')}</h2><p>${appText(locale, 'trackingWarningOne')}</p><p>${appText(locale, 'trackingWarningTwo')}</p><p>${appText(locale, 'trackingWarningThree')}</p></aside></div><div class="customer-result customer-shop-feedback" data-shop-feedback aria-live="polite"></div><div class="customer-shop-dialog-backdrop" data-shop-popup hidden><section class="customer-shop-popup customer-neon-card" data-shop-dialog role="dialog" aria-modal="true" aria-labelledby="customer-shop-popup-title" tabindex="-1"><button class="customer-shop-popup-close" type="button" data-shop-popup-close aria-label="${appText(locale, 'closePopup')}">×</button><h2 id="customer-shop-popup-title">${appText(locale, 'popupTitle')}</h2><div class="customer-shop-offers" data-shop-result></div><a class="customer-button customer-order-shortcut customer-order-shortcut--neon" href="/app/orders/add/">${appText(locale, 'alreadyPurchasedAddOrder')}</a></section></div></section>`
 }
 
 function renderAddOrder(locale: PublicLocale): string {
@@ -425,8 +425,10 @@ export function renderShopOffers(locale: PublicLocale, offers: CustomerShopOffer
   }).join('')
 }
 
-export function closeShopResultPopup(popup: HTMLElement): void {
+export function closeShopResultPopup(popup: HTMLElement, returnFocus?: Pick<HTMLElement, 'focus'>): void {
   popup.hidden = true
+  if (typeof document !== 'undefined') document.body.classList.remove('customer-dialog-open')
+  returnFocus?.focus()
 }
 
 export async function submitCustomerShopLink(input: {
@@ -436,11 +438,12 @@ export async function submitCustomerShopLink(input: {
   result: HTMLElement
   feedback: HTMLElement
   popup: HTMLElement
+  dialog: HTMLElement
   productUrl: FormDataEntryValue | null
   locale: PublicLocale
   request?: ShopRequest
 }): Promise<boolean> {
-  const { form, submit, label, result, feedback, popup, productUrl, locale, request = postCustomerJson } = input
+  const { form, submit, label, result, feedback, popup, dialog, productUrl, locale, request = postCustomerJson } = input
   if (form.dataset.submitting === 'true') return false
   form.dataset.submitting = 'true'
   form.setAttribute('aria-busy', 'true')
@@ -464,6 +467,10 @@ export async function submitCustomerShopLink(input: {
     const renderedOffers = renderShopOffers(locale, data.offers)
     result.innerHTML = renderedOffers
     popup.hidden = renderedOffers.length === 0
+    if (renderedOffers.length > 0) {
+      if (typeof document !== 'undefined') document.body.classList.add('customer-dialog-open')
+      dialog.focus()
+    }
     return true
   } catch {
     feedback.textContent = appText(locale, 'actionError')
@@ -530,17 +537,24 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       const result = root.querySelector<HTMLElement>('[data-shop-result]')
       const feedback = root.querySelector<HTMLElement>('[data-shop-feedback]')
       const popup = root.querySelector<HTMLElement>('[data-shop-popup]')
+      const dialog = root.querySelector<HTMLElement>('[data-shop-dialog]')
       const submit = form.querySelector<HTMLButtonElement>('[data-shop-submit]')
       const label = submit?.querySelector<HTMLElement>('[data-shop-submit-label]')
-      if (!result || !feedback || !popup || !submit || !label) return
+      if (!result || !feedback || !popup || !dialog || !submit || !label) return
       await submitCustomerShopLink({
-        form, submit, label, result, feedback, popup, locale,
+        form, submit, label, result, feedback, popup, dialog, locale,
         productUrl: new FormData(form).get('productUrl'),
       })
     })
     root.querySelector<HTMLButtonElement>('[data-shop-popup-close]')?.addEventListener('click', (event) => {
       const popup = (event.currentTarget as HTMLElement).closest<HTMLElement>('[data-shop-popup]')
-      if (popup) closeShopResultPopup(popup)
+      const submit = root.querySelector<HTMLButtonElement>('[data-shop-submit]')
+      if (popup) closeShopResultPopup(popup, submit ?? undefined)
+    })
+    root.querySelector<HTMLElement>('[data-shop-popup]')?.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return
+      const submit = root.querySelector<HTMLButtonElement>('[data-shop-submit]')
+      closeShopResultPopup(event.currentTarget as HTMLElement, submit ?? undefined)
     })
     root.querySelector<HTMLElement>('[data-shop-popup]')?.addEventListener('click', async (event) => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-copy-shop-url]')

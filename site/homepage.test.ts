@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { publicSiteConfig, telegramAuthHref } from './src/config'
-import { renderHomepage } from './src/homepage'
+import { moneyGraphicViolatesHeadingGap, renderHomepage, updateMoneyGraphicCollision } from './src/homepage'
 import { localeDirection, normalizePublicLocale, translations } from './src/i18n'
 
 describe('Cashly public homepage', () => {
@@ -12,6 +12,30 @@ describe('Cashly public homepage', () => {
     expect(renderHomepage('ar')).toContain('lang="ar" dir="rtl"')
     expect(renderHomepage('ar')).toContain('aria-label="استرجع جزءاً من أموالك"')
     expect(renderHomepage('ar')).toContain('class="money-bag-accent"')
+  })
+
+  it('hides only the decorative money graphic when it violates the heading safety gap and restores it later', () => {
+    const heading = { top: 100, right: 500, bottom: 260, left: 100 }
+    const collision = { top: 150, right: 570, bottom: 250, left: 490 }
+    const clear = { top: 150, right: 700, bottom: 250, left: 520 }
+    expect(moneyGraphicViolatesHeadingGap(heading, collision, 10)).toBe(true)
+    expect(moneyGraphicViolatesHeadingGap(heading, clear, 10)).toBe(false)
+
+    const toggle = vi.fn()
+    const graphic = { getBoundingClientRect: () => collision, classList: { toggle } }
+    expect(updateMoneyGraphicCollision({ getBoundingClientRect: () => heading }, graphic, 10)).toBe(true)
+    expect(toggle).toHaveBeenLastCalledWith('is-collision-hidden', true)
+    graphic.getBoundingClientRect = () => clear
+    expect(updateMoneyGraphicCollision({ getBoundingClientRect: () => heading }, graphic, 10)).toBe(false)
+    expect(toggle).toHaveBeenLastCalledWith('is-collision-hidden', false)
+
+    const source = readFileSync('site/src/homepage.ts', 'utf8')
+    expect(source).toContain('new ResizeObserver(schedule)')
+    expect(source).toContain('document.fonts?.ready.then(schedule)')
+    expect(source).toContain('observer?.disconnect()')
+    expect(source).toContain("window.removeEventListener('resize', schedule)")
+    expect(source).toContain("window.removeEventListener('orientationchange', schedule)")
+    expect(source).not.toMatch(/setInterval|poll/i)
   })
 
   it('renders complete natural English and French LTR variants', () => {
@@ -87,6 +111,8 @@ describe('Cashly public homepage', () => {
     expect(css).toContain('@media (max-width: 430px)')
     expect(css).toContain('overflow-x: hidden')
     expect(css).toContain(':focus-visible')
+    expect(css).toContain('.money-bag-accent.is-collision-hidden { visibility: hidden; opacity: 0; }')
+    expect(css).not.toContain('.hero h1.is-collision-hidden')
     expect(css).toContain('[dir="rtl"] .hero h1 strong')
     expect(css).toContain('padding-block: .015em .15em')
     expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -3%;')

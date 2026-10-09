@@ -1,7 +1,7 @@
 import './styles.css'
 import { publicSiteConfig } from './config'
 import { normalizePublicLocale, publicText, type PublicLocale } from './i18n'
-import { renderHomepage } from './homepage'
+import { installMoneyGraphicCollisionGuard, renderHomepage } from './homepage'
 import { normalizePublicPath, type PublicRoute } from './public-pages-content'
 import { metadataForRoute, renderPublicPage } from './public-pages'
 import { initializeCountryOnboarding, initializeCustomerApp, initializeIdentityDecision } from './customer-app'
@@ -11,6 +11,7 @@ const storageKey = 'cashly_public_locale'
 const rootElement = document.querySelector<HTMLElement>('#app')
 if (!rootElement) throw new Error('Cashly site root is unavailable.')
 const root: HTMLElement = rootElement
+let cleanupMoneyGraphicCollision: () => void = () => undefined
 
 function storedLocale(): PublicLocale {
   try {
@@ -58,6 +59,8 @@ function installRevealMotion(): void {
 }
 
 function render(locale: PublicLocale): void {
+  cleanupMoneyGraphicCollision()
+  cleanupMoneyGraphicCollision = () => undefined
   const route = normalizePublicPath(location.pathname)
   setMetadata(locale, route)
   const returnTarget = `${location.pathname}${location.search}${location.hash}`
@@ -115,6 +118,7 @@ function render(locale: PublicLocale): void {
     if (faqEmpty) faqEmpty.hidden = visible !== 0
   })
   installRevealMotion()
+  if (route === '/') cleanupMoneyGraphicCollision = installMoneyGraphicCollisionGuard(root)
 }
 
 if (location.pathname.startsWith('/auth/identity/')) {

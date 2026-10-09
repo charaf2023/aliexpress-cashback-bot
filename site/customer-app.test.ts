@@ -250,8 +250,9 @@ describe('Cashly authenticated customer web app', () => {
     const result = { innerHTML: '', textContent: '' } as HTMLElement
     const feedback = { textContent: '' } as HTMLElement
     const popup = { hidden: true } as HTMLElement
+    const dialog = { focus: vi.fn() } as unknown as HTMLElement
     const pending = submitCustomerShopLink({
-      form, submit, label, result, feedback, popup, locale, request, productUrl: 'https://www.aliexpress.com/item/100500.html',
+      form, submit, label, result, feedback, popup, dialog, locale, request, productUrl: 'https://www.aliexpress.com/item/100500.html',
     })
     expect(label.textContent).toBe(loadingLabel)
     expect(submit.disabled).toBe(true)
@@ -273,7 +274,8 @@ describe('Cashly authenticated customer web app', () => {
     const result = { innerHTML: '', textContent: '' } as HTMLElement
     const feedback = { textContent: '' } as HTMLElement
     const popup = { hidden: true } as HTMLElement
-    const input = { form, submit, label, result, feedback, popup, locale: 'en' as const, request, productUrl: 'https://www.aliexpress.com/item/100500.html' }
+    const dialog = { focus: vi.fn() } as unknown as HTMLElement
+    const input = { form, submit, label, result, feedback, popup, dialog, locale: 'en' as const, request, productUrl: 'https://www.aliexpress.com/item/100500.html' }
     const first = submitCustomerShopLink(input)
     await expect(submitCustomerShopLink(input)).resolves.toBe(false)
     expect(request).toHaveBeenCalledOnce()
@@ -281,6 +283,7 @@ describe('Cashly authenticated customer web app', () => {
     await expect(first).resolves.toBe(true)
     expect(result.innerHTML).toContain('customer-shop-offer')
     expect(popup.hidden).toBe(false)
+    expect(dialog.focus).toHaveBeenCalledOnce()
     expect(submit.disabled).toBe(false)
 
     const failureRequest = vi.fn(async () => new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } }))
@@ -302,6 +305,9 @@ describe('Cashly authenticated customer web app', () => {
     expect(offers.match(/class="customer-shop-offer"/g)).toHaveLength(3)
     expect(shop).toContain('</aside></div><div class="customer-result customer-shop-feedback"')
     expect(shop).toContain('data-shop-popup')
+    expect(shop).toContain('class="customer-shop-dialog-backdrop"')
+    expect(shop).toContain('role="dialog" aria-modal="true"')
+    expect(shop).toContain('tabindex="-1"')
     expect(shop).toContain('data-shop-popup-close')
     expect(shop.indexOf('data-shop-result')).toBeLessThan(shop.indexOf('customer-order-shortcut--neon'))
     expect(shop.match(/customer-order-shortcut--neon/g)).toHaveLength(1)
@@ -310,14 +316,20 @@ describe('Cashly authenticated customer web app', () => {
     expect(offers.match(/target="_blank"/g)).toHaveLength(3)
     expect(css).toContain('.customer-shop-offers { display: grid; grid-template-columns: minmax(0, 1fr)')
     expect(css).toContain('.customer-shop-popup { position: relative; display: grid; width: min(100%, 720px)')
+    expect(css).toContain('.customer-shop-dialog-backdrop { position: fixed;')
+    expect(css).toContain('place-items: center')
+    expect(css).toContain('max-height: calc(100dvh - 40px)')
+    expect(css).toContain('overflow-y: auto')
     expect(css).toContain('text-overflow: ellipsis')
     expect(css).toContain('.customer-order-shortcut--neon')
   })
 
   it('closes only the generated-link popup and allows a later success to reopen it', async () => {
     const popup = { hidden: false } as HTMLElement
-    closeShopResultPopup(popup)
+    const returnFocus = { focus: vi.fn() }
+    closeShopResultPopup(popup, returnFocus)
     expect(popup.hidden).toBe(true)
+    expect(returnFocus.focus).toHaveBeenCalledOnce()
     const request = vi.fn(async () => Response.json({ offers: [{ key: 'standard', label: 'Offer', url: 'https://www.aliexpress.com/item/1.html' }] }))
     const form = { dataset: {}, setAttribute: vi.fn() } as unknown as HTMLFormElement
     const submit = { disabled: false, classList: { add: vi.fn(), remove: vi.fn() } } as unknown as HTMLButtonElement
@@ -325,10 +337,18 @@ describe('Cashly authenticated customer web app', () => {
       form, submit, label: { textContent: '' } as HTMLElement,
       result: { innerHTML: '' } as HTMLElement,
       feedback: { textContent: '' } as HTMLElement,
-      popup, locale: 'en', request, productUrl: 'https://www.aliexpress.com/item/1.html',
+      popup, dialog: { focus: vi.fn() } as unknown as HTMLElement,
+      locale: 'en', request, productUrl: 'https://www.aliexpress.com/item/1.html',
     })
     expect(popup.hidden).toBe(false)
     expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('supports Escape dismissal without changing generated data or issuing a request', () => {
+    const source = readFileSync('site/src/customer-app.ts', 'utf8')
+    expect(source).toContain("if (event.key !== 'Escape') return")
+    expect(source).toContain('closeShopResultPopup(event.currentTarget as HTMLElement, submit ?? undefined)')
+    expect(source).not.toContain('scrollIntoView')
   })
 
   it('contains no public-data query, polling loop, or client customer authority', () => {

@@ -34,6 +34,67 @@ const homepageOrderFlow: Record<PublicLocale, {
   },
 }
 
+type CollisionRect = Pick<DOMRect, 'top' | 'right' | 'bottom' | 'left'>
+
+export function moneyGraphicViolatesHeadingGap(
+  heading: CollisionRect,
+  graphic: CollisionRect,
+  safetyGap = 10,
+): boolean {
+  return !(
+    heading.right + safetyGap <= graphic.left
+    || graphic.right + safetyGap <= heading.left
+    || heading.bottom + safetyGap <= graphic.top
+    || graphic.bottom + safetyGap <= heading.top
+  )
+}
+
+export function updateMoneyGraphicCollision(
+  heading: Pick<HTMLElement, 'getBoundingClientRect'>,
+  graphic: Pick<HTMLElement, 'getBoundingClientRect' | 'classList'>,
+  safetyGap = 10,
+): boolean {
+  const shouldHide = moneyGraphicViolatesHeadingGap(
+    heading.getBoundingClientRect(),
+    graphic.getBoundingClientRect(),
+    safetyGap,
+  )
+  graphic.classList.toggle('is-collision-hidden', shouldHide)
+  return shouldHide
+}
+
+export function installMoneyGraphicCollisionGuard(root: HTMLElement): () => void {
+  const heading = root.querySelector<HTMLElement>('.hero h1')
+  const graphic = root.querySelector<HTMLElement>('.money-bag-accent')
+  if (!heading || !graphic) return () => undefined
+
+  let frame = 0
+  const update = () => {
+    frame = 0
+    updateMoneyGraphicCollision(heading, graphic)
+  }
+  const schedule = () => {
+    if (frame) cancelAnimationFrame(frame)
+    frame = requestAnimationFrame(update)
+  }
+  const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule)
+  observer?.observe(heading)
+  observer?.observe(graphic)
+  const heroCopy = heading.closest<HTMLElement>('.hero-copy')
+  if (heroCopy) observer?.observe(heroCopy)
+  window.addEventListener('resize', schedule, { passive: true })
+  window.addEventListener('orientationchange', schedule)
+  void document.fonts?.ready.then(schedule)
+  schedule()
+
+  return () => {
+    if (frame) cancelAnimationFrame(frame)
+    observer?.disconnect()
+    window.removeEventListener('resize', schedule)
+    window.removeEventListener('orientationchange', schedule)
+  }
+}
+
 function moneyBagAccent(): string {
   return `<span class="money-bag-accent" aria-hidden="true">
     <svg viewBox="0 0 120 142" fill="none">
