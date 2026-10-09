@@ -552,6 +552,17 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-form-card textarea, .customer-reply-form textarea { min-height: 120px; resize: vertical; }
 .customer-form-card input:focus, .customer-form-card select:focus, .customer-form-card textarea:focus, .customer-withdraw-box input:focus, .customer-account-language select:focus, .customer-account-country select:focus, .customer-reply-form textarea:focus { border-color: var(--cashly-cyan); box-shadow: 0 0 0 3px rgba(77,231,255,.12), 0 0 20px rgba(53,167,255,.13); }
 .customer-result { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; color: var(--cashly-warning); }
+.customer-shop-flow { display: grid; gap: 13px; min-width: 0; }
+.customer-shop-generator { margin-bottom: 0; }
+.customer-shop-results { display: grid; gap: 12px; min-width: 0; }
+.customer-shop-offers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; min-width: 0; margin-top: 0; }
+.customer-shop-offers:empty { display: none; }
+.customer-shop-offer { width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.customer-shop-submit .customer-button-spinner { display: none; width: 18px; height: 18px; border: 2px solid rgba(19,10,2,.28); border-top-color: #130a02; border-radius: 50%; animation: customer-spin .7s linear infinite; }
+.customer-shop-submit.is-loading .customer-button-spinner { display: inline-block; }
+.customer-shop-submit.is-loading .app-icon { display: none; }
+.customer-order-shortcut.customer-order-shortcut--neon { width: 100%; min-height: 50px; margin-top: 0; color: #fff2ff; border-color: rgba(238,105,255,.72); background: linear-gradient(135deg, rgba(84,28,116,.88), rgba(164,43,178,.9), rgba(217,70,190,.84)); box-shadow: 0 0 0 1px rgba(235,108,255,.12), 0 0 25px rgba(193,61,213,.2), inset 0 1px 0 rgba(255,255,255,.2); font-weight: 750; }
+.customer-order-shortcut--neon:hover, .customer-order-shortcut--neon:focus-visible { color: #fff; border-color: rgba(255,159,244,.96); box-shadow: 0 0 0 3px rgba(225,91,242,.14), 0 0 34px rgba(213,65,220,.32), inset 0 1px 0 rgba(255,255,255,.28); }
 .customer-tracking-warning { margin-top: 20px; padding: 17px 19px; border: 1px solid rgba(255,181,46,.42); border-radius: 18px; background: rgba(255,181,46,.08); }
 .customer-tracking-warning h2 { margin: 0 0 10px; color: #ffd46a; font-size: 1rem; }
 .customer-tracking-warning p { margin: 7px 0; }

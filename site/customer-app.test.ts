@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   customerAppRoutes,
   countryOnboardingLocation,
@@ -10,7 +10,9 @@ import {
   renderCustomerAppPage,
   renderIdentityDecision,
   renderCustomerLogin,
+  renderShopOffers,
   safeCountryOnboardingReturn,
+  submitCustomerShopLink,
 } from './src/customer-app'
 import { customerAppTranslationsComplete } from './src/customer-app-i18n'
 
@@ -232,6 +234,72 @@ describe('Cashly authenticated customer web app', () => {
       : locale === 'fr'
         ? 'Achat déjà effectué ? Ajouter le numéro de commande'
         : 'Already purchased? Add Order ID')
+  })
+
+  it.each([
+    ['ar', 'rtl', 'جاري إنشاء الرابط...', 'إنشاء رابط الكاش باك'],
+    ['en', 'ltr', 'Generating link...', 'Create cashback link'],
+    ['fr', 'ltr', 'Création du lien...', 'Créer le lien cashback'],
+  ] as const)('shows and restores the %s shop loading state', async (locale, direction, loadingLabel, normalLabel) => {
+    let resolveRequest!: (response: Response) => void
+    const request = vi.fn(() => new Promise<Response>((resolve) => { resolveRequest = resolve }))
+    const form = { dataset: {}, setAttribute: vi.fn() } as unknown as HTMLFormElement
+    const submit = { disabled: false, classList: { add: vi.fn(), remove: vi.fn() } } as unknown as HTMLButtonElement
+    const label = { textContent: normalLabel } as HTMLElement
+    const result = { innerHTML: '', textContent: '' } as HTMLElement
+    const pending = submitCustomerShopLink({
+      form, submit, label, result, locale, request, productUrl: 'https://www.aliexpress.com/item/100500.html',
+    })
+    expect(label.textContent).toBe(loadingLabel)
+    expect(submit.disabled).toBe(true)
+    expect(form.setAttribute).toHaveBeenCalledWith('aria-busy', 'true')
+    expect(renderCustomerAppPage('/app/shop', locale, {})).toContain(`lang="${locale}" dir="${direction}"`)
+    resolveRequest(Response.json({ offers: [] }))
+    await pending
+    expect(label.textContent).toBe(normalLabel)
+    expect(submit.disabled).toBe(false)
+    expect(form.setAttribute).toHaveBeenLastCalledWith('aria-busy', 'false')
+  })
+
+  it('prevents duplicate shop requests and restores the button after success or failure', async () => {
+    let resolveRequest!: (response: Response) => void
+    const request = vi.fn(() => new Promise<Response>((resolve) => { resolveRequest = resolve }))
+    const form = { dataset: {}, setAttribute: vi.fn() } as unknown as HTMLFormElement
+    const submit = { disabled: false, classList: { add: vi.fn(), remove: vi.fn() } } as unknown as HTMLButtonElement
+    const label = { textContent: 'Create cashback link' } as HTMLElement
+    const result = { innerHTML: '', textContent: '' } as HTMLElement
+    const input = { form, submit, label, result, locale: 'en' as const, request, productUrl: 'https://www.aliexpress.com/item/100500.html' }
+    const first = submitCustomerShopLink(input)
+    await expect(submitCustomerShopLink(input)).resolves.toBe(false)
+    expect(request).toHaveBeenCalledOnce()
+    resolveRequest(Response.json({ offers: [{ key: 'standard', label: 'Standard offer', url: 'https://www.aliexpress.com/item/100500.html?very-long-safe-query=' + 'a'.repeat(400) }] }))
+    await expect(first).resolves.toBe(true)
+    expect(result.innerHTML).toContain('customer-shop-offer')
+    expect(submit.disabled).toBe(false)
+
+    const failureRequest = vi.fn(async () => new Response('{}', { status: 500, headers: { 'content-type': 'application/json' } }))
+    await submitCustomerShopLink({ ...input, request: failureRequest })
+    expect(result.textContent).toBe('We could not complete that action. Check the details and try again.')
+    expect(submit.disabled).toBe(false)
+    expect(form.dataset.submitting).toBe('false')
+  })
+
+  it('stacks generated offers below the generator and keeps one neon Add Order CTA last', () => {
+    const shop = renderCustomerAppPage('/app/shop', 'en', {})
+    const offers = renderShopOffers('en', [
+      { key: 'one', label: 'Offer one', url: 'https://www.aliexpress.com/item/1.html' },
+      { key: 'two', label: 'Offer two', url: 'https://sale.aliexpress.com/item/2.html' },
+      { key: 'three', label: 'Offer ' + 'x'.repeat(300), url: 'https://www.aliexpress.com/item/3.html' },
+    ])
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(offers.match(/customer-shop-offer/g)).toHaveLength(3)
+    expect(shop).toContain('</aside></div><div class="customer-shop-results"')
+    expect(shop.indexOf('data-shop-result')).toBeLessThan(shop.indexOf('customer-order-shortcut--neon'))
+    expect(shop.match(/customer-order-shortcut--neon/g)).toHaveLength(1)
+    expect(shop).toContain('customer-order-shortcut--neon" href="/app/orders/add"')
+    expect(css).toContain('.customer-shop-offers { display: grid; grid-template-columns: minmax(0, 1fr)')
+    expect(css).toContain('.customer-shop-offer { width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; }')
+    expect(css).toContain('.customer-order-shortcut--neon')
   })
 
   it('contains no public-data query, polling loop, or client customer authority', () => {

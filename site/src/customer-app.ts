@@ -221,7 +221,7 @@ function renderOrderDetail(locale: PublicLocale, data: CustomerOrderResponseItem
 }
 
 function renderShop(locale: PublicLocale): string {
-  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-form-card customer-neon-card"><form data-shop-form><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange" type="submit">${icon('shop')} ${appText(locale, 'createOffers')}</button></form><a class="customer-button customer-button--ghost customer-order-shortcut" href="/app/orders/add">${appText(locale, 'alreadyPurchasedAddOrder')}</a><aside class="customer-tracking-warning" role="note"><h2>${appText(locale, 'trackingWarningTitle')}</h2><p>${appText(locale, 'trackingWarningOne')}</p><p>${appText(locale, 'trackingWarningTwo')}</p><p>${appText(locale, 'trackingWarningThree')}</p></aside><div class="customer-result" data-shop-result aria-live="polite"></div></section>`
+  return `${pageHeading(appText(locale, 'shopPage'), appText(locale, 'shopIntro'))}<section class="customer-shop-flow"><div class="customer-form-card customer-neon-card customer-shop-generator"><form data-shop-form aria-busy="false"><label>${appText(locale, 'productLink')}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span>${icon('shop')}<span data-shop-submit-label>${appText(locale, 'createOffers')}</span></button></form><aside class="customer-tracking-warning" role="note"><h2>${appText(locale, 'trackingWarningTitle')}</h2><p>${appText(locale, 'trackingWarningOne')}</p><p>${appText(locale, 'trackingWarningTwo')}</p><p>${appText(locale, 'trackingWarningThree')}</p></aside></div><div class="customer-shop-results" data-shop-results><div class="customer-result customer-shop-offers" data-shop-result aria-live="polite"></div><a class="customer-button customer-order-shortcut customer-order-shortcut--neon" href="/app/orders/add">${appText(locale, 'alreadyPurchasedAddOrder')}</a></div></section>`
 }
 
 function renderAddOrder(locale: PublicLocale): string {
@@ -411,6 +411,61 @@ async function postCustomerJson(path: string, body: object): Promise<Response> {
   })
 }
 
+type CustomerShopOffer = { key: string; label: string; url: string }
+type ShopRequest = (path: string, body: object) => Promise<Response>
+
+export function renderShopOffers(locale: PublicLocale, offers: CustomerShopOffer[]): string {
+  return offers.map((offer) => {
+    try {
+      const url = new URL(offer.url)
+      if (url.protocol !== 'https:' || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) return ''
+      return `<a class="customer-button customer-button--primary customer-shop-offer" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(offer.label)} · ${appText(locale, 'openOffer')}</a>`
+    } catch { return '' }
+  }).join('')
+}
+
+export async function submitCustomerShopLink(input: {
+  form: HTMLFormElement
+  submit: HTMLButtonElement
+  label: HTMLElement
+  result: HTMLElement
+  productUrl: FormDataEntryValue | null
+  locale: PublicLocale
+  request?: ShopRequest
+}): Promise<boolean> {
+  const { form, submit, label, result, productUrl, locale, request = postCustomerJson } = input
+  if (form.dataset.submitting === 'true') return false
+  form.dataset.submitting = 'true'
+  form.setAttribute('aria-busy', 'true')
+  submit.disabled = true
+  submit.classList.add('is-loading')
+  label.textContent = appText(locale, 'generatingOffers')
+  try {
+    const response = await request('/api/customer/shop', { productUrl })
+    if (!response.ok) {
+      const error = await response.json().catch(() => null) as { error?: string } | null
+      result.textContent = error?.error === 'destination_required'
+        ? appText(locale, 'destinationRequired')
+        : error?.error === 'destination_unavailable'
+          ? appText(locale, 'destinationUnavailable')
+          : appText(locale, 'actionError')
+      return true
+    }
+    const data = await response.json() as { offers: CustomerShopOffer[] }
+    result.innerHTML = renderShopOffers(locale, data.offers)
+    return true
+  } catch {
+    result.textContent = appText(locale, 'actionError')
+    return true
+  } finally {
+    form.dataset.submitting = 'false'
+    form.setAttribute('aria-busy', 'false')
+    submit.disabled = false
+    submit.classList.remove('is-loading')
+    label.textContent = appText(locale, 'createOffers')
+  }
+}
+
 function installCustomerInteractions(root: HTMLElement, rerender: () => void, locale: PublicLocale = 'ar', preview = false, replacementPreview = false): void {
   const menu = root.querySelector<HTMLButtonElement>('[data-customer-menu]')
   const mobile = root.querySelector<HTMLElement>('[data-customer-mobile-nav]')
@@ -462,26 +517,13 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       event.preventDefault()
       const form = event.currentTarget as HTMLFormElement
       const result = root.querySelector<HTMLElement>('[data-shop-result]')
-      const productUrl = new FormData(form).get('productUrl')
-      const response = await postCustomerJson('/api/customer/shop', { productUrl })
-      if (!result) return
-      if (!response.ok) {
-        const error = await response.json().catch(() => null) as { error?: string } | null
-        result.textContent = error?.error === 'destination_required'
-          ? appText(locale, 'destinationRequired')
-          : error?.error === 'destination_unavailable'
-            ? appText(locale, 'destinationUnavailable')
-            : appText(locale, 'actionError')
-        return
-      }
-      const data = await response.json() as { offers: Array<{ key: string; label: string; url: string }> }
-      result.innerHTML = data.offers.map((offer) => {
-        try {
-          const url = new URL(offer.url)
-          if (url.protocol !== 'https:' || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) return ''
-          return `<a class="customer-button customer-button--primary" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(offer.label)} · ${appText(locale, 'openOffer')}</a>`
-        } catch { return '' }
-      }).join('') + `<a class="customer-button customer-button--orange customer-order-shortcut" href="/app/orders/add">${appText(locale, 'purchasedAddOrder')}</a>`
+      const submit = form.querySelector<HTMLButtonElement>('[data-shop-submit]')
+      const label = submit?.querySelector<HTMLElement>('[data-shop-submit-label]')
+      if (!result || !submit || !label) return
+      await submitCustomerShopLink({
+        form, submit, label, result, locale,
+        productUrl: new FormData(form).get('productUrl'),
+      })
     })
 
     root.querySelector<HTMLFormElement>('[data-order-claim-form]')?.addEventListener('submit', async (event) => {
