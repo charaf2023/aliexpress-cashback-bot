@@ -113,8 +113,8 @@ function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, p
   </div>`
 }
 
-function metricCard(label: string, value: string, tone: string, iconName: 'cashback' | 'withdrawals'): string {
-  return `<article class="customer-metric customer-neon-card customer-tone-${tone}">${icon(iconName)}<span>${escapeHtml(label)}</span><strong dir="ltr">${escapeHtml(formatCustomerUsd(value))}</strong></article>`
+function metricCard(label: string, value: string, tone: string, iconName: 'cashback' | 'withdrawals', note?: string): string {
+  return `<article class="customer-metric customer-neon-card customer-tone-${tone}">${icon(iconName)}<span>${escapeHtml(label)}</span><strong dir="ltr">${escapeHtml(formatCustomerUsd(value))}</strong>${note ? `<small class="customer-metric-note"><b aria-hidden="true">i</b>${escapeHtml(note)}</small>` : ''}</article>`
 }
 
 function pageHeading(title: string, intro: string): string {
@@ -146,8 +146,9 @@ export function renderCustomerLogin(locale: PublicLocale, preview = false): stri
 
 function renderDashboard(locale: PublicLocale, data: CustomerDashboardResponse): string {
   return `${pageHeading(appText(locale, 'welcome'), appText(locale, 'welcomeText'))}
-    <section class="customer-metrics" aria-label="${appText(locale, 'cashback')}">
+    <section class="customer-metrics customer-metrics--four" aria-label="${appText(locale, 'cashback')}">
       ${metricCard(appText(locale, 'available'), data.balance.availableUsd, 'green', 'cashback')}
+      ${metricCard(appText(locale, 'estimatedEarnings'), data.estimatedEarningsUsd, 'emerald', 'cashback', appText(locale, 'estimatedNotConfirmed'))}
       ${metricCard(appText(locale, 'processing'), data.balance.processingUsd, 'blue', 'cashback')}
       ${metricCard(appText(locale, 'total'), data.balance.totalUsd, 'violet', 'cashback')}
     </section>
@@ -185,7 +186,6 @@ function renderOrder(locale: PublicLocale, order: CustomerOrderResponseItem, ind
   return `<div class="customer-order-group customer-neon-card" role="rowgroup">
     <div class="customer-order-row" role="row">
       <div class="customer-order-cell customer-order-id" role="cell" data-label="${appText(locale, 'orderId')}"><b dir="ltr">${escapeHtml(order.reference)}</b></div>
-      <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'aliExpressReportedAmount')}">${parentMoney(locale, order.summary.providerReportedAmountUsd)}</div>
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'estimatedEarning')}">${parentMoney(locale, order.summary.estimatedUsd)}</div>
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'availableCashback')}">${parentMoney(locale, order.summary.availableUsd)}</div>
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'pendingCashback')}">${parentMoney(locale, order.summary.confirmedPendingUsd, hasUnconfirmedPending)}</div>
@@ -204,7 +204,6 @@ function renderOrdersTable(locale: PublicLocale, orders: CustomerOrderResponseIt
   return `${renderEstimatedCashbackNotice(locale)}<div class="customer-orders-table" role="table" aria-label="${appText(locale, 'ordersTitle')}">
     <div class="customer-orders-header" role="row">
       <span role="columnheader">${appText(locale, 'orderId')}</span>
-      <span role="columnheader">${appText(locale, 'aliExpressReportedAmount')}</span>
       <span role="columnheader">${appText(locale, 'estimatedEarning')}</span>
       <span role="columnheader">${appText(locale, 'availableCashback')}</span>
       <span role="columnheader">${appText(locale, 'pendingCashback')}</span>

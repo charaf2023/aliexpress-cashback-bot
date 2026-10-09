@@ -17,7 +17,6 @@ function row(overrides: Partial<CustomerOrderItemRow> = {}): CustomerOrderItemRo
     customerShareBps: 3000,
     providerStatus: 'Payment Completed',
     providerEstimatedCommission: '0.25',
-    providerReportedAmount: null,
     providerCurrency: 'USD',
     ...overrides,
   }
@@ -37,12 +36,6 @@ describe('provisional customer cashback estimates', () => {
 
   it('shows an estimate for provider-backed Payment Completed while keeping authoritative amount absent', () => {
     expect(customerOrderItem(row())).toEqual({ status: 'pending', estimatedAmount: '0.075' })
-  })
-
-  it('keeps the provider-reported amount separate from provisional customer earnings', () => {
-    expect(customerOrderItem(row({ providerReportedAmount: '3.58' }))).toEqual({
-      status: 'pending', estimatedAmount: '0.075', providerReportedAmount: '3.58',
-    })
   })
 
   it('aggregates multiple child estimates once with exact decimal arithmetic', () => {
@@ -93,6 +86,16 @@ describe('provisional customer cashback estimates', () => {
     const reconciliation = readFileSync('src/orders/reconciliation.ts', 'utf8')
     expect(reconciliation).toContain('getCashbackBusinessConfig')
     expect(reconciliation).toContain('business.customerCommissionShareBps')
+  })
+
+  it('defines one owner-scoped exact aggregate that excludes every authoritative or ineligible state', () => {
+    const source = readFileSync('src/history/service.ts', 'utf8')
+    expect(source).toContain('sum(ao.estimated_paid_commission * ci.customer_share_bps / 10000)')
+    expect(source).toContain("cc.user_id = ${userId}")
+    expect(source).toContain("ci.state = 'pending'")
+    expect(source).toContain('ci.cashback_amount is null')
+    expect(source).toContain("ao.order_status in ('Payment Completed', 'Buyer Confirmed Receipt')")
+    expect(source).not.toMatch(/parseFloat|toFixed/)
   })
 
   it('keeps parent lifecycle distinctions and reports genuinely different child states as mixed', () => {

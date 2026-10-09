@@ -13,6 +13,7 @@ import type {
   CustomerWithdrawalHistoryItem,
 } from '../telegram/history'
 import type { CustomerLocale } from '../i18n/customer'
+import { normalizeExactDecimalResult } from '../cashback/balance'
 
 export type CustomerHistoryEnv = DatabaseEnv
 
@@ -38,6 +39,28 @@ export async function getCustomerActivityCounts(
     trackedOrderCount: orders[0]?.count ?? 0,
     withdrawalCount: withdrawals[0]?.count ?? 0,
   }
+}
+
+export async function getCustomerEstimatedEarnings(
+  userId: number,
+  env: CustomerHistoryEnv,
+): Promise<string> {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('A valid internal user ID is required.')
+  const db = createDatabase(env)
+  const result = await db.execute<{ estimated_earnings_usd: string }>(sql`
+    select coalesce(sum(ao.estimated_paid_commission * ci.customer_share_bps / 10000), 0)::text
+      as estimated_earnings_usd
+    from cashback_items ci
+    inner join cashback_claims cc on cc.id = ci.claim_id
+    inner join affiliate_orders ao on ao.sub_order_id = ci.sub_order_id
+    where cc.user_id = ${userId}
+      and ci.state = 'pending'
+      and ci.cashback_amount is null
+      and ao.settled_currency = 'USD'
+      and ao.estimated_paid_commission is not null
+      and ao.order_status in ('Payment Completed', 'Buyer Confirmed Receipt')
+  `)
+  return normalizeExactDecimalResult(result.rows[0]?.estimated_earnings_usd, '0')
 }
 
 function formatDate(value: Date | string | null, locale: CustomerLocale = 'en'): string {
@@ -102,7 +125,6 @@ function itemState(state: string): CustomerOrderItem['status'] {
 export function summaryForItems(items: readonly CustomerOrderItem[]) {
   const summary: CustomerOrderHistoryItem['summary'] = {}
   for (const item of items) {
-    if (item.providerReportedAmount) summary.providerReportedAmount = addDecimals(summary.providerReportedAmount, item.providerReportedAmount)
     if (item.estimatedAmount) summary.estimated = addDecimals(summary.estimated, item.estimatedAmount)
     if (!item.amount) continue
     if (item.status === 'pending') summary.pending = addDecimals(summary.pending, item.amount)
@@ -122,7 +144,6 @@ export interface CustomerOrderItemRow {
   customerShareBps: number
   providerStatus: string
   providerEstimatedCommission: string | null
-  providerReportedAmount: string | null
   providerCurrency: string | null
 }
 
@@ -132,16 +153,12 @@ export function customerOrderItem(row: CustomerOrderItemRow): CustomerOrderItem 
   const providerEstimate = row.providerCurrency === 'USD'
     ? normalizeDecimal(row.providerEstimatedCommission)
     : undefined
-  const providerReportedAmount = row.providerCurrency === 'USD'
-    ? normalizeDecimal(row.providerReportedAmount)
-    : undefined
   const estimatedAmount = row.state === 'pending'
     && ['Payment Completed', 'Buyer Confirmed Receipt'].includes(row.providerStatus)
     && providerEstimate !== undefined
       ? multiplyExactDecimalByBasisPoints(providerEstimate, row.customerShareBps)
       : undefined
-  return { status, ...(amount ? { amount } : {}), ...(estimatedAmount ? { estimatedAmount } : {}),
-    ...(providerReportedAmount ? { providerReportedAmount } : {}) }
+  return { status, ...(amount ? { amount } : {}), ...(estimatedAmount ? { estimatedAmount } : {}) }
 }
 
 export function parentStatus(claimStatus: string, items: readonly CustomerOrderItem[]): CustomerOrderHistoryItem['status'] {
@@ -162,7 +179,6 @@ const customerItemSelection = {
   customerShareBps: cashbackItems.customerShareBps,
   providerStatus: affiliateOrders.orderStatus,
   providerEstimatedCommission: affiliateOrders.estimatedPaidCommission,
-  providerReportedAmount: affiliateOrders.paidAmount,
   providerCurrency: affiliateOrders.settledCurrency,
 }
 

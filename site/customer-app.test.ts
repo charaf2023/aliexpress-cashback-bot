@@ -29,6 +29,7 @@ describe('Cashly authenticated customer web app', () => {
     expect(normalizeCustomerAppRoute('/app/unknown')).toBe('/app')
     const html = renderCustomerAppPage('/app', 'ar', {
       locale: 'ar', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
+      estimatedEarningsUsd: '0',
     })
     expect(html).toContain('lang="ar" dir="rtl"')
     expect(html).toContain('مرحباً بك في Cashly')
@@ -207,31 +208,54 @@ describe('Cashly authenticated customer web app', () => {
     const html = renderCustomerAppPage('/app/orders', locale, {
       items: [{
         merchant: 'AliExpress', reference: '3076988276117995', date: '08 Oct 2026', status: 'tracking',
-        items: [{ status: 'tracking', estimatedAmountUsd: '0.075', providerReportedAmountUsd: '3.58' }],
-        summary: { estimatedUsd: '0.075', providerReportedAmountUsd: '3.58' },
+        items: [{ status: 'tracking', estimatedAmountUsd: '0.075' }],
+        summary: { estimatedUsd: '0.075' },
       }],
       page: 1, totalPages: 1, total: 1,
     })
     expect(html).toContain(appText(locale, 'estimatedCashbackTitle'))
     expect(html).toContain(appText(locale, 'estimatedCashbackBody'))
     expect(html.match(/class="customer-order-estimate"/g)).toHaveLength(1)
-    expect(html).toContain(appText(locale, 'aliExpressReportedAmount'))
     expect(html).toContain(appText(locale, 'estimatedEarning'))
-    expect(html).toContain('$3.58')
     expect(html).toContain('$0.08')
     expect(html).not.toContain('$7.50')
     expect(html).toContain('customer-order-estimate')
     expect(html).not.toContain('sub_order_id')
   })
 
-  it('shows no invented provider amount or estimate for an awaiting order', () => {
+  it('removes provider amount from customer orders and shows no invented estimate for an awaiting order', () => {
     const html = renderCustomerAppPage('/app/orders', 'en', {
       items: [{ merchant: 'AliExpress', reference: '3076988276119876', date: '08 Oct 2026', status: 'awaiting_order', items: [], summary: {} }],
       page: 1, totalPages: 1, total: 1,
     })
-    expect(html).toContain('AliExpress reported amount')
+    expect(html).not.toContain('AliExpress reported amount')
     expect(html).toContain('Estimated earning')
     expect(html).not.toMatch(/\$0\.00|\$7\.50/)
+  })
+
+  it.each([
+    ['ar', 'الكاش باك التقديري', 'غير مؤكّد بعد'],
+    ['en', 'Estimated earnings', 'Not yet confirmed'],
+    ['fr', 'Cashback estimé', 'Pas encore confirmé'],
+  ] as const)('renders the exact provisional dashboard card in %s', (locale, title, note) => {
+    const html = renderCustomerAppPage('/app', locale, {
+      locale, balance: zeroBalance, counts: { trackedOrderCount: 1, withdrawalCount: 0 },
+      estimatedEarningsUsd: '0.075',
+    })
+    expect(html).toContain(title)
+    expect(html).toContain(note)
+    expect(html).toContain('$0.08')
+    expect(html).toContain('customer-tone-emerald')
+    expect(html).toContain('customer-metric-note')
+  })
+
+  it('renders a real zero aggregate without fabricating per-order zero values', () => {
+    const dashboard = renderCustomerAppPage('/app', 'en', {
+      locale: 'en', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
+      estimatedEarningsUsd: '0',
+    })
+    expect(dashboard).toContain('$0.00')
+    expect(dashboard).toContain('Not yet confirmed')
   })
 
   it('uses the approved semantic status colors for the customer order lifecycle', () => {
@@ -259,6 +283,7 @@ describe('Cashly authenticated customer web app', () => {
   it('renders website-native shopping, withdrawal, support, and language action surfaces', () => {
     const dashboard = renderCustomerAppPage('/app', 'en', {
       locale: 'en', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
+      estimatedEarningsUsd: '0',
     })
     const shop = renderCustomerAppPage('/app/shop', 'en', {})
     const withdrawals = renderCustomerAppPage('/app/withdrawals', 'en', { locale: 'en', items: [], options: { availableUsd: '5.00', minimumUsd: '5.00', canRequest: true, remainingUsd: '0', methods: [{ id: 1, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Network and wallet' }] } })

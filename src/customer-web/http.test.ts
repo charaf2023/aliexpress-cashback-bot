@@ -49,6 +49,7 @@ describe('authenticated customer web HTTP reads', () => {
       getDestination: async (userId) => { observedUserIds.push(userId); return { code: 'DZ', confirmed: true, confirmedAt: new Date(0), providerSupported: true } },
       getBalance: async (userId) => { observedUserIds.push(userId); return balance },
       getCounts: async (userId) => { observedUserIds.push(userId); return { trackedOrderCount: 1, withdrawalCount: 0 } },
+      getEstimatedEarnings: async (userId) => { observedUserIds.push(userId); return '0.075' },
       getOrders: async (userId, page, _locale, _env, limit) => {
         observedUserIds.push(userId)
         return { page, totalPages: 1, total: 0, items: [], limit } as never
@@ -84,8 +85,8 @@ describe('authenticated customer web HTTP reads', () => {
   it('derives customer authority only from the session', async () => {
     const response = await getCustomerDashboard(new Request(`${origin}/api/customer/dashboard`), env, deps)
     expect(response.status).toBe(200)
-    expect(observedUserIds).toEqual([71, 71, 71])
-    expect(await response.json()).toMatchObject({ locale: 'fr', counts: { trackedOrderCount: 1 } })
+    expect(observedUserIds).toEqual([71, 71, 71, 71])
+    expect(await response.json()).toMatchObject({ locale: 'fr', counts: { trackedOrderCount: 1 }, estimatedEarningsUsd: '0.075' })
     expect(response.headers.get('cache-control')).toBe('private, no-store')
   })
 

@@ -11,7 +11,7 @@ interface OrderResyncResponse {
 const outcomeMessage: Record<string, string> = {
   UPDATED: 'AliExpress was re-checked and the permitted provisional order state was updated.',
   NO_CHANGE: 'AliExpress was re-checked. No order or cashback lifecycle change was required.',
-  NOT_FOUND: 'AliExpress did not return this known order. Local data was left unchanged.',
+  NOT_FOUND: 'AliExpress did not return this order during this re-check. Existing Cashly data was kept unchanged.',
   NEEDS_FINANCIAL_RECONCILIATION: 'AliExpress reported a conflict with financially committed cashback. No committed entitlement was changed.',
   IDENTITY_CONFLICT: 'AliExpress returned order identity data that conflicts with the local record. Nothing was changed.',
   STALE_PROVIDER_RESPONSE: 'A newer local provider observation already exists. The older response was not applied.',

@@ -6,6 +6,7 @@ import {
 } from '../cashback/balance'
 import {
   getCustomerActivityCounts,
+  getCustomerEstimatedEarnings,
   getCustomerOrderByWebReference,
   listCustomerOrdersPage,
   listCustomerWithdrawals,
@@ -54,7 +55,6 @@ export interface CustomerWebOrderItem {
   status: Exclude<CustomerSafeOrderStatus, 'mixed'>
   amountUsd?: string
   estimatedAmountUsd?: string
-  providerReportedAmountUsd?: string
 }
 
 export interface CustomerWebOrder {
@@ -65,7 +65,6 @@ export interface CustomerWebOrder {
   status: CustomerSafeOrderStatus
   items: CustomerWebOrderItem[]
   summary: {
-    providerReportedAmountUsd?: string
     estimatedUsd?: string
     confirmedPendingUsd?: string
     availableUsd?: string
@@ -86,6 +85,7 @@ export interface CustomerWebServiceDependencies {
   getDestination(userId: number, env: CustomerWebEnv): ReturnType<typeof getCustomerDestination>
   getBalance(userId: number, env: CustomerWebEnv): Promise<UserUsdCashbackBalance>
   getCounts(userId: number, env: CustomerWebEnv): Promise<CustomerActivityCounts>
+  getEstimatedEarnings(userId: number, env: CustomerWebEnv): Promise<string>
   getOrders(
     userId: number,
     page: number,
@@ -104,6 +104,7 @@ const defaultDependencies: CustomerWebServiceDependencies = {
   getDestination: getCustomerDestination,
   getBalance: getUserUsdCashbackBalance,
   getCounts: getCustomerActivityCounts,
+  getEstimatedEarnings: getCustomerEstimatedEarnings,
   getOrders: listCustomerOrdersPage,
   getWithdrawals: listCustomerWithdrawals,
 }
@@ -178,11 +179,9 @@ function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
       status: safeOrderStatus(item.status) as Exclude<CustomerSafeOrderStatus, 'mixed'>,
       ...(item.amount ? { amountUsd: item.amount } : {}),
       ...(item.estimatedAmount ? { estimatedAmountUsd: item.estimatedAmount } : {}),
-      ...(item.providerReportedAmount ? { providerReportedAmountUsd: item.providerReportedAmount } : {}),
     })),
     summary: {
       ...(summary.estimated ? { estimatedUsd: summary.estimated } : {}),
-      ...(summary.providerReportedAmount ? { providerReportedAmountUsd: summary.providerReportedAmount } : {}),
       ...(confirmedPendingParts.length ? { confirmedPendingUsd: addExactDecimals(...confirmedPendingParts) } : {}),
       ...(summary.available ? { availableUsd: summary.available } : {}),
       ...(summary.reserved ? { withdrawalInProgressUsd: summary.reserved } : {}),
@@ -227,12 +226,13 @@ export async function getCustomerWebDashboard(
   env: CustomerWebEnv,
   dependencies: CustomerWebServiceDependencies = defaultDependencies,
 ) {
-  const [balance, counts, destination] = await Promise.all([
+  const [balance, counts, destination, estimatedEarningsUsd] = await Promise.all([
     dependencies.getBalance(userId, env),
     dependencies.getCounts(userId, env),
     dependencies.getDestination(userId, env),
+    dependencies.getEstimatedEarnings(userId, env),
   ])
-  return { locale, balance: safeBalance(balance), counts, destination }
+  return { locale, balance: safeBalance(balance), counts, destination, estimatedEarningsUsd }
 }
 
 export async function getCustomerWebCashback(

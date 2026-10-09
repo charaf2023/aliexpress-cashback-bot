@@ -23,7 +23,6 @@ export interface CustomerOrderHistoryItem {
   itemCount?: number
   items?: CustomerOrderItem[]
   summary?: {
-    providerReportedAmount?: string
     estimated?: string
     pending?: string
     waitingForFunding?: string
@@ -44,7 +43,6 @@ export interface CustomerOrderItem {
     | 'reversed'
   amount?: string
   estimatedAmount?: string
-  providerReportedAmount?: string
 }
 
 export interface CustomerWithdrawalHistoryItem {

@@ -33,6 +33,7 @@ function dependencies(): CustomerWebServiceDependencies {
     getDestination: async () => ({ code: 'DZ', confirmed: true, confirmedAt: new Date(0), providerSupported: true }),
     getBalance: async () => balance,
     getCounts: async () => ({ trackedOrderCount: 2, withdrawalCount: 1 }),
+    getEstimatedEarnings: async () => '0.075',
     getOrders: async (userId, page, locale, _env, limit) => ({
       page,
       totalPages: 1,
@@ -89,10 +90,20 @@ describe('customer web read models', () => {
       minimumWithdrawalUsd: '5.00',
     })
     expect(dashboard.counts).toEqual({ trackedOrderCount: 2, withdrawalCount: 1 })
+    expect(dashboard.estimatedEarningsUsd).toBe('0.075')
     expect((await getCustomerWebCashback(42, 'ar', env, deps)).balance.totalUsd).toBe('9007199254741013.77')
     expect((await getCustomerWebAccount(42, 'ar', env, deps))).toMatchObject({
       locale: 'ar', counts: { trackedOrderCount: 2, withdrawalCount: 1 },
     })
+  })
+
+  it('keeps exact provisional dashboard earnings separate from authoritative balances', async () => {
+    const deps = dependencies()
+    deps.getEstimatedEarnings = async () => addExactDecimals('0.075', '0.03', '0.003')
+    const dashboard = await getCustomerWebDashboard(42, 'en', env, deps)
+    expect(dashboard.estimatedEarningsUsd).toBe('0.108')
+    expect(dashboard.balance.availableUsd).toBe('18.43')
+    expect(dashboard.balance.processingUsd).toBe('9007199254740995.34')
   })
 
   it('shows the full owner-scoped parent order identifier and removes raw lifecycle vocabulary', async () => {
@@ -156,7 +167,7 @@ describe('customer web read models', () => {
     const result = await getCustomerWebOrders(77, 'fr', 1, 5, env, deps)
     expect(getOrders).toHaveBeenCalledWith(77, 1, 'fr', env, 5)
     expect(JSON.stringify(result)).toContain('secret-parent-for-user-77-4321')
-    expect(JSON.stringify(result)).not.toMatch(/sub_order_id|affiliate_orders|cashback_items|awaiting_order/)
+    expect(JSON.stringify(result)).not.toMatch(/sub_order_id|providerReportedAmount|affiliate_orders|cashback_items|awaiting_order/)
     const source = readFileSync('src/history/service.ts', 'utf8')
     expect(source).toContain('.where(eq(cashbackClaims.userId, userId))')
     expect(source).toContain('inArray(cashbackItems.claimId, claims.map((claim) => claim.id))')

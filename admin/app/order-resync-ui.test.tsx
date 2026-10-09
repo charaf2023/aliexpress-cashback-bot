@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { OrderResyncAction } from './OrderResyncAction'
 
@@ -34,5 +35,16 @@ describe('OrderResyncAction', () => {
     />)
     expect(html).toContain('Re-check cooldown active')
     expect(html).toContain('disabled=""')
+  })
+
+  it('uses the clarified not-found copy without changing the guarded action', () => {
+    const source = readFileSync('admin/app/OrderResyncAction.tsx', 'utf8')
+    expect(source).toContain('AliExpress did not return this order during this re-check. Existing Cashly data was kept unchanged.')
+    expect(source).not.toContain('did not return this known order')
+  })
+
+  it('keeps the provider reported amount in the Admin order presentation', () => {
+    const source = readFileSync('admin/app/AdminApp.tsx', 'utf8')
+    expect(source).toContain('AliExpress reported amount')
   })
 })

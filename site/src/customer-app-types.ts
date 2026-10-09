@@ -21,6 +21,7 @@ export interface CustomerDashboardResponse {
   balance: CustomerWebBalance
   counts: CustomerWebCounts
   destination: CustomerDestinationResponse
+  estimatedEarningsUsd: string
 }
 
 export interface CustomerDestinationResponse {
@@ -38,9 +39,8 @@ export interface CustomerOrderResponseItem {
   detailReference?: string
   date: string
   status: CustomerOrderStatus
-  items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; amountUsd?: string; estimatedAmountUsd?: string; providerReportedAmountUsd?: string }>
+  items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; amountUsd?: string; estimatedAmountUsd?: string }>
   summary: {
-    providerReportedAmountUsd?: string
     estimatedUsd?: string
     confirmedPendingUsd?: string
     availableUsd?: string
