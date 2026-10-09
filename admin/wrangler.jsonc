@@ -17,5 +17,8 @@
     "directory": "dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
-  }
+  },
+  "services": [
+    { "binding": "MAIN_WORKER", "service": "aliexpress-cashback-bot", "entrypoint": "AliExpressSyncEntrypoint" }
+  ]
 }

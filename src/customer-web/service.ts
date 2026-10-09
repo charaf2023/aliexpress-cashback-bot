@@ -23,10 +23,12 @@ import type {
 export type CustomerWebEnv = CashbackBalanceEnv & CustomerHistoryEnv
 
 export type CustomerSafeOrderStatus =
-  | 'processing'
+  | 'awaiting_order'
+  | 'tracking'
+  | 'waiting_for_funding'
   | 'available'
   | 'withdrawal_in_progress'
-  | 'withdrawn'
+  | 'paid'
   | 'not_eligible'
   | 'mixed'
 
@@ -51,6 +53,7 @@ export interface CustomerWebBalance {
 export interface CustomerWebOrderItem {
   status: Exclude<CustomerSafeOrderStatus, 'mixed'>
   amountUsd?: string
+  estimatedAmountUsd?: string
 }
 
 export interface CustomerWebOrder {
@@ -61,7 +64,8 @@ export interface CustomerWebOrder {
   status: CustomerSafeOrderStatus
   items: CustomerWebOrderItem[]
   summary: {
-    processingUsd?: string
+    estimatedUsd?: string
+    confirmedPendingUsd?: string
     availableUsd?: string
     withdrawalInProgressUsd?: string
     withdrawnUsd?: string
@@ -142,12 +146,15 @@ function safeBalance(balance: UserUsdCashbackBalance): CustomerWebBalance {
 }
 
 function safeOrderStatus(status: CustomerOrderHistoryItem['status'] | CustomerOrderItem['status']): CustomerSafeOrderStatus {
+  if (status === 'awaiting_order') return 'awaiting_order'
+  if (status === 'pending') return 'tracking'
+  if (status === 'waiting_for_funding') return 'waiting_for_funding'
   if (status === 'available') return 'available'
   if (status === 'reserved_for_withdrawal') return 'withdrawal_in_progress'
-  if (status === 'paid') return 'withdrawn'
+  if (status === 'paid') return 'paid'
   if (status === 'mixed') return 'mixed'
   if (status === 'expired_unverified' || status === 'non_eligible' || status === 'reversed') return 'not_eligible'
-  return 'processing'
+  return 'tracking'
 }
 
 function safeParentOrderStatus(order: CustomerOrderHistoryItem): CustomerSafeOrderStatus {
@@ -156,26 +163,23 @@ function safeParentOrderStatus(order: CustomerOrderHistoryItem): CustomerSafeOrd
   return itemStatuses.length === 1 ? itemStatuses[0] : 'mixed'
 }
 
-function maskedOrderReference(orderId: string): string {
-  const suffix = orderId.trim().slice(-4).replace(/[^A-Za-z0-9]/g, '')
-  return `••••${suffix || '••••'}`
-}
-
 function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
   const summary = order.summary ?? {}
-  const processingParts = [summary.pending, summary.waitingForFunding].filter((value): value is string => Boolean(value))
+  const confirmedPendingParts = [summary.pending, summary.waitingForFunding].filter((value): value is string => Boolean(value))
   return {
     merchant: 'AliExpress',
-    reference: maskedOrderReference(order.orderId),
+    reference: order.orderId,
     ...(order.webReference ? { detailReference: order.webReference } : {}),
     date: order.date,
     status: safeParentOrderStatus(order),
     items: (order.items ?? []).map((item) => ({
       status: safeOrderStatus(item.status) as Exclude<CustomerSafeOrderStatus, 'mixed'>,
       ...(item.amount ? { amountUsd: item.amount } : {}),
+      ...(item.estimatedAmount ? { estimatedAmountUsd: item.estimatedAmount } : {}),
     })),
     summary: {
-      ...(processingParts.length ? { processingUsd: addExactDecimals(...processingParts) } : {}),
+      ...(summary.estimated ? { estimatedUsd: summary.estimated } : {}),
+      ...(confirmedPendingParts.length ? { confirmedPendingUsd: addExactDecimals(...confirmedPendingParts) } : {}),
       ...(summary.available ? { availableUsd: summary.available } : {}),
       ...(summary.reserved ? { withdrawalInProgressUsd: summary.reserved } : {}),
       ...(summary.paid ? { withdrawnUsd: summary.paid } : {}),

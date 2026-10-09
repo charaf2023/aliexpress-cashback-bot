@@ -3,9 +3,11 @@ import { Link } from 'react-router-dom'
 import { adminGet } from './api'
 import { formatAdminDate } from './presentation'
 import { ErrorState, LoadingState, PageHeader, SectionCard, StatusBadge } from './design-system'
+import { AliExpressSyncAction } from './AliExpressSyncAction'
 
 type Level='healthy'|'warning'|'critical'|'unknown'
 interface OperationsData {
+  canSync:boolean
   generatedAt:string; health:Record<string,Level>
   jobs:Array<{jobType:string;status:Level;lastRunAt:string|null;lastSuccessAt:string|null;lastRunStatus:string;durationMs:number|null;errorCategory:string|null;resultCounts:{ordersFetched:number;ordersUpserted:number;cashbackCreated:number;cashbackSettled:number;cashbackCancelled:number;cashbackReversed:number}|null}>
   facts:{recentJobFailures:number;overlappingRuns24h:number;providerStaleOrders:number;ordersNeedingReview:number;manuallyResyncedOrders24h:number;notifications:{pending:number;sending:number;failed:number;unacknowledgedFailed:number;oldestUnresolvedAt:string|null};funding:{eligibleItems:number;staleDrafts:number;blockedDrafts:number;oldestWaitingAt:string|null};withdrawals:{requested:number;processing:number;oldestRequestedAt:string|null;oldestProcessingAt:string|null;failedEffectiveAllocations:number;activeReplacementRequests:number};conflicts:{open:number;acknowledged:number;oldestOpenAt:string|null;recent:number}}
@@ -17,6 +19,7 @@ const label=(value:string)=>value.replaceAll('_',' ')
 
 export function OperationsPage(){
   const [state,setState]=useState<{data?:OperationsData;error?:string;loading:boolean}>({loading:true})
+  const [actionMessage,setActionMessage]=useState('')
   useEffect(()=>{let active=true;adminGet<OperationsData>('/api/admin/operations').then(data=>active&&setState({data,loading:false})).catch(()=>active&&setState({error:'Operations data is temporarily unavailable.',loading:false}));return()=>{active=false}},[])
   if(state.loading)return <><PageHeader title="Operations" description="Advisory production health and protected worker activity."/><LoadingState label="Reading operational health."/></>
   if(state.error||!state.data)return <><PageHeader title="Operations" description="Advisory production health and protected worker activity."/><ErrorState title="Operations unavailable" message={state.error??'Operational health could not be loaded.'}/></>
@@ -33,7 +36,9 @@ export function OperationsPage(){
     {key:'botWorker',title:'Bot / scheduled Worker',href:'/operations',lines:['Not probed from Admin.','Check /health, cron failures, and runtime errors in Workers Logs.'] },
   ]
   return <>
-    <PageHeader title="Operations" description="Advisory production health. Investigate warnings using the existing operational pages; no state is changed here."/>
+    <PageHeader title="Operations" description="Advisory production health and guarded operational controls."/>
+    <AliExpressSyncAction canSync={data.canSync} onComplete={setActionMessage}/>
+    {actionMessage&&<p role="status" className="scope-note">{actionMessage}</p>}
     <div className="operations-grid">{cards.map(card=><SectionCard className="operations-card" key={card.key}>
       <div className="operations-card-heading"><h2>{card.title}</h2><StatusBadge label={data.health[card.key]??'unknown'} tone={data.health[card.key]==='healthy'?'green':data.health[card.key]==='warning'?'amber':data.health[card.key]==='critical'?'red':'gray'}/></div>
       {card.lines.map(line=><p key={line}>{line}</p>)}{card.key!=='database'&&card.key!=='adminWorker'&&card.key!=='botWorker'&&<Link to={card.href}>Open {card.title}</Link>}

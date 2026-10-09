@@ -30,7 +30,7 @@ export interface CustomerDestinationResponse {
   confirmedAt?: string | null
 }
 
-export type CustomerOrderStatus = 'processing' | 'available' | 'withdrawal_in_progress' | 'withdrawn' | 'not_eligible' | 'mixed'
+export type CustomerOrderStatus = 'awaiting_order' | 'tracking' | 'waiting_for_funding' | 'available' | 'withdrawal_in_progress' | 'paid' | 'not_eligible' | 'mixed'
 
 export interface CustomerOrderResponseItem {
   merchant: 'AliExpress'
@@ -38,9 +38,10 @@ export interface CustomerOrderResponseItem {
   detailReference?: string
   date: string
   status: CustomerOrderStatus
-  items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; amountUsd?: string }>
+  items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; amountUsd?: string; estimatedAmountUsd?: string }>
   summary: {
-    processingUsd?: string
+    estimatedUsd?: string
+    confirmedPendingUsd?: string
     availableUsd?: string
     withdrawalInProgressUsd?: string
     withdrawnUsd?: string

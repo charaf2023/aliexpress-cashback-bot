@@ -95,20 +95,20 @@ describe('customer web read models', () => {
     })
   })
 
-  it('masks provider order identifiers and removes raw lifecycle vocabulary', async () => {
+  it('shows the full owner-scoped parent order identifier and removes raw lifecycle vocabulary', async () => {
     const result = await getCustomerWebOrders(42, 'ar', 1, 5, env, dependencies())
     const serialized = JSON.stringify(result)
     expect(result.items[0]).toMatchObject({
-      merchant: 'AliExpress', reference: '••••9842', status: 'mixed',
+      merchant: 'AliExpress', reference: 'provider-order-secret-42-9842', status: 'mixed',
     })
-    expect(serialized).not.toContain('provider-order-secret')
+    expect(serialized).toContain('provider-order-secret-42-9842')
     expect(serialized).not.toContain('waiting_for_funding')
     expect(serialized).not.toContain('reserved_for_withdrawal')
   })
 
   it.each([
-    ['awaiting parent with no children', 'awaiting_order', [], 'processing'],
-    ['one pending child', 'pending', [{ status: 'pending', amount: '2.00' }], 'processing'],
+    ['awaiting parent with no children', 'awaiting_order', [], 'awaiting_order'],
+    ['one pending child', 'pending', [{ status: 'pending', amount: '2.00' }], 'tracking'],
     ['multiple available children', 'mixed', [{ status: 'available', amount: '1.50' }, { status: 'available', amount: '2.00' }], 'available'],
     ['available and pending children', 'mixed', [{ status: 'available', amount: '1.50' }, { status: 'pending', amount: '2.00' }], 'mixed'],
     ['available and ineligible children', 'mixed', [{ status: 'available', amount: '1.50' }, { status: 'non_eligible' }], 'mixed'],
@@ -141,13 +141,13 @@ describe('customer web read models', () => {
     const [order] = (await getCustomerWebOrders(42, 'en', 1, 5, env, deps)).items
     expect(order.summary).toEqual({
       availableUsd: '9007199254740993.31',
-      processingUsd: '2.03',
+      confirmedPendingUsd: '2.03',
       withdrawnUsd: '4.00',
     })
-    expect(order.items.map((item) => item.status)).toEqual(['available', 'available', 'processing', 'withdrawn'])
+    expect(order.items.map((item) => item.status)).toEqual(['available', 'available', 'waiting_for_funding', 'paid'])
   })
 
-  it('keeps the canonical user as the owner scope and never returns raw order or lifecycle identifiers', async () => {
+  it('keeps the canonical user as the owner scope, returns the full parent ID, and never returns sub-order identifiers', async () => {
     const fixture: CustomerOrderHistoryItem = {
       orderId: 'secret-parent-for-user-77-4321', date: '08 Oct 2026', status: 'available',
       items: [{ status: 'available', amount: '1.50' }], summary: { available: '1.50' },
@@ -155,7 +155,7 @@ describe('customer web read models', () => {
     const { dependencies: deps, getOrders } = dependenciesWithOrders([fixture])
     const result = await getCustomerWebOrders(77, 'fr', 1, 5, env, deps)
     expect(getOrders).toHaveBeenCalledWith(77, 1, 'fr', env, 5)
-    expect(JSON.stringify(result)).not.toContain('secret-parent-for-user-77')
+    expect(JSON.stringify(result)).toContain('secret-parent-for-user-77-4321')
     expect(JSON.stringify(result)).not.toMatch(/sub_order_id|affiliate_orders|cashback_items|awaiting_order/)
     const source = readFileSync('src/history/service.ts', 'utf8')
     expect(source).toContain('.where(eq(cashbackClaims.userId, userId))')

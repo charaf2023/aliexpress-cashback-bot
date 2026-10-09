@@ -23,6 +23,7 @@ export interface CustomerOrderHistoryItem {
   itemCount?: number
   items?: CustomerOrderItem[]
   summary?: {
+    estimated?: string
     pending?: string
     waitingForFunding?: string
     available?: string
@@ -41,6 +42,7 @@ export interface CustomerOrderItem {
     | 'non_eligible'
     | 'reversed'
   amount?: string
+  estimatedAmount?: string
 }
 
 export interface CustomerWithdrawalHistoryItem {
@@ -61,13 +63,9 @@ export const CUSTOMER_HISTORY_UI = TELEGRAM_UI_SYMBOLS
 
 const UI = TELEGRAM_UI_SYMBOLS
 
-function maskIdentifier(value: string): string {
+function maskDestination(value: string): string {
   const normalized = value.trim()
   return `${UI.bullets}${normalized.slice(-4)}`
-}
-
-function maskDestination(value: string): string {
-  return maskIdentifier(value)
 }
 
 function orderStatusLabel(locale: CustomerLocale, status: CustomerOrderItem['status'], amount?: string): string {
@@ -84,6 +82,7 @@ function orderStatusLabel(locale: CustomerLocale, status: CustomerOrderItem['sta
 function summaryLines(locale: CustomerLocale, summary: CustomerOrderHistoryItem['summary']): string[] {
   if (!summary) return []
   const lines = [t(locale, 'orders.summary')]
+  if (summary.estimated) lines.push(`${t(locale, 'orders.status.estimated')} ${UI.middleDot} $${formatUsdForDisplay(summary.estimated)}`)
   if (summary.pending) lines.push(`${t(locale, 'orders.status.pending')} ${UI.middleDot} $${formatUsdForDisplay(summary.pending)}`)
   if (summary.waitingForFunding) lines.push(`${t(locale, 'orders.status.waiting')} ${UI.middleDot} $${formatUsdForDisplay(summary.waitingForFunding)}`)
   if (summary.available) lines.push(`${t(locale, 'orders.status.available')} ${UI.middleDot} $${formatUsdForDisplay(summary.available)}`)
@@ -94,8 +93,8 @@ function summaryLines(locale: CustomerLocale, summary: CustomerOrderHistoryItem[
 
 function renderOrderCard(locale: CustomerLocale, order: CustomerOrderHistoryItem, index?: number, detail = false): string {
   const lines: string[] = []
-  if (index !== undefined) lines.push(`#${index} \u00b7 ${maskIdentifier(order.orderId)}`)
-  else lines.push(t(locale, 'orders.order'), '', `${t(locale, 'orders.ali')} ${UI.middleDot} ${maskIdentifier(order.orderId)}`)
+  if (index !== undefined) lines.push(`#${index} \u00b7 ${order.orderId}`)
+  else lines.push(t(locale, 'orders.order'), '', `${t(locale, 'orders.ali')} ${UI.middleDot} ${order.orderId}`)
   lines.push(detail ? t(locale, 'orders.date', { date: order.date }) : order.date)
   const items = order.items ?? []
   if (items.length >= 2) {
@@ -103,10 +102,12 @@ function renderOrderCard(locale: CustomerLocale, order: CustomerOrderHistoryItem
     items.forEach((item, itemIndex) => {
       const branch = itemIndex === items.length - 1 ? UI.boxLast : UI.boxBranch
       lines.push(`${branch} ${t(locale, 'orders.item', { number: itemIndex + 1 })} ${UI.middleDot} ${orderStatusLabel(locale, item.status, item.amount)}`)
+      if (item.estimatedAmount) lines.push(`${UI.boxBranch} ${t(locale, 'orders.status.estimated')} ${UI.middleDot} $${formatUsdForDisplay(item.estimatedAmount)}`)
     })
     lines.push('', ...summaryLines(locale, order.summary))
   } else if (items.length === 1) {
     lines.push(orderStatusLabel(locale, items[0].status, items[0].amount))
+    if (items[0].estimatedAmount) lines.push(`${t(locale, 'orders.status.estimated')} ${UI.middleDot} $${formatUsdForDisplay(items[0].estimatedAmount)}`)
   } else if (order.status === 'awaiting_order') {
     lines.push(t(locale, 'orders.status.awaiting'))
   } else if (order.status === 'expired_unverified') {
@@ -114,6 +115,7 @@ function renderOrderCard(locale: CustomerLocale, order: CustomerOrderHistoryItem
   } else if (order.status === 'non_eligible') {
     lines.push(t(locale, 'orders.status.ineligible'))
   }
+  if (order.summary?.estimated) lines.push('', t(locale, 'orders.estimate_note'))
   return lines.join('\n')
 }
 

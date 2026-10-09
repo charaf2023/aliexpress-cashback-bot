@@ -23,7 +23,6 @@ const errorMessage: Record<string, string> = {
   provider_unavailable: 'AliExpress is temporarily unavailable. No local state was changed.',
   malformed_provider_response: 'AliExpress returned an unsupported response. No local state was changed.',
   identity_conflict: outcomeMessage.IDENTITY_CONFLICT,
-  recent_auth_required: 'A fresh Cloudflare Access login is required before re-checking an order.',
 }
 
 export function OrderResyncAction({ orderId, canResync, availableAt, onRefresh }: {

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { applyPreSessionRateLimits, type PhaseBLiteRateLimitEnv } from './pre-session-rate-limit'
 import worker from '../index'
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }))
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }))
 
 type WorkerEnv = NonNullable<Parameters<typeof worker.fetch>[1]>
 

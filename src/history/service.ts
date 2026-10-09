@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import {
+  affiliateOrders,
   cashbackClaims,
   cashbackItems,
   withdrawalPayoutAllocations,
@@ -69,7 +70,23 @@ function addDecimals(left: string | undefined, right: string | undefined): strin
   const scale = Math.max(leftScale, rightScale)
   const total = leftInt * 10n ** BigInt(scale - leftScale) + rightInt * 10n ** BigInt(scale - rightScale)
   const text = total.toString().padStart(scale + 1, '0')
-  return scale === 0 ? text : `${text.slice(0, -scale)}.${text.slice(-scale)}`.replace(/\.0+$/, '')
+  if (scale === 0) return text
+  return `${text.slice(0, -scale)}.${text.slice(-scale)}`
+    .replace(/0+$/, '')
+    .replace(/\.$/, '')
+}
+
+export function multiplyExactDecimalByBasisPoints(value: string, basisPoints: number): string {
+  if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isSafeInteger(basisPoints) || basisPoints < 0 || basisPoints > 10_000) {
+    throw new Error('Estimated cashback inputs are invalid.')
+  }
+  const [integer, scale] = decimalParts(value)
+  const resultScale = scale + 4
+  const product = integer * BigInt(basisPoints)
+  const text = product.toString().padStart(resultScale + 1, '0')
+  return `${text.slice(0, -resultScale)}.${text.slice(-resultScale)}`
+    .replace(/0+$/, '')
+    .replace(/\.$/, '') || '0'
 }
 
 function itemState(state: string): CustomerOrderItem['status'] {
@@ -82,9 +99,10 @@ function itemState(state: string): CustomerOrderItem['status'] {
   return 'pending'
 }
 
-function summaryForItems(items: readonly CustomerOrderItem[]) {
+export function summaryForItems(items: readonly CustomerOrderItem[]) {
   const summary: CustomerOrderHistoryItem['summary'] = {}
   for (const item of items) {
+    if (item.estimatedAmount) summary.estimated = addDecimals(summary.estimated, item.estimatedAmount)
     if (!item.amount) continue
     if (item.status === 'pending') summary.pending = addDecimals(summary.pending, item.amount)
     else if (item.status === 'waiting_for_funding') summary.waitingForFunding = addDecimals(summary.waitingForFunding, item.amount)
@@ -93,6 +111,52 @@ function summaryForItems(items: readonly CustomerOrderItem[]) {
     else if (item.status === 'paid') summary.paid = addDecimals(summary.paid, item.amount)
   }
   return summary
+}
+
+export interface CustomerOrderItemRow {
+  claimId?: number
+  state: string
+  amount: string | null
+  currency: string | null
+  customerShareBps: number
+  providerStatus: string
+  providerEstimatedCommission: string | null
+  providerCurrency: string | null
+}
+
+export function customerOrderItem(row: CustomerOrderItemRow): CustomerOrderItem {
+  const status = itemState(row.state)
+  const amount = row.currency === 'USD' ? normalizeDecimal(row.amount) : undefined
+  const providerEstimate = row.providerCurrency === 'USD'
+    ? normalizeDecimal(row.providerEstimatedCommission)
+    : undefined
+  const estimatedAmount = row.state === 'pending'
+    && ['Payment Completed', 'Buyer Confirmed Receipt'].includes(row.providerStatus)
+    && providerEstimate !== undefined
+      ? multiplyExactDecimalByBasisPoints(providerEstimate, row.customerShareBps)
+      : undefined
+  return { status, ...(amount ? { amount } : {}), ...(estimatedAmount ? { estimatedAmount } : {}) }
+}
+
+export function parentStatus(claimStatus: string, items: readonly CustomerOrderItem[]): CustomerOrderHistoryItem['status'] {
+  if (items.length === 0) {
+    return claimStatus === 'expired_unverified' ? 'expired_unverified'
+      : claimStatus === 'cancelled' ? 'non_eligible'
+        : claimStatus === 'pending' ? 'pending' : 'awaiting_order'
+  }
+  const statuses = [...new Set(items.map((item) => item.status))]
+  return statuses.length === 1 ? statuses[0] : 'mixed'
+}
+
+const customerItemSelection = {
+  claimId: cashbackItems.claimId,
+  state: cashbackItems.state,
+  amount: cashbackItems.cashbackAmount,
+  currency: cashbackItems.sourceCurrency,
+  customerShareBps: cashbackItems.customerShareBps,
+  providerStatus: affiliateOrders.orderStatus,
+  providerEstimatedCommission: affiliateOrders.estimatedPaidCommission,
+  providerCurrency: affiliateOrders.settledCurrency,
 }
 
 export async function listCustomerOrders(
@@ -109,24 +173,19 @@ export async function listCustomerOrders(
   }).from(cashbackClaims).where(eq(cashbackClaims.userId, userId)).orderBy(desc(cashbackClaims.claimedAt)).limit(10)
   if (claims.length === 0) return []
 
-  const items = await db.select({
-    claimId: cashbackItems.claimId,
-    state: cashbackItems.state,
-    amount: cashbackItems.cashbackAmount,
-    currency: cashbackItems.sourceCurrency,
-  }).from(cashbackItems).where(inArray(cashbackItems.claimId, claims.map((claim) => claim.id)))
+  const items = await db.select(customerItemSelection).from(cashbackItems)
+    .innerJoin(affiliateOrders, eq(affiliateOrders.subOrderId, cashbackItems.subOrderId))
+    .where(inArray(cashbackItems.claimId, claims.map((claim) => claim.id)))
   const byClaim = new Map<number, CustomerOrderItem[]>()
   for (const item of items) {
     const list = byClaim.get(item.claimId) ?? []
-    list.push({ status: itemState(item.state), amount: item.currency === 'USD' ? normalizeDecimal(item.amount) : undefined })
+    list.push(customerOrderItem(item))
     byClaim.set(item.claimId, list)
   }
 
   return claims.map((claim) => {
     const claimItems = byClaim.get(claim.id) ?? []
-    const status = claimItems.length === 0
-      ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order'
-      : claimItems.length > 1 ? 'mixed' : claimItems[0].status
+    const status = parentStatus(claim.status, claimItems)
     return { orderId: claim.orderId, webReference: claim.webReference, date: formatDate(claim.claimedAt), status, items: claimItems, summary: summaryForItems(claimItems) }
   })
 }
@@ -159,24 +218,19 @@ export async function listCustomerOrdersPage(
       .limit(safeLimit)
       .offset((safePage - 1) * safeLimit)
   if (claims.length === 0) return { items: [], page: safePage, totalPages, total }
-  const items = await db.select({
-    claimId: cashbackItems.claimId,
-    state: cashbackItems.state,
-    amount: cashbackItems.cashbackAmount,
-    currency: cashbackItems.sourceCurrency,
-  }).from(cashbackItems).where(inArray(cashbackItems.claimId, claims.map((claim) => claim.id)))
+  const items = await db.select(customerItemSelection).from(cashbackItems)
+    .innerJoin(affiliateOrders, eq(affiliateOrders.subOrderId, cashbackItems.subOrderId))
+    .where(inArray(cashbackItems.claimId, claims.map((claim) => claim.id)))
   const byClaim = new Map<number, CustomerOrderItem[]>()
   for (const item of items) {
     const list = byClaim.get(item.claimId) ?? []
-    list.push({ status: itemState(item.state), amount: item.currency === 'USD' ? normalizeDecimal(item.amount) : undefined })
+    list.push(customerOrderItem(item))
     byClaim.set(item.claimId, list)
   }
   return {
     items: claims.map((claim) => {
       const claimItems = byClaim.get(claim.id) ?? []
-      const status = claimItems.length === 0
-        ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order'
-        : claimItems.length > 1 ? 'mixed' : claimItems[0].status
+      const status = parentStatus(claim.status, claimItems)
       return { orderId: claim.orderId, webReference: claim.webReference, date: formatDate(claim.claimedAt, locale), status, items: claimItems, summary: summaryForItems(claimItems) }
     }),
     page: safePage,
@@ -226,10 +280,11 @@ async function getCustomerOrderFromClaim(
   db: ReturnType<typeof createDatabase>,
   locale: CustomerLocale = 'en',
 ): Promise<CustomerOrderHistoryItem> {
-  const rows = await db.select({ state: cashbackItems.state, amount: cashbackItems.cashbackAmount, currency: cashbackItems.sourceCurrency })
-    .from(cashbackItems).where(eq(cashbackItems.claimId, claim.id))
-  const items = rows.map((item) => ({ status: itemState(item.state), amount: item.currency === 'USD' ? normalizeDecimal(item.amount) : undefined }))
-  const status = items.length === 0 ? claim.status === 'expired_unverified' ? 'expired_unverified' : claim.status === 'cancelled' ? 'non_eligible' : 'awaiting_order' : items.length > 1 ? 'mixed' : items[0].status
+  const rows = await db.select(customerItemSelection).from(cashbackItems)
+    .innerJoin(affiliateOrders, eq(affiliateOrders.subOrderId, cashbackItems.subOrderId))
+    .where(eq(cashbackItems.claimId, claim.id))
+  const items = rows.map(customerOrderItem)
+  const status = parentStatus(claim.status, items)
   return { orderId: claim.orderId, webReference: claim.webReference, date: formatDate(claim.claimedAt, locale), status, items, summary: summaryForItems(items) }
 }
 

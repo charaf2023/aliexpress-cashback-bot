@@ -1,8 +1,9 @@
 import { Hono, type MiddlewareHandler } from 'hono'
+import { WorkerEntrypoint } from 'cloudflare:workers'
 import {
-  runScheduledOrderJob,
   type OrderSyncJobEnv,
 } from './jobs/scheduled'
+import { runFullAliExpressSync, runLockedScheduledOrderJob } from './jobs/sync-execution'
 import {
   handleTelegramWebhook,
   type TelegramWebhookEnv,
@@ -65,7 +66,7 @@ import {
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 
-type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & PhaseARateLimitEnv
+export type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & PhaseARateLimitEnv
   & PhaseBLiteRateLimitEnv & { ASSETS: Fetcher }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
@@ -224,12 +225,19 @@ async function executeScheduledOrderSync(
   const runId = crypto.randomUUID()
   const startedAt = new Date()
   const startedMs = Date.now()
-  let summary: Awaited<ReturnType<typeof runScheduledOrderJob>> | null = null
+  let summary: Awaited<ReturnType<typeof runLockedScheduledOrderJob>> = null
+  let skippedBecauseAlreadyRunning = false
   const scheduledJobType = cron === '*/10 * * * *' ? 'payment_discovery'
     : cron === '7 * * * *' ? 'lifecycle' : 'invalid'
   console.log('Scheduled synchronization started.', { run_id: runId, job_type: scheduledJobType })
   try {
-    summary = await runScheduledOrderJob(cron, env)
+    summary = await runLockedScheduledOrderJob(cron, env as WorkerEnv & { ALIEXPRESS_PROVIDER_CONTROLLER: NonNullable<WorkerEnv['ALIEXPRESS_PROVIDER_CONTROLLER']> })
+
+    if (!summary) {
+      skippedBecauseAlreadyRunning = true
+      console.warn(JSON.stringify({ event: 'order_sync_already_running', run_id: runId, job_type: scheduledJobType }))
+      return
+    }
 
     if (!summary.jobSuccessful) {
       console.error('Order synchronization job failed.', {
@@ -301,7 +309,10 @@ async function executeScheduledOrderSync(
       })
     }
     try {
-      if (!summary) {
+      if (skippedBecauseAlreadyRunning) {
+        // A concurrent cron/manual synchronization owns the shared lease. This is
+        // an intentional no-op, not a failed provider job.
+      } else if (!summary) {
         const db = createDatabase(env)
         await db.execute(sql`select operations_api.record_scheduled_job_run(
           ${runId}::uuid, ${scheduledJobType}, 'failed', ${startedAt}, ${Date.now() - startedMs},
@@ -322,6 +333,17 @@ async function executeScheduledOrderSync(
       // Durable run history is best-effort when PostgreSQL itself is unavailable.
       console.error('Scheduled job history could not be recorded.')
     }
+  }
+}
+
+export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
+  syncNow(): ReturnType<typeof runFullAliExpressSync> {
+    if (!this.env.ALIEXPRESS_PROVIDER_CONTROLLER) {
+      return Promise.resolve({ status: 'failed', summaries: [] })
+    }
+    return runFullAliExpressSync(this.env as WorkerEnv & {
+      ALIEXPRESS_PROVIDER_CONTROLLER: NonNullable<WorkerEnv['ALIEXPRESS_PROVIDER_CONTROLLER']>
+    })
   }
 }
 

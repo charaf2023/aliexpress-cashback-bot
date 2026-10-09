@@ -153,13 +153,13 @@ describe('Cashly authenticated customer web app', () => {
   it('renders one expandable parent row with all customer-friendly child outcomes', () => {
     const html = renderCustomerAppPage('/app/orders', 'en', {
       items: [{
-        merchant: 'AliExpress', reference: '••••1234', date: '08 Oct 2026', status: 'mixed',
+        merchant: 'AliExpress', reference: '3076988276117995', date: '08 Oct 2026', status: 'mixed',
         items: [
           { status: 'available', amountUsd: '1.50' },
-          { status: 'processing', amountUsd: '2.00' },
+          { status: 'waiting_for_funding', amountUsd: '2.00' },
           { status: 'not_eligible' },
         ],
-        summary: { availableUsd: '1.50', processingUsd: '2.00' },
+        summary: { availableUsd: '1.50', confirmedPendingUsd: '2.00' },
       }],
       page: 1, totalPages: 1, total: 1,
     })
@@ -167,9 +167,11 @@ describe('Cashly authenticated customer web app', () => {
     expect(html.match(/class="customer-order-item-name"/g)).toHaveLength(3)
     expect(html).toContain('Available cashback')
     expect(html).toContain('$1.50')
-    expect(html).toContain('Pending cashback')
+    expect(html).toContain('Confirmed pending cashback')
     expect(html).toContain('$2.00')
-    expect(html).toContain('Multiple states')
+    expect(html).toContain('Mixed')
+    expect(html).toContain('3076988276117995')
+    expect(html).not.toContain('••••')
     expect(html).toContain('View details')
     expect(html).toContain('Cashback items in this order')
     expect(html).toContain('aria-expanded="false"')
@@ -179,7 +181,7 @@ describe('Cashly authenticated customer web app', () => {
 
   it('shows a waiting parent with no children without fabricating a zero amount', () => {
     const html = renderCustomerAppPage('/app/orders', 'en', {
-      items: [{ merchant: 'AliExpress', reference: '••••9876', date: '08 Oct 2026', status: 'processing', items: [], summary: {} }],
+      items: [{ merchant: 'AliExpress', reference: '3076988276119876', date: '08 Oct 2026', status: 'awaiting_order', items: [], summary: {} }],
       page: 1, totalPages: 1, total: 1,
     })
     expect(html).toContain('Waiting for this order’s items to appear in AliExpress reporting.')
@@ -192,13 +194,43 @@ describe('Cashly authenticated customer web app', () => {
     ['fr', 'lang="fr" dir="ltr"', 'Voir les détails', 'Éléments cashback de cette commande'],
   ] as const)('localizes the %s parent table and child expansion', (locale, direction, viewDetails, itemsTitle) => {
     const html = renderCustomerAppPage('/app/orders', locale, {
-      items: [{ merchant: 'AliExpress', reference: '••••1234', date: '08 Oct 2026', status: 'processing', items: [{ status: 'processing' }], summary: {} }],
+      items: [{ merchant: 'AliExpress', reference: '3076988276111234', date: '08 Oct 2026', status: 'tracking', items: [{ status: 'tracking' }], summary: {} }],
       page: 1, totalPages: 1, total: 1,
     })
     expect(html).toContain(direction)
     expect(html).toContain(viewDetails)
     expect(html).toContain(itemsTitle)
-    expect(html).toContain(locale === 'ar' ? 'المبلغ غير مؤكد بعد' : locale === 'fr' ? 'Montant pas encore confirmé' : 'Amount not confirmed yet')
+    expect(html).toContain(appText(locale, 'amountNotConfirmed'))
+  })
+
+  it.each(['ar', 'en', 'fr'] as const)('shows the exact %s provisional estimate separately from confirmed money', (locale) => {
+    const html = renderCustomerAppPage('/app/orders', locale, {
+      items: [{
+        merchant: 'AliExpress', reference: '3076988276117995', date: '08 Oct 2026', status: 'tracking',
+        items: [{ status: 'tracking', estimatedAmountUsd: '0.075' }],
+        summary: { estimatedUsd: '0.075' },
+      }],
+      page: 1, totalPages: 1, total: 1,
+    })
+    expect(html).toContain(appText(locale, 'estimatedCashbackTitle'))
+    expect(html).toContain(appText(locale, 'estimatedCashbackBody'))
+    expect(html).toContain('$0.08')
+    expect(html).toContain('customer-order-estimate')
+    expect(html).not.toContain('sub_order_id')
+  })
+
+  it('keeps full parent IDs with identical suffixes distinguishable and mobile-safe', () => {
+    const html = renderCustomerAppPage('/app/orders', 'en', {
+      items: [
+        { merchant: 'AliExpress', reference: '3076988276117995', date: '08 Oct 2026', status: 'tracking', items: [], summary: {} },
+        { merchant: 'AliExpress', reference: '9999999999997995', date: '08 Oct 2026', status: 'tracking', items: [], summary: {} },
+      ],
+      page: 1, totalPages: 1, total: 2,
+    })
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(html).toContain('3076988276117995')
+    expect(html).toContain('9999999999997995')
+    expect(css).toContain('overflow-wrap: anywhere')
   })
 
   it('renders website-native shopping, withdrawal, support, and language action surfaces', () => {

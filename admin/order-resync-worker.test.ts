@@ -34,11 +34,11 @@ beforeEach(()=>{
 })
 
 describe('finance manual order resync route',()=>{
-  it('requires finance, recent auth, confirmation, and the guarded service',async()=>{
+  it('requires finance Access authorization and confirmation, without extra recent auth',async()=>{
     const response=await createAdminApp(identity(['finance']),fresh).request(url,{method:'POST',headers,body:JSON.stringify(validBody)},env)
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('no-store')
-    expect(fresh).toHaveBeenCalledOnce()
+    expect(fresh).not.toHaveBeenCalled()
     expect(resyncKnownOrder).toHaveBeenCalledWith(expect.objectContaining({
       orderId:'987654321098',actorSubject:'verified-access-subject',
       body:validBody,
@@ -53,11 +53,12 @@ describe('finance manual order resync route',()=>{
     expect(resyncKnownOrder).not.toHaveBeenCalled()
   })
 
-  it('fails closed on stale Access authentication',async()=>{
+  it('does not require an extra fresh Access assertion',async()=>{
     const stale=vi.fn(async()=>{throw new Error('stale')})
     const response=await createAdminApp(identity(['finance']),stale).request(url,{method:'POST',headers,body:JSON.stringify(validBody)},env)
-    expect(response.status).toBe(403)
-    expect(resyncKnownOrder).not.toHaveBeenCalled()
+    expect(response.status).toBe(200)
+    expect(stale).not.toHaveBeenCalled()
+    expect(resyncKnownOrder).toHaveBeenCalledOnce()
   })
 
   it.each([

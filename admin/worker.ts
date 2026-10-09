@@ -22,6 +22,7 @@ import { parseRetryFailedAllocationBody, retryFailedAllocation } from './server/
 import { enqueueReplacementNotification, parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
 import { finalizeWithdrawalPaid, parseFinalizeWithdrawalBody } from './server/withdrawal-finalization'
 import { parseOrderResyncBody, resyncKnownOrder } from './server/order-resync'
+import { parseManualProviderSyncBody } from './server/manual-provider-sync'
 import { parseFinancialReconciliationPageInput } from './server/financial-reconciliation-query'
 import {
   getFinancialReconciliationConflict,
@@ -49,11 +50,23 @@ import {
   type AdminReadEnv, type PageInput,
 } from './server/read-service'
 
+interface MainWorkerSyncBinding {
+  syncNow(): Promise<{
+    status:'completed'|'already_running'|'failed'
+    summaries:Array<{
+      jobSuccessful:boolean; ordersFetched:number; ordersUpserted:number
+      cashbackItemsCreated:number; cashbackItemsSettledWaitingWithdrawal:number
+      cashbackItemsCancelled:number; cashbackItemsReversed:number
+    }>
+  }>
+}
+
 interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv, AdminSubjectRoleConfig {
   ASSETS: Fetcher
   ADMIN_ACTIONS_DATABASE_URL?: string
   ALIEXPRESS_TRACKING_ID?: string
   FINANCIAL_RECONCILIATION_STALE_HOURS?: string
+  MAIN_WORKER: MainWorkerSyncBinding
 }
 interface AdminVariables { accessIdentity: AccessIdentity; actionActor: AdminActor }
 type AdminApp = Hono<{ Bindings: AdminBindings; Variables: AdminVariables }>
@@ -216,7 +229,7 @@ export function createAdminApp(
   app.get('/api/admin/operations', async (c) => {
     const actor=actorFromAccessIdentity(c.get('accessIdentity'), c.env)
     if (!actor.roles.some(role=>['read_only','support','operations','finance'].includes(role))) return c.json({error:'forbidden'},403)
-    try { return c.json(await getOperationsOverview(c.env)) }
+    try { return c.json({ ...(await getOperationsOverview(c.env)), canSync: hasCapability(actor, 'provider_sync') }) }
     catch (error) {
       console.error(JSON.stringify({...operationsErrorDiagnostic(error),requestId:crypto.randomUUID()}))
       return c.json({error:'unavailable',database:{status:'critical'}},503)
@@ -742,12 +755,6 @@ export function createAdminApp(
     const parsed = parseOrderResyncBody(body)
     if (!parsed) return c.json({ error: 'invalid_request' }, 400)
     try {
-      await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env)
-    } catch {
-      logAdminOperationalEvent({ event:'order.resync', requestId, orderId, outcome:'recent_auth_required', durationMs:Date.now()-startedAt, actorCapability })
-      return c.json({ error:'recent_auth_required' }, 403)
-    }
-    try {
       const result = await resyncKnownOrder({
         orderId, actorSubject: actor.subject, actorEmail: actor.email,
         requestId, body: parsed,
@@ -782,6 +789,49 @@ export function createAdminApp(
     } catch {
       logAdminOperationalEvent({ event:'order.resync', requestId, orderId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability })
       return c.json({ error:'unavailable' }, 503)
+    }
+  })
+  app.post('/api/admin/actions/provider/sync', async (c) => {
+    c.header('Cache-Control', 'no-store, private')
+    const actor = c.get('actionActor')
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
+    const actorCapability = actor.roles.join(',') || 'read_only'
+    if (!hasCapability(actor, 'provider_sync')) {
+      logAdminOperationalEvent({ event:'provider.sync', requestId, outcome:'forbidden', durationMs:0, actorCapability })
+      return c.json({ error:'forbidden' },403)
+    }
+    const http = validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error:http.error },403)
+    let body: unknown
+    try { body=await c.req.json() } catch { return c.json({ error:'invalid_request' },400) }
+    const parsed=parseManualProviderSyncBody(body)
+    if (!parsed) return c.json({ error:'invalid_request' },400)
+    const audit = { event:'provider.sync' as const, requestId, actorCapability, actorSubject:actor.subject, reason:parsed.reason }
+    logAdminOperationalEvent({ ...audit, outcome:'started', durationMs:0 })
+    try {
+      const result=await c.env.MAIN_WORKER.syncNow()
+      if (result.status==='already_running') {
+        logAdminOperationalEvent({ ...audit, outcome:'conflict', durationMs:Date.now()-startedAt })
+        return c.json({ error:'already_running', status:result.status },409)
+      }
+      const counts=result.summaries.reduce((total,summary)=>({
+        ordersFetched:total.ordersFetched+summary.ordersFetched,
+        ordersUpserted:total.ordersUpserted+summary.ordersUpserted,
+        cashbackCreated:total.cashbackCreated+summary.cashbackItemsCreated,
+        cashbackSettled:total.cashbackSettled+summary.cashbackItemsSettledWaitingWithdrawal,
+        cashbackCancelled:total.cashbackCancelled+summary.cashbackItemsCancelled,
+        cashbackReversed:total.cashbackReversed+summary.cashbackItemsReversed,
+      }),{ordersFetched:0,ordersUpserted:0,cashbackCreated:0,cashbackSettled:0,cashbackCancelled:0,cashbackReversed:0})
+      if (result.status==='failed') {
+        logAdminOperationalEvent({ ...audit, outcome:'failed', durationMs:Date.now()-startedAt, counts })
+        return c.json({ error:'unavailable', status:result.status, counts },503)
+      }
+      logAdminOperationalEvent({ ...audit, outcome:'completed', durationMs:Date.now()-startedAt, counts })
+      return c.json({ status:result.status, counts })
+    } catch {
+      logAdminOperationalEvent({ ...audit, outcome:'failed', durationMs:Date.now()-startedAt })
+      return c.json({ error:'unavailable' },503)
     }
   })
   for (const action of ['acknowledge', 'resolve-external'] as const) {
