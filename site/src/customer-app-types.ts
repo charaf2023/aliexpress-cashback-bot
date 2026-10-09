@@ -38,8 +38,9 @@ export interface CustomerOrderResponseItem {
   detailReference?: string
   date: string
   status: CustomerOrderStatus
-  items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; amountUsd?: string; estimatedAmountUsd?: string }>
+  items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; amountUsd?: string; estimatedAmountUsd?: string; providerReportedAmountUsd?: string }>
   summary: {
+    providerReportedAmountUsd?: string
     estimatedUsd?: string
     confirmedPendingUsd?: string
     availableUsd?: string

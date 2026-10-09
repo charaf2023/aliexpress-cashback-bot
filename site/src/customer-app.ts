@@ -175,9 +175,8 @@ function renderOrderItems(locale: PublicLocale, order: CustomerOrderResponseItem
   return `<ol class="customer-order-items">${order.items.map((item, index) => `<li><span class="customer-order-item-name">${appText(locale, 'cashbackItem')} ${index + 1}</span>${item.estimatedAmountUsd ? `<span class="customer-order-item-estimate" dir="ltr">${formatCustomerUsd(item.estimatedAmountUsd)} <small>${appText(locale, 'estimated')}</small></span>` : parentMoney(locale, item.amountUsd, item.status === 'tracking')}<span class="customer-status customer-status-${item.status}">${escapeHtml(orderStatus(locale, item.status))}</span></li>`).join('')}</ol>`
 }
 
-function renderEstimatedCashback(locale: PublicLocale, amount: string | undefined): string {
-  if (!amount) return ''
-  return `<aside class="customer-order-estimate" role="note"><div><span aria-hidden="true">✦</span><h2>${appText(locale, 'estimatedCashbackTitle')}</h2></div><strong dir="ltr">${formatCustomerUsd(amount)}</strong><p>${appText(locale, 'estimatedCashbackBody')}</p></aside>`
+function renderEstimatedCashbackNotice(locale: PublicLocale): string {
+  return `<aside class="customer-order-estimate" role="note"><div><span aria-hidden="true">✦</span><h2>${appText(locale, 'estimatedCashbackTitle')}</h2></div><p>${appText(locale, 'estimatedCashbackBody')}</p></aside>`
 }
 
 function renderOrder(locale: PublicLocale, order: CustomerOrderResponseItem, index: number, expanded = false): string {
@@ -186,13 +185,14 @@ function renderOrder(locale: PublicLocale, order: CustomerOrderResponseItem, ind
   return `<div class="customer-order-group customer-neon-card" role="rowgroup">
     <div class="customer-order-row" role="row">
       <div class="customer-order-cell customer-order-id" role="cell" data-label="${appText(locale, 'orderId')}"><b dir="ltr">${escapeHtml(order.reference)}</b></div>
+      <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'aliExpressReportedAmount')}">${parentMoney(locale, order.summary.providerReportedAmountUsd)}</div>
+      <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'estimatedEarning')}">${parentMoney(locale, order.summary.estimatedUsd)}</div>
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'availableCashback')}">${parentMoney(locale, order.summary.availableUsd)}</div>
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'pendingCashback')}">${parentMoney(locale, order.summary.confirmedPendingUsd, hasUnconfirmedPending)}</div>
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'status')}"><span class="customer-status customer-status-${order.status}">${escapeHtml(orderStatus(locale, order.status))}</span></div>
       <div class="customer-order-cell customer-order-date" role="cell" data-label="${appText(locale, 'orderDate')}">${escapeHtml(order.date)}</div>
       <div class="customer-order-cell customer-order-action" role="cell" data-label="${appText(locale, 'details')}"><button class="customer-order-toggle" type="button" data-order-toggle aria-expanded="${expanded}" aria-controls="${detailsId}"><span data-order-toggle-label>${appText(locale, expanded ? 'hideDetails' : 'viewDetails')}</span><span aria-hidden="true">⌄</span></button></div>
     </div>
-    ${renderEstimatedCashback(locale, order.summary.estimatedUsd)}
     <div class="customer-order-details" id="${detailsId}" data-order-details${expanded ? '' : ' hidden'}>
       <h2>${appText(locale, 'cashbackItemsTitle')}</h2>
       ${renderOrderItems(locale, order)}
@@ -201,9 +201,11 @@ function renderOrder(locale: PublicLocale, order: CustomerOrderResponseItem, ind
 }
 
 function renderOrdersTable(locale: PublicLocale, orders: CustomerOrderResponseItem[], expandFirst = false): string {
-  return `<div class="customer-orders-table" role="table" aria-label="${appText(locale, 'ordersTitle')}">
+  return `${renderEstimatedCashbackNotice(locale)}<div class="customer-orders-table" role="table" aria-label="${appText(locale, 'ordersTitle')}">
     <div class="customer-orders-header" role="row">
       <span role="columnheader">${appText(locale, 'orderId')}</span>
+      <span role="columnheader">${appText(locale, 'aliExpressReportedAmount')}</span>
+      <span role="columnheader">${appText(locale, 'estimatedEarning')}</span>
       <span role="columnheader">${appText(locale, 'availableCashback')}</span>
       <span role="columnheader">${appText(locale, 'pendingCashback')}</span>
       <span role="columnheader">${appText(locale, 'status')}</span>

@@ -132,7 +132,7 @@ function Pager({ page, total, limit, setPage }: { page:number; total:number; lim
 
 const ORDER_STATUS_OPTIONS = ['awaiting_order', 'pending', 'cancelled', 'expired_unverified'] as const
 
-interface OrderRow { orderId:string; customer:string; submittedAt:string; status:string; itemCount:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; reservedUsd:string; paidUsd:string; providerStatuses:string[]; lastSyncedAt:string|null; financiallyLocked:boolean; needsReview:boolean; consistencyState:string }
+interface OrderRow { orderId:string; customer:string; submittedAt:string; status:string; itemCount:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; reservedUsd:string; paidUsd:string; providerAmountUsd:string|null;providerEstimatedCommissionUsd:string|null;estimatedCustomerCashbackUsd:string|null;commissionRates:string[];providerStatuses:string[]; lastSyncedAt:string|null; financiallyLocked:boolean; needsReview:boolean; consistencyState:string }
 function OrdersPage() {
   const [params, setParams] = useSearchParams()
   const urlSearch = params.get('search') ?? ''
@@ -154,7 +154,7 @@ function OrdersPage() {
     buildAdminListPath('/api/admin/orders', params, ['search', 'status', 'user', 'providerStatus', 'cashbackState', 'needsReview']),
   )
   return <>
-    <PageHeading title="Orders" description="Parent cashback claims and customer USD state totals." />
+    <PageHeading title="Orders" description="Provider observations are provisional and separate from confirmed Cashly financial-state totals." />
     <div className="toolbar">
       <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Exact parent or sub-order ID" />
       <select value={status} onChange={(event) => setParams(updateListQuery(params, 'status', event.target.value))} aria-label="Filter orders by claim status">
@@ -175,12 +175,17 @@ function OrdersPage() {
       {userFiltered && <button onClick={() => setParams(updateListQuery(params, 'user', ''))}>Clear customer filter</button>}
     </div>
     <AsyncState state={state}>{(data) => data.items.length === 0 ? <Empty /> : <>
-      <DataTable heads={['Order','Customer','Claim status','Provider status','Last synchronized','Consistency','Items','Pending (USD)','Waiting (USD)','Available (USD)','Reserved (USD)','Paid (USD)']}>
+      <DataTable heads={['Order','Customer','Claim status','Provider status','AliExpress reported amount','Provider est. commission','Est. customer cashback','Confirmed pending','Waiting funding','Available','Reserved','Paid','Items','Consistency','Last synchronized']}>
         {data.items.map((row) => <tr key={row.orderId}>
           <td className="primary"><Link className="table-link" to={`/orders/${row.orderId}`}>{row.orderId}</Link></td>
-          <td>{row.customer}</td><td><Badge domain="claim" value={row.status}/></td><td>{row.providerStatuses.join(', ')||EMPTY_VALUE}</td><td>{formatAdminDate(row.lastSyncedAt)}</td><td>{row.consistencyState}</td>
-          <td>{row.itemCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td>
-          <td>{usd(row.availableUsd)}</td><td>{usd(row.reservedUsd)}</td><td>{usd(row.paidUsd)}</td>
+          <td>{row.customer}</td><td><Badge domain="claim" value={row.status}/></td><td>{row.providerStatuses.join(', ')||EMPTY_VALUE}</td>
+          <td>{formatAdminAmount(row.providerAmountUsd,'USD')}</td><td>{formatAdminAmount(row.providerEstimatedCommissionUsd,'USD')}{row.commissionRates.length>0&&<span className="cell-note">Rate {row.commissionRates.join(', ')}</span>}</td>
+          <td>{formatAdminAmount(row.estimatedCustomerCashbackUsd,'USD')}<span className="cell-note">Estimated · not financial balance</span></td>
+          <td title="Cashback items in pending state with an authoritative cashback_amount snapshot">{usd(row.pendingUsd)}</td>
+          <td title="Settled cashback waiting for confirmed funding">{usd(row.waitingFundingUsd)}</td>
+          <td title="Funded cashback available to withdraw">{usd(row.availableUsd)}</td>
+          <td title="Cashback reserved by an active withdrawal">{usd(row.reservedUsd)}</td>
+          <td title="Cashback completed as paid">{usd(row.paidUsd)}</td><td>{row.itemCount}</td><td>{row.consistencyState}</td><td>{formatAdminDate(row.lastSyncedAt)}</td>
         </tr>)}
       </DataTable>
       <Pager {...data} setPage={(next) => setParams(updateListQuery(params, 'page', String(next)))}/>
@@ -190,7 +195,7 @@ function OrdersPage() {
 
 interface OrderDetail {
   orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; canResync:boolean; manualResyncAvailableAt:string|null
-  items:Array<{number:number;subOrderId:string;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null;parentOrderId:string|null;firstSeenAt:string|null;lastSyncedAt:string|null;fundingState:string|null;withdrawalState:string|null;financialLockLevel:string;consistencyWarnings:string[]}>
+  items:Array<{number:number;subOrderId:string;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null;providerCurrency:string|null;providerAmount:string|null;providerEstimatedCommission:string|null;estimatedCustomerCashback:string|null;customerShareBps:number;commissionRate:string|null;providerSettledCommission:string|null;completedSettlementAt:string|null;parentOrderId:string|null;firstSeenAt:string|null;lastSyncedAt:string|null;fundingState:string|null;withdrawalState:string|null;financialLockLevel:string;consistencyWarnings:string[]}>
   resyncHistory:Array<{startedAt:string;completedAt:string|null;actor:string;actorRole:string;requestId:string;reason:string;resultCode:string;claimBefore:string|null;claimAfter:string|null;changedOrderCount:number;itemsCreated:number;itemsSettled:number;itemsCancelled:number;itemsReversed:number;settlementIssues:number;warnings:string[];changedFields:string[]}>
   financialReconciliationConflicts:Array<{id:number;conflictType:string;reviewStatus:string;firstDetectedAt:string|null;lastObservedAt:string|null}>
 }
@@ -217,8 +222,8 @@ function OrderDetailPage(){
         onRefresh={(text)=>{setMessage(text);setRefreshKey((value)=>value+1)}}/>
       {data.financialReconciliationConflicts.length>0&&<section className="notice error"><strong>Active financial reconciliation warning</strong><span>{data.financialReconciliationConflicts.length} committed-cashback discrepancy {data.financialReconciliationConflicts.length===1?'requires':'require'} finance review. Customer entitlement remains unchanged.</span>{data.financialReconciliationConflicts.map((conflict)=><Link key={conflict.id} to={`/financial-reconciliation/${conflict.id}`}>Review conflict #{conflict.id}</Link>)}</section>}
       {data.items.length === 0 ? <Empty title="No cashback items" description="AliExpress has not reported an eligible cashback item for this claim."/> :
-        <DataTable heads={['Item','Sub-order','Provider status','Cashback state','Customer amount','Funding','Withdrawal','Financial lock','Last synchronized','Consistency']}>
-          {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td>{item.subOrderId}</td><td>{item.aliExpressStatus??EMPTY_VALUE}</td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.sourceCurrency)}</td><td>{item.fundingState??EMPTY_VALUE}</td><td>{item.withdrawalState??EMPTY_VALUE}</td><td>{item.financialLockLevel}</td><td>{formatAdminDate(item.lastSyncedAt)}</td><td>{item.consistencyWarnings.length?item.consistencyWarnings.join('; '):'Healthy'}</td></tr>)}
+        <DataTable heads={['Item','Sub-order','Provider status','AliExpress amount','Provider est. commission','Customer share','Est. customer cashback','Cashback state','Confirmed customer amount','Settlement','Last synchronized','Consistency']}>
+          {data.items.map((item)=><tr key={item.number}><td>{item.number}</td><td>{item.subOrderId}</td><td>{item.aliExpressStatus??EMPTY_VALUE}</td><td>{formatAdminAmount(item.providerAmount,item.providerCurrency)}</td><td>{formatAdminAmount(item.providerEstimatedCommission,item.providerCurrency)}{item.commissionRate&&<span className="cell-note">Rate {item.commissionRate}</span>}</td><td>{item.customerShareBps/100}%</td><td>{formatAdminAmount(item.estimatedCustomerCashback,item.providerCurrency)}<span className="cell-note">Estimated · provisional</span></td><td><Badge domain="cashback" value={item.state}/></td><td>{formatAdminAmount(item.amount,item.sourceCurrency)}</td><td>{item.completedSettlementAt?formatAdminDate(item.completedSettlementAt):'Not settled'}</td><td>{formatAdminDate(item.lastSyncedAt)}</td><td>{item.consistencyWarnings.length?item.consistencyWarnings.join('; '):'Healthy'}</td></tr>)}
         </DataTable>}
       <section className="status-panel block"><h2>Manual re-check history</h2>
         {data.resyncHistory.length===0?<InlineEmpty text="No manual order re-check has been recorded."/>:<DataTable heads={['Started','Result','Actor','Reason','Claim change','Changed fields','Warnings','Reference']}>
@@ -670,6 +675,17 @@ function SettingsPage(){return <><PageHeading title="Settings" description="Type
 function DetailGrid({items}:{items:Array<[string,string]>}){return <section className="detail-grid">{items.map(([label,value])=><div key={label}><span>{label}</span><strong>{value}</strong></div>)}</section>}
 function statusTone(domain:AdminStatusDomain,value:string):SemanticTone{
   const normalized=value.toLowerCase()
+  if(domain==='claim'){
+    if(normalized==='awaiting_order')return 'amber'
+    if(normalized==='pending')return 'blue'
+    if(['cancelled','expired_unverified'].includes(normalized))return 'red'
+  }
+  if(domain==='cashback'){
+    if(normalized==='pending')return 'blue'
+    if(normalized==='settled_waiting_withdrawal')return 'purple'
+    if(['available','paid'].includes(normalized))return 'green'
+    if(['cancelled','reversed'].includes(normalized))return 'red'
+  }
   if(['paid','completed','healthy','valid','available','sent','confirmed','succeeded','enabled'].some(state=>normalized.includes(state)))return 'green'
   if(['failed','invalid','conflict','rejected','reversed','blocked','error'].some(state=>normalized.includes(state)))return 'red'
   if(['pending','processing','waiting','draft','requested','sending','review','stale'].some(state=>normalized.includes(state)))return 'amber'

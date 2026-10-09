@@ -17,6 +17,7 @@ function row(overrides: Partial<CustomerOrderItemRow> = {}): CustomerOrderItemRo
     customerShareBps: 3000,
     providerStatus: 'Payment Completed',
     providerEstimatedCommission: '0.25',
+    providerReportedAmount: null,
     providerCurrency: 'USD',
     ...overrides,
   }
@@ -25,6 +26,9 @@ function row(overrides: Partial<CustomerOrderItemRow> = {}): CustomerOrderItemRo
 describe('provisional customer cashback estimates', () => {
   it('calculates the configured 30 percent share exactly without binary floating point', () => {
     expect(multiplyExactDecimalByBasisPoints('0.25', 3000)).toBe('0.075')
+    expect(multiplyExactDecimalByBasisPoints('1.00', 3000)).toBe('0.3')
+    expect(multiplyExactDecimalByBasisPoints('10.00', 3000)).toBe('3')
+    expect(multiplyExactDecimalByBasisPoints('0.01', 3000)).toBe('0.003')
     expect(multiplyExactDecimalByBasisPoints('9007199254740993.123456789012', 3000))
       .toBe('2702159776422297.9370370367036')
     const source = readFileSync('src/history/service.ts', 'utf8')
@@ -33,6 +37,12 @@ describe('provisional customer cashback estimates', () => {
 
   it('shows an estimate for provider-backed Payment Completed while keeping authoritative amount absent', () => {
     expect(customerOrderItem(row())).toEqual({ status: 'pending', estimatedAmount: '0.075' })
+  })
+
+  it('keeps the provider-reported amount separate from provisional customer earnings', () => {
+    expect(customerOrderItem(row({ providerReportedAmount: '3.58' }))).toEqual({
+      status: 'pending', estimatedAmount: '0.075', providerReportedAmount: '3.58',
+    })
   })
 
   it('aggregates multiple child estimates once with exact decimal arithmetic', () => {

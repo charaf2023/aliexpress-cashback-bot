@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { normalizeExactDecimalResult } from '../../src/cashback/balance'
+import { multiplyExactDecimalByBasisPoints } from '../../src/history/service'
 import { providerSupportedCountryCodes } from '../../src/countries/catalog'
 import { describeWithdrawalProcessingEligibility, describeWithdrawalRejectionEligibility } from './withdrawal-read-model'
 import {
@@ -129,7 +130,11 @@ export function mapOrderRow(row: Record<string, unknown>) {
     availableUsd: decimal(row.available_usd),
     reservedUsd: decimal(row.reserved_usd),
     paidUsd: decimal(row.paid_usd),
-    providerStatuses: row.provider_statuses === null ? [] : String(row.provider_statuses).split(', '),
+    providerAmountUsd: row.provider_amount_usd == null ? null : decimal(row.provider_amount_usd),
+    providerEstimatedCommissionUsd: row.provider_estimated_commission_usd == null ? null : decimal(row.provider_estimated_commission_usd),
+    estimatedCustomerCashbackUsd: row.estimated_customer_cashback_usd == null ? null : decimal(row.estimated_customer_cashback_usd),
+    commissionRates: row.commission_rates == null ? [] : String(row.commission_rates).split(', '),
+    providerStatuses: row.provider_statuses == null ? [] : String(row.provider_statuses).split(', '),
     lastSyncedAt: iso(row.last_synced_at),
     financiallyLocked: bool(row.financially_locked ?? false),
     needsReview: bool(row.needs_review ?? false),
@@ -191,6 +196,8 @@ export async function listOrders(input: PageInput, env: AdminReadEnv): Promise<P
   const result = await db.execute<Record<string, unknown>>(sql`
     select c.order_id, c.status, c.claimed_at, u.telegram_user_id,
       ao.affiliate_order_count, ao.provider_statuses, ao.last_synced_at,
+      ao.provider_amount_usd, ao.provider_estimated_commission_usd,
+      ao.estimated_customer_cashback_usd, ao.commission_rates,
       item.item_count, item.pending_usd, item.waiting_usd, item.available_usd,
       item.reserved_usd, item.paid_usd, item.financially_locked, item.needs_review
     from cashback_claims c
@@ -198,8 +205,16 @@ export async function listOrders(input: PageInput, env: AdminReadEnv): Promise<P
     cross join lateral (
       select count(*)::int as affiliate_order_count,
         string_agg(distinct order_status, ', ' order by order_status) as provider_statuses,
-        max(last_synced_at) as last_synced_at
-      from affiliate_orders where order_id = c.order_id
+        max(last_synced_at) as last_synced_at,
+        sum(ao.paid_amount) filter (where ao.settled_currency='USD')::text as provider_amount_usd,
+        sum(ao.estimated_paid_commission) filter (where ao.settled_currency='USD')::text as provider_estimated_commission_usd,
+        sum(ao.estimated_paid_commission * ci.customer_share_bps / 10000)
+          filter (where ao.settled_currency='USD' and ao.order_status in ('Payment Completed','Buyer Confirmed Receipt') and ci.state='pending')::text
+          as estimated_customer_cashback_usd,
+        string_agg(distinct ao.commission_rate, ', ' order by ao.commission_rate) as commission_rates
+      from affiliate_orders ao
+      left join cashback_items ci on ci.sub_order_id=ao.sub_order_id and ci.claim_id=c.id
+      where ao.order_id = c.order_id
     ) ao
     cross join lateral (
       select count(*)::int as item_count,
@@ -249,6 +264,10 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
       ci.created_at as item_created_at, ci.updated_at as item_updated_at,
       ao.order_id as provider_parent_order_id, ao.order_status, ao.first_seen_at,
       ao.last_synced_at, ao.tracking_id, ao.ship_to_country,
+      ao.settled_currency as provider_currency, ao.paid_amount::text as provider_amount,
+      ao.estimated_paid_commission::text as provider_estimated_commission,
+      ao.commission_rate, ao.estimated_finished_commission::text as provider_settled_commission,
+      ao.completed_settlement_time,
       fb.id as funding_batch_id, fb.status as funding_status,
       wr.id as withdrawal_id, wr.status as withdrawal_status,
       case when ci.state in ('available','reserved_for_withdrawal','paid') then 'committed'
@@ -297,6 +316,16 @@ export async function getOrderDetail(orderId: string, env: AdminReadEnv) {
       amount: row.cashback_amount === null ? null : decimal(row.cashback_amount),
       sourceCurrency: row.source_currency === null ? null : String(row.source_currency),
       aliExpressStatus: row.order_status === null ? null : String(row.order_status),
+      providerCurrency: row.provider_currency === null ? null : String(row.provider_currency),
+      providerAmount: row.provider_amount === null ? null : decimal(row.provider_amount),
+      providerEstimatedCommission: row.provider_estimated_commission === null ? null : decimal(row.provider_estimated_commission),
+      estimatedCustomerCashback: row.provider_estimated_commission === null || row.provider_currency !== 'USD'
+        || row.state !== 'pending' || !['Payment Completed','Buyer Confirmed Receipt'].includes(String(row.order_status))
+        ? null : compactDecimal(multiplyExactDecimalByBasisPoints(decimal(row.provider_estimated_commission), count(row.customer_share_bps))),
+      customerShareBps: count(row.customer_share_bps),
+      commissionRate: row.commission_rate === null ? null : String(row.commission_rate),
+      providerSettledCommission: row.provider_settled_commission === null ? null : decimal(row.provider_settled_commission),
+      completedSettlementAt: iso(row.completed_settlement_time),
       parentOrderId: row.provider_parent_order_id === null ? null : String(row.provider_parent_order_id),
       firstSeenAt: iso(row.first_seen_at), lastSyncedAt: iso(row.last_synced_at),
       fundingState: row.funding_status === null ? null : String(row.funding_status),

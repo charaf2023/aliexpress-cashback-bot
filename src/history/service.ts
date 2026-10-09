@@ -102,6 +102,7 @@ function itemState(state: string): CustomerOrderItem['status'] {
 export function summaryForItems(items: readonly CustomerOrderItem[]) {
   const summary: CustomerOrderHistoryItem['summary'] = {}
   for (const item of items) {
+    if (item.providerReportedAmount) summary.providerReportedAmount = addDecimals(summary.providerReportedAmount, item.providerReportedAmount)
     if (item.estimatedAmount) summary.estimated = addDecimals(summary.estimated, item.estimatedAmount)
     if (!item.amount) continue
     if (item.status === 'pending') summary.pending = addDecimals(summary.pending, item.amount)
@@ -121,6 +122,7 @@ export interface CustomerOrderItemRow {
   customerShareBps: number
   providerStatus: string
   providerEstimatedCommission: string | null
+  providerReportedAmount: string | null
   providerCurrency: string | null
 }
 
@@ -130,12 +132,16 @@ export function customerOrderItem(row: CustomerOrderItemRow): CustomerOrderItem 
   const providerEstimate = row.providerCurrency === 'USD'
     ? normalizeDecimal(row.providerEstimatedCommission)
     : undefined
+  const providerReportedAmount = row.providerCurrency === 'USD'
+    ? normalizeDecimal(row.providerReportedAmount)
+    : undefined
   const estimatedAmount = row.state === 'pending'
     && ['Payment Completed', 'Buyer Confirmed Receipt'].includes(row.providerStatus)
     && providerEstimate !== undefined
       ? multiplyExactDecimalByBasisPoints(providerEstimate, row.customerShareBps)
       : undefined
-  return { status, ...(amount ? { amount } : {}), ...(estimatedAmount ? { estimatedAmount } : {}) }
+  return { status, ...(amount ? { amount } : {}), ...(estimatedAmount ? { estimatedAmount } : {}),
+    ...(providerReportedAmount ? { providerReportedAmount } : {}) }
 }
 
 export function parentStatus(claimStatus: string, items: readonly CustomerOrderItem[]): CustomerOrderHistoryItem['status'] {
@@ -156,6 +162,7 @@ const customerItemSelection = {
   customerShareBps: cashbackItems.customerShareBps,
   providerStatus: affiliateOrders.orderStatus,
   providerEstimatedCommission: affiliateOrders.estimatedPaidCommission,
+  providerReportedAmount: affiliateOrders.paidAmount,
   providerCurrency: affiliateOrders.settledCurrency,
 }
 

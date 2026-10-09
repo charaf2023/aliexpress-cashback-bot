@@ -1,9 +1,8 @@
 import {
   getAffiliateOrderDetails,
-  getAffiliateOrdersByIds,
   type AffiliateOrderGetResponse,
 } from '../../src/aliexpress/affiliate-orders'
-import { AliExpressClientError, type AliExpressEnv } from '../../src/aliexpress/client'
+import { AliExpressClientError } from '../../src/aliexpress/client'
 import { getCashbackBusinessConfig, type CashbackBusinessEnv } from '../../src/cashback/config'
 import { normalizeAffiliateOrderObservation } from '../../src/orders/sync'
 import type { NewAffiliateOrder } from '../../src/db/schema'
@@ -18,9 +17,14 @@ import {
 } from './order-resync-action'
 import type { AdminActionDatabaseEnv } from './action-db'
 
-export type OrderResyncEnv = AdminActionDatabaseEnv & AliExpressEnv & CashbackBusinessEnv & {
+interface MainWorkerProviderBinding {
+  fetchAliExpressOrderById(orderId: string): Promise<AffiliateOrderGetResponse>
+}
+
+export type OrderResyncEnv = AdminActionDatabaseEnv & CashbackBusinessEnv & {
   ALIEXPRESS_TRACKING_ID?: string
   ALIEXPRESS_SHIP_TO_COUNTRY?: string
+  MAIN_WORKER: MainWorkerProviderBinding
 }
 
 export interface OrderResyncRequestBody {
@@ -37,16 +41,23 @@ export interface OrderResyncResult extends Partial<Omit<CompletedOrderResync, 'r
 
 interface Dependencies {
   prepare: typeof prepareOrderResync
-  fetchOrder: typeof getAffiliateOrdersByIds
+  fetchOrder: (env: OrderResyncEnv, orderId: string) => Promise<{ data: AffiliateOrderGetResponse }>
   complete: typeof completeOrderResync
   fail: typeof completeOrderResyncFailure
   getBusinessConfig: typeof getCashbackBusinessConfig
   now: () => Date
 }
 
+export async function fetchOrderThroughMainWorker(
+  env: OrderResyncEnv,
+  orderId: string,
+): Promise<{ data: AffiliateOrderGetResponse }> {
+  return { data: await env.MAIN_WORKER.fetchAliExpressOrderById(orderId) }
+}
+
 const defaults: Dependencies = {
   prepare: prepareOrderResync,
-  fetchOrder: getAffiliateOrdersByIds,
+  fetchOrder: fetchOrderThroughMainWorker,
   complete: completeOrderResync,
   fail: completeOrderResyncFailure,
   getBusinessConfig: getCashbackBusinessConfig,

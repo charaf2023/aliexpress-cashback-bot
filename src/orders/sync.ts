@@ -186,6 +186,24 @@ function optionalDecimal(value: unknown): string | null {
   return decimalValue
 }
 
+function minorIntegerToMajor(value: number): string {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error('AliExpress monetary minor units must be a safe non-negative integer.')
+  }
+  const digits = BigInt(value).toString().padStart(3, '0')
+  return `${digits.slice(0, -2)}.${digits.slice(-2)}`
+    .replace(/0+$/, '')
+    .replace(/\.$/, '') || '0'
+}
+
+// The live AliExpress order API emits monetary JSON numbers as minor currency
+// units. Exact decimal strings are already normalized major-unit observations
+// used by reconciliation/import boundaries and must not be scaled again.
+export function optionalProviderMoney(value: unknown): string | null {
+  if (typeof value === 'number') return minorIntegerToMajor(value)
+  return optionalDecimal(value)
+}
+
 export function normalizeAffiliateOrderObservation(
   order: AliExpressAffiliateOrder,
   lastSyncedAt: Date,
@@ -201,15 +219,15 @@ export function normalizeAffiliateOrderObservation(
     productTitle: optionalString(order.product_title),
     productCount: optionalInteger(order.product_count),
     settledCurrency: optionalString(order.settled_currency),
-    paidAmount: optionalDecimal(order.paid_amount),
+    paidAmount: optionalProviderMoney(order.paid_amount),
     commissionRate: optionalString(order.commission_rate),
-    estimatedPaidCommission: optionalDecimal(
+    estimatedPaidCommission: optionalProviderMoney(
       order.estimated_paid_commission,
     ),
-    estimatedFinishedCommission: optionalDecimal(
+    estimatedFinishedCommission: optionalProviderMoney(
       order.estimated_finished_commission,
     ),
-    finishedAmount: optionalDecimal(order.finished_amount),
+    finishedAmount: optionalProviderMoney(order.finished_amount),
     paidTime: optionalString(order.paid_time),
     finishedTime: optionalString(order.finished_time),
     completedSettlementTime: optionalString(

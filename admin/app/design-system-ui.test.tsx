@@ -77,4 +77,13 @@ describe('unified Admin design system',()=>{
     const source=readFileSync('admin/app/AdminApp.tsx','utf8')
     for(const route of ['operations','orders/:orderId','funding/:id','withdrawals/:id','financial-reconciliation/:id','users/:id','notifications/:id','analytics','settings'])expect(source).toContain(`path="/${route}"`)
   })
+
+  it('uses the same semantic order-status colors as the customer experience',()=>{
+    const source=readFileSync('admin/app/AdminApp.tsx','utf8')
+    expect(source).toContain("if(normalized==='awaiting_order')return 'amber'")
+    expect(source).toContain("if(normalized==='pending')return 'blue'")
+    expect(source).toContain("if(normalized==='settled_waiting_withdrawal')return 'purple'")
+    expect(source).toContain("if(['available','paid'].includes(normalized))return 'green'")
+    expect(source).toContain("if(['cancelled','reversed'].includes(normalized))return 'red'")
+  })
 })

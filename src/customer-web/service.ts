@@ -54,6 +54,7 @@ export interface CustomerWebOrderItem {
   status: Exclude<CustomerSafeOrderStatus, 'mixed'>
   amountUsd?: string
   estimatedAmountUsd?: string
+  providerReportedAmountUsd?: string
 }
 
 export interface CustomerWebOrder {
@@ -64,6 +65,7 @@ export interface CustomerWebOrder {
   status: CustomerSafeOrderStatus
   items: CustomerWebOrderItem[]
   summary: {
+    providerReportedAmountUsd?: string
     estimatedUsd?: string
     confirmedPendingUsd?: string
     availableUsd?: string
@@ -176,9 +178,11 @@ function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
       status: safeOrderStatus(item.status) as Exclude<CustomerSafeOrderStatus, 'mixed'>,
       ...(item.amount ? { amountUsd: item.amount } : {}),
       ...(item.estimatedAmount ? { estimatedAmountUsd: item.estimatedAmount } : {}),
+      ...(item.providerReportedAmount ? { providerReportedAmountUsd: item.providerReportedAmount } : {}),
     })),
     summary: {
       ...(summary.estimated ? { estimatedUsd: summary.estimated } : {}),
+      ...(summary.providerReportedAmount ? { providerReportedAmountUsd: summary.providerReportedAmount } : {}),
       ...(confirmedPendingParts.length ? { confirmedPendingUsd: addExactDecimals(...confirmedPendingParts) } : {}),
       ...(summary.available ? { availableUsd: summary.available } : {}),
       ...(summary.reserved ? { withdrawalInProgressUsd: summary.reserved } : {}),

@@ -207,16 +207,39 @@ describe('Cashly authenticated customer web app', () => {
     const html = renderCustomerAppPage('/app/orders', locale, {
       items: [{
         merchant: 'AliExpress', reference: '3076988276117995', date: '08 Oct 2026', status: 'tracking',
-        items: [{ status: 'tracking', estimatedAmountUsd: '0.075' }],
-        summary: { estimatedUsd: '0.075' },
+        items: [{ status: 'tracking', estimatedAmountUsd: '0.075', providerReportedAmountUsd: '3.58' }],
+        summary: { estimatedUsd: '0.075', providerReportedAmountUsd: '3.58' },
       }],
       page: 1, totalPages: 1, total: 1,
     })
     expect(html).toContain(appText(locale, 'estimatedCashbackTitle'))
     expect(html).toContain(appText(locale, 'estimatedCashbackBody'))
+    expect(html.match(/class="customer-order-estimate"/g)).toHaveLength(1)
+    expect(html).toContain(appText(locale, 'aliExpressReportedAmount'))
+    expect(html).toContain(appText(locale, 'estimatedEarning'))
+    expect(html).toContain('$3.58')
     expect(html).toContain('$0.08')
+    expect(html).not.toContain('$7.50')
     expect(html).toContain('customer-order-estimate')
     expect(html).not.toContain('sub_order_id')
+  })
+
+  it('shows no invented provider amount or estimate for an awaiting order', () => {
+    const html = renderCustomerAppPage('/app/orders', 'en', {
+      items: [{ merchant: 'AliExpress', reference: '3076988276119876', date: '08 Oct 2026', status: 'awaiting_order', items: [], summary: {} }],
+      page: 1, totalPages: 1, total: 1,
+    })
+    expect(html).toContain('AliExpress reported amount')
+    expect(html).toContain('Estimated earning')
+    expect(html).not.toMatch(/\$0\.00|\$7\.50/)
+  })
+
+  it('uses the approved semantic status colors for the customer order lifecycle', () => {
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(css).toMatch(/\.customer-status-awaiting_order\s*\{[^}]*#ffd889/)
+    expect(css).toMatch(/\.customer-status-waiting_for_funding\s*\{[^}]*#e0c5ff/)
+    expect(css).toMatch(/\.customer-status-available, \.customer-status-paid\s*\{[^}]*#8fffc8/)
+    expect(css).toMatch(/\.customer-status-not_eligible[^\{]*\{[^}]*#ff9aad/)
   })
 
   it('keeps full parent IDs with identical suffixes distinguishable and mobile-safe', () => {

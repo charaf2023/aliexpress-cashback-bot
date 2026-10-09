@@ -8,7 +8,7 @@ vi.mock('./reconciliation', () => ({
   reconcileNormalizedParentOrders: (...args: unknown[]) => reconcile(...args),
 }))
 
-import { syncAffiliateOrderQueries } from './sync'
+import { optionalProviderMoney, syncAffiliateOrderQueries } from './sync'
 
 const env = {
   DATABASE_URL: 'unused', ALIEXPRESS_APP_KEY: 'key', ALIEXPRESS_APP_SECRET: 'secret',
@@ -24,6 +24,29 @@ beforeEach(() => {
 })
 
 describe('scheduled order synchronization shared reconciliation integration', () => {
+  it('normalizes live numeric provider money from minor units without rescaling decimal strings', () => {
+    expect(optionalProviderMoney(25)).toBe('0.25')
+    expect(optionalProviderMoney(358)).toBe('3.58')
+    expect(optionalProviderMoney(1)).toBe('0.01')
+    expect(optionalProviderMoney('0.25')).toBe('0.25')
+    expect(optionalProviderMoney('10.00')).toBe('10.00')
+    expect(() => optionalProviderMoney(0.25)).toThrow(/minor units/)
+  })
+
+  it('normalizes live numeric provider economics before reconciliation', async () => {
+    const listOrders = vi.fn().mockResolvedValue({ httpStatus:200,data:{
+      aliexpress_affiliate_order_list_response:{resp_result:{resp_code:200,result:{total_page_no:1,orders:{order:[{
+        order_id:'PARENT-1',sub_order_id:'SUB-1',tracking_id:'bot',ship_to_country:'DZ',
+        order_status:'Payment Completed',settled_currency:'USD',paid_amount:358,
+        estimated_paid_commission:25,
+      }]}}}},
+    }})
+    await syncAffiliateOrderQueries(env,[{status:'Payment Completed',timeType:'Payment Completed Time',lookbackHours:24}],{listOrders})
+    expect(reconcile.mock.calls[0][1][0]).toMatchObject({
+      paidAmount:'3.58', estimatedPaidCommission:'0.25',
+    })
+  })
+
   it('fetches first, then sends one normalized parent observation to the trusted boundary', async () => {
     const listOrders = vi.fn().mockResolvedValue({ httpStatus:200,data:{
       aliexpress_affiliate_order_list_response:{resp_result:{resp_code:200,result:{total_page_no:1,orders:{order:[{

@@ -1,5 +1,6 @@
 import { Hono, type MiddlewareHandler } from 'hono'
 import { WorkerEntrypoint } from 'cloudflare:workers'
+import { getAffiliateOrdersByIds, type AffiliateOrderGetResponse } from './aliexpress/affiliate-orders'
 import {
   type OrderSyncJobEnv,
 } from './jobs/scheduled'
@@ -337,6 +338,11 @@ async function executeScheduledOrderSync(
 }
 
 export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
+  async fetchAliExpressOrderById(orderId: string): Promise<AffiliateOrderGetResponse> {
+    if (!/^\d{10,30}$/.test(orderId)) throw new Error('Invalid parent order identifier.')
+    return (await getAffiliateOrdersByIds(this.env, orderId)).data
+  }
+
   syncNow(): ReturnType<typeof runFullAliExpressSync> {
     if (!this.env.ALIEXPRESS_PROVIDER_CONTROLLER) {
       return Promise.resolve({ status: 'failed', summaries: [] })

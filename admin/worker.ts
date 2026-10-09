@@ -51,6 +51,7 @@ import {
 } from './server/read-service'
 
 interface MainWorkerSyncBinding {
+  fetchAliExpressOrderById(orderId: string): Promise<import('../src/aliexpress/affiliate-orders').AffiliateOrderGetResponse>
   syncNow(): Promise<{
     status:'completed'|'already_running'|'failed'
     summaries:Array<{

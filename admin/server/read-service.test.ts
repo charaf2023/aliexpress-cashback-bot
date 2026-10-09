@@ -75,12 +75,20 @@ describe('admin read service safety', () => {
       available_usd: '3',
       reserved_usd: '4.00000001',
       paid_usd: '5',
+      provider_amount_usd: '3.58',
+      provider_estimated_commission_usd: '0.25',
+      estimated_customer_cashback_usd: '0.075',
+      commission_rates: '7.00%',
     })).toMatchObject({
       pendingUsd: '1.2000',
       waitingFundingUsd: '2.3456789',
       availableUsd: '3',
       reservedUsd: '4.00000001',
       paidUsd: '5',
+      providerAmountUsd: '3.58',
+      providerEstimatedCommissionUsd: '0.25',
+      estimatedCustomerCashbackUsd: '0.075',
+      commissionRates: ['7.00%'],
     })
   })
 

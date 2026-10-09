@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AliExpressClientError } from '../../src/aliexpress/client'
-import { parseOrderResyncBody, resyncKnownOrder } from './order-resync'
+import { fetchOrderThroughMainWorker, parseOrderResyncBody, resyncKnownOrder } from './order-resync'
 
 const observedAt = new Date('2026-09-29T10:00:00.000Z')
 const env = {
   ADMIN_ACTIONS_DATABASE_URL: 'unused', ALIEXPRESS_APP_KEY: 'unused',
   ALIEXPRESS_APP_SECRET: 'unused', ALIEXPRESS_TRACKING_ID: 'bot',
   ALIEXPRESS_SHIP_TO_COUNTRY: 'DZ',
+  MAIN_WORKER: { fetchAliExpressOrderById: vi.fn() },
 }
 const providerOrder = (overrides: Record<string, unknown> = {}) => ({
   sub_order_id: '123456789012', order_id: '987654321098', tracking_id: 'bot',
@@ -64,6 +65,15 @@ describe('single-order resync service', () => {
       customerShareBps:3000, responseHash:expect.stringMatching(/^[0-9a-f]{64}$/),
       orders:[expect.objectContaining({ orderId:input.orderId, paidAmount:'10.27' })],
     }), env)
+  })
+
+  it('uses the Main Worker provider binding in the default production path', async () => {
+    const mainWorker = vi.fn().mockResolvedValue(response().data)
+    const defaultEnv = { ...env, MAIN_WORKER: { fetchAliExpressOrderById: mainWorker } }
+    const result = await fetchOrderThroughMainWorker(defaultEnv, input.orderId)
+    expect(result).toEqual({ data: response().data })
+    expect(mainWorker).toHaveBeenCalledOnce()
+    expect(mainWorker).toHaveBeenCalledWith(input.orderId)
   })
 
   it('normalizes multiple sub-orders deterministically', async () => {
