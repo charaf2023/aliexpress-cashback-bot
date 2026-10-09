@@ -4,6 +4,11 @@ import {
 } from '../auth/http'
 import type { CustomerAuthEnv } from '../auth/config'
 import {
+  applicationRateLimitResponse,
+  applyApplicationRateLimit,
+  type PhaseARateLimitEnv,
+} from '../abuse/rate-limit'
+import {
   getCustomerWebAccount,
   getCustomerWebCashback,
   getCustomerWebDashboard,
@@ -13,7 +18,7 @@ import {
   type CustomerWebServiceDependencies,
 } from './service'
 
-export type CustomerWebHttpEnv = CustomerAuthEnv & CustomerWebEnv
+export type CustomerWebHttpEnv = CustomerAuthEnv & CustomerWebEnv & PhaseARateLimitEnv
 
 export interface CustomerWebHttpDependencies {
   resolveSession(request: Request, env: CustomerWebHttpEnv): Promise<CustomerSessionResolution>
@@ -72,6 +77,13 @@ async function handleCustomerRead(
   if (!resolution.ok) return sessionError(resolution)
 
   const { userId, locale } = resolution.session
+  const limited = await applyApplicationRateLimit({
+    category: 'customer_read',
+    subject: String(userId),
+    burst: env.CUSTOMER_READ_BURST_LIMITER,
+    minute: env.CUSTOMER_READ_MINUTE_LIMITER,
+  })
+  if (limited !== 'allowed') return applicationRateLimitResponse(limited)
   try {
     if (endpoint === 'orders') {
       const requested = pagination(request)

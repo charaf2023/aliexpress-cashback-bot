@@ -20,6 +20,25 @@
       }
     ]
   },
+  "ratelimits": [
+    { "name": "CUSTOMER_READ_BURST_LIMITER", "namespace_id": "10001", "simple": { "limit": 30, "period": 10 } },
+    { "name": "CUSTOMER_READ_MINUTE_LIMITER", "namespace_id": "10002", "simple": { "limit": 120, "period": 60 } },
+    { "name": "SHOP_BURST_LIMITER", "namespace_id": "10003", "simple": { "limit": 3, "period": 10 } },
+    { "name": "SHOP_MINUTE_LIMITER", "namespace_id": "10004", "simple": { "limit": 8, "period": 60 } },
+    { "name": "ORDER_CLAIM_BURST_LIMITER", "namespace_id": "10005", "simple": { "limit": 3, "period": 10 } },
+    { "name": "ORDER_CLAIM_MINUTE_LIMITER", "namespace_id": "10006", "simple": { "limit": 8, "period": 60 } },
+    { "name": "SUPPORT_CREATE_BURST_LIMITER", "namespace_id": "10007", "simple": { "limit": 2, "period": 10 } },
+    { "name": "SUPPORT_CREATE_MINUTE_LIMITER", "namespace_id": "10008", "simple": { "limit": 4, "period": 60 } },
+    { "name": "SUPPORT_REPLY_BURST_LIMITER", "namespace_id": "10009", "simple": { "limit": 5, "period": 10 } },
+    { "name": "SUPPORT_REPLY_MINUTE_LIMITER", "namespace_id": "10010", "simple": { "limit": 10, "period": 60 } },
+    { "name": "ACCOUNT_MUTATION_BURST_LIMITER", "namespace_id": "10011", "simple": { "limit": 4, "period": 10 } },
+    { "name": "ACCOUNT_MUTATION_MINUTE_LIMITER", "namespace_id": "10012", "simple": { "limit": 12, "period": 60 } },
+    { "name": "FINANCIAL_MUTATION_BURST_LIMITER", "namespace_id": "10013", "simple": { "limit": 2, "period": 10 } },
+    { "name": "FINANCIAL_MUTATION_MINUTE_LIMITER", "namespace_id": "10014", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LOGOUT_MINUTE_LIMITER", "namespace_id": "10015", "simple": { "limit": 5, "period": 60 } },
+    { "name": "IDENTITY_DECISION_BURST_LIMITER", "namespace_id": "10016", "simple": { "limit": 2, "period": 10 } },
+    { "name": "IDENTITY_DECISION_MINUTE_LIMITER", "namespace_id": "10017", "simple": { "limit": 5, "period": 60 } }
+  ],
   "exports": {
     "AliExpressProviderController": {
       "type": "durable-object",

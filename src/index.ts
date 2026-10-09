@@ -21,6 +21,7 @@ import {
   customerAuthCookieNames,
 } from './auth/http'
 import type { CustomerAuthEnv } from './auth/config'
+import type { PhaseARateLimitEnv } from './abuse/rate-limit'
 import {
   completeGoogleWebLogin,
   getConnectedProviders,
@@ -54,7 +55,7 @@ import {
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 
-type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & { ASSETS: Fetcher }
+type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & PhaseARateLimitEnv & { ASSETS: Fetcher }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
 

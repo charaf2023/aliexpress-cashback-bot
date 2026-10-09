@@ -3,9 +3,11 @@ import {
   type TelegramHandlerEnv,
 } from './handler'
 import type { TelegramUpdate } from './types'
+import { parseJsonObject, payloadTooLargeResponse, readBoundedBody } from '../http/bounded-body'
 
 const TELEGRAM_WEBHOOK_SECRET_HEADER =
   'X-Telegram-Bot-Api-Secret-Token'
+export const TELEGRAM_WEBHOOK_BODY_BYTE_CAP = 256 * 1024
 
 export interface TelegramWebhookEnv extends TelegramHandlerEnv {
   TELEGRAM_WEBHOOK_SECRET?: string
@@ -62,12 +64,13 @@ export async function handleTelegramWebhook(
     return Response.json({ ok: false }, { status: 401 })
   }
 
-  let body: unknown
-  try {
-    body = await request.json()
-  } catch {
+  let bounded
+  try { bounded = await readBoundedBody(request, TELEGRAM_WEBHOOK_BODY_BYTE_CAP) }
+  catch {
     return Response.json({ ok: false }, { status: 400 })
   }
+  if (!bounded.ok) return payloadTooLargeResponse()
+  const body: unknown = parseJsonObject(bounded.bytes)
 
   if (!isTelegramUpdate(body)) {
     return Response.json({ ok: false }, { status: 400 })

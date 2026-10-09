@@ -7,9 +7,16 @@ import { createCustomerIdentityStore, type CustomerIdentityStore, type PendingId
 import { authJson, clearHostCookie, configuredRequestOrigin, cookieValue, hostCookie,
   issueCustomerSessionRedirect, PENDING_IDENTITY_COOKIE, PENDING_IDENTITY_CSRF_COOKIE,
   PENDING_IDENTITY_SECONDS, resolveCustomerSession } from './http'
+import {
+  applicationRateLimitResponse,
+  applyApplicationRateLimit,
+  type PhaseARateLimitEnv,
+} from '../abuse/rate-limit'
+import { parseJsonObject, payloadTooLargeResponse, readBoundedBody } from '../http/bounded-body'
 
 const GOOGLE_FLOW_COOKIE = '__Host-cashly_oidc_google'
 const FLOW_SECONDS = 10 * 60
+export const IDENTITY_DECISION_BODY_BYTE_CAP = 1024
 
 type GoogleCallbackRejectionReason =
   | 'provider_error'
@@ -238,10 +245,22 @@ export async function postPendingIdentityDecision(request: Request, env: Custome
   if (request.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase() !== 'application/json') return authJson({ error: 'invalid_request' }, 415)
   const token = cookieValue(request, PENDING_IDENTITY_COOKIE)
   if (!token) return authJson({ error: 'invalid_or_expired_link' }, 400)
+  let bounded
+  try { bounded = await readBoundedBody(request, IDENTITY_DECISION_BODY_BYTE_CAP) }
+  catch { return authJson({ error: 'invalid_request' }, 400) }
+  if (!bounded.ok) return payloadTooLargeResponse()
   const d = deps(env, overrides); const tokenHash = await sha256Base64Url(token)
   const pending = await d.identityStore.getPending(tokenHash).catch(() => null)
   if (!pending || !pending.csrfHash || !(await pendingCsrfValid(request, pending.csrfHash))) return authJson({ error: 'invalid_csrf' }, 403)
-  const body = await request.json().catch(() => null) as { action?: unknown } | null
+  const limitEnv = env as CustomerAuthEnv & PhaseARateLimitEnv
+  const limited = await applyApplicationRateLimit({
+    category: 'identity_decision',
+    subject: await sha256Base64Url(String(pending.id)),
+    burst: limitEnv.IDENTITY_DECISION_BURST_LIMITER,
+    minute: limitEnv.IDENTITY_DECISION_MINUTE_LIMITER,
+  })
+  if (limited !== 'allowed') return applicationRateLimitResponse(limited)
+  const body = parseJsonObject(bounded.bytes) as { action?: unknown } | null
   if (body?.action === 'link_existing' && pending.provider === 'google') {
     return authJson({ location: '/auth/telegram/start?intent=link_pending' }, 200)
   }
@@ -263,6 +282,14 @@ export async function getConnectedProviders(request: Request, env: CustomerAuthE
   const d = deps(env, overrides)
   const session = await resolveCustomerSession(request, env, { store: d.authStore, now: d.now })
   if (!session.ok) return authJson({ error: session.error }, session.error === 'invalid_origin' ? 403 : session.error === 'unauthenticated' ? 401 : 503)
+  const limitEnv = env as CustomerAuthEnv & PhaseARateLimitEnv
+  const limited = await applyApplicationRateLimit({
+    category: 'customer_read',
+    subject: String(session.session.userId),
+    burst: limitEnv.CUSTOMER_READ_BURST_LIMITER,
+    minute: limitEnv.CUSTOMER_READ_MINUTE_LIMITER,
+  })
+  if (limited !== 'allowed') return applicationRateLimitResponse(limited)
   try {
     const connected = await d.identityStore.connectedProviders(session.session.userId)
     return authJson({ telegram: connected.includes('telegram'), google: connected.includes('google') }, 200)

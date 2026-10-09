@@ -8,9 +8,13 @@ import type { CustomerIdentityStore, IdentityProvider, PendingIdentityRecord, Ve
 import type { CustomerAuthStore, CustomerSessionRecord, OidcFlowClaimFailureReason, OidcFlowRecord } from './store'
 
 const origin='https://cashly.example'; const now=new Date('2026-10-06T12:00:00Z')
-const env:CustomerAuthEnv={ DATABASE_URL:'unused',CASHLY_WEB_ORIGIN:origin,
+const allow={limit:async()=>({success:true})}
+const env={ DATABASE_URL:'unused',CASHLY_WEB_ORIGIN:origin,
   GOOGLE_OIDC_CLIENT_ID:'cashly-web.apps.googleusercontent.com',GOOGLE_OIDC_CLIENT_SECRET:'development-secret-value',
-  GOOGLE_OIDC_CALLBACK_URL:`${origin}/auth/google/callback` }
+  GOOGLE_OIDC_CALLBACK_URL:`${origin}/auth/google/callback`,
+  CUSTOMER_READ_BURST_LIMITER:allow,CUSTOMER_READ_MINUTE_LIMITER:allow,
+  IDENTITY_DECISION_BURST_LIMITER:allow,IDENTITY_DECISION_MINUTE_LIMITER:allow,
+} as CustomerAuthEnv
 const state='s'.repeat(43), verifier='v'.repeat(43), nonce='n'.repeat(43), pending='p'.repeat(43), pendingCsrf='q'.repeat(43)
 
 class AuthStore implements CustomerAuthStore {
@@ -58,6 +62,8 @@ describe('Google auth and identity decision HTTP',()=>{
   let information:ReturnType<typeof vi.spyOn>
   beforeEach(()=>{auth=new AuthStore();identity=new IdentityStore();tokens=[state,verifier,nonce,pending,pendingCsrf,'t'.repeat(43),'c'.repeat(43)];deps={authStore:auth,identityStore:identity,
     now:()=>now,randomToken:()=>tokens.shift()!,exchangeCode:async()=> 'signed-id-token',verifyToken:async()=>({subject:'google-subject',email:'same@example.test',emailVerified:true})}
+    ;(env as CustomerAuthEnv & Record<string, unknown>).IDENTITY_DECISION_BURST_LIMITER=allow
+    ;(env as CustomerAuthEnv & Record<string, unknown>).IDENTITY_DECISION_MINUTE_LIMITER=allow
     warning=vi.spyOn(console,'warn').mockImplementation(()=>{});information=vi.spyOn(console,'log').mockImplementation(()=>{})})
   afterEach(()=>vi.restoreAllMocks())
   async function start(){return startGoogleWebLogin(new Request(`${origin}/auth/google/start?return_to=/app&locale=ar`),env,deps)}
@@ -149,6 +155,21 @@ describe('Google auth and identity decision HTTP',()=>{
     expect(response.status).toBe(303);expect(identity.created).toBe(1)
     expect(response.headers.get('location')).toBe(`${origin}/auth/onboarding/country`)
     expect([...auth.sessions.values()][0]?.userId).toBe(91)
+  })
+
+  it('caps decision bodies and rate-limits before consuming pending identity state',async()=>{
+    await start(); await callback()
+    const getPending=vi.spyOn(identity,'getPending')
+    const headers={origin,'content-type':'application/json','content-length':'1025','x-csrf-token':pendingCsrf,
+      cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`}
+    const oversized=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/decision`,{
+      method:'POST',headers,body:'{}'}),env,deps)
+    expect(oversized.status).toBe(413);expect(getPending).not.toHaveBeenCalled();expect(identity.created).toBe(0)
+
+    ;(env as CustomerAuthEnv & Record<string, unknown>).IDENTITY_DECISION_BURST_LIMITER={limit:async()=>({success:false})}
+    const denied=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/decision`,{method:'POST',headers:{origin,
+      'content-type':'application/json','x-csrf-token':pendingCsrf,cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`},body:JSON.stringify({action:'create_new'})}),env,deps)
+    expect(denied.status).toBe(429);expect(identity.created).toBe(0);expect(identity.pendingRecord).not.toBeNull();expect(auth.sessions.size).toBe(0)
   })
 
   it('rejects replay/state mismatch and never links by email',async()=>{

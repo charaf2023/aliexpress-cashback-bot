@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../auth/http', () => ({
+  configuredRequestOrigin: (request: Request, expectedOrigin: string) => new URL(request.url).origin === expectedOrigin,
   resolveCustomerMutation: mocks.resolveMutation,
   resolveCustomerSession: mocks.resolveSession,
 }))
@@ -40,19 +41,35 @@ import {
   postCustomerOrderClaim,
   postCustomerReplacement,
   postCustomerSupport,
+  postCustomerSupportReply,
   postCustomerWithdrawal,
 } from './actions-http'
 
 const origin = 'https://cashly.example'
-const env = { DATABASE_URL: 'unused', CASHLY_WEB_ORIGIN: origin } as never
+const allow = { limit: vi.fn(async () => ({ success: true })) }
+const env = {
+  DATABASE_URL: 'unused', CASHLY_WEB_ORIGIN: origin,
+  CUSTOMER_READ_BURST_LIMITER: allow, CUSTOMER_READ_MINUTE_LIMITER: allow,
+  SHOP_BURST_LIMITER: allow, SHOP_MINUTE_LIMITER: allow,
+  ORDER_CLAIM_BURST_LIMITER: allow, ORDER_CLAIM_MINUTE_LIMITER: allow,
+  SUPPORT_CREATE_BURST_LIMITER: allow, SUPPORT_CREATE_MINUTE_LIMITER: allow,
+  SUPPORT_REPLY_BURST_LIMITER: allow, SUPPORT_REPLY_MINUTE_LIMITER: allow,
+  ACCOUNT_MUTATION_BURST_LIMITER: allow, ACCOUNT_MUTATION_MINUTE_LIMITER: allow,
+  FINANCIAL_MUTATION_BURST_LIMITER: allow, FINANCIAL_MUTATION_MINUTE_LIMITER: allow,
+} as never
 const session = { ok: true, session: { userId: 71, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true } }
 const request = (path: string, body: object) => new Request(`${origin}${path}`, {
   method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
+const deny = { limit: vi.fn(async () => ({ success: false })) }
+function setLimiter(name: string, limiter = deny) { (env as Record<string, unknown>)[name] = limiter }
 
 describe('C2 customer action HTTP boundary', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    for (const key of Object.keys(env as object)) {
+      if (key.endsWith('_LIMITER')) setLimiter(key, allow)
+    }
     mocks.resolveMutation.mockResolvedValue(session)
     mocks.resolveSession.mockResolvedValue(session)
   })
@@ -62,6 +79,87 @@ describe('C2 customer action HTTP boundary', () => {
     const result = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
     expect(result.status).toBe(403)
     expect(mocks.shop).not.toHaveBeenCalled()
+  })
+
+  it('rejects declared and streamed oversized bodies before session or business work', async () => {
+    const declared = new Request(`${origin}/api/customer/orders`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json', 'content-length': '513' }, body: '{}',
+    })
+    expect((await postCustomerOrderClaim(declared, env)).status).toBe(413)
+    const streamed = new Request(`${origin}/api/customer/orders`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: 'x'.repeat(513),
+    })
+    expect((await postCustomerOrderClaim(streamed, env)).status).toBe(413)
+    expect(mocks.resolveMutation).not.toHaveBeenCalled()
+    expect(mocks.claim).not.toHaveBeenCalled()
+  })
+
+  it('accepts the byte boundary, then preserves JSON and domain validation', async () => {
+    const exact = new Request(`${origin}/api/customer/orders`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: ' '.repeat(512),
+    })
+    expect((await postCustomerOrderClaim(exact, env)).status).toBe(400)
+    expect(mocks.resolveMutation).toHaveBeenCalledOnce()
+    expect((await postCustomerOrderClaim(new Request(`${origin}/api/customer/orders`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: '{bad',
+    }), env)).status).toBe(400)
+    mocks.claim.mockRejectedValueOnce(new Error('invalid_order_id'))
+    expect((await postCustomerOrderClaim(request('/api/customer/orders', { orderId: '123' }), env)).status).toBe(422)
+    expect(mocks.claim).toHaveBeenCalledOnce()
+  })
+
+  it('returns 429 before Shop provider or Durable Object admission', async () => {
+    setLimiter('SHOP_BURST_LIMITER')
+    const result = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
+    expect(result.status).toBe(429)
+    expect(await result.json()).toEqual({ error: 'rate_limited' })
+    expect(result.headers.get('cache-control')).toBe('no-store')
+    expect(mocks.shop).not.toHaveBeenCalled()
+  })
+
+  it('fails closed before business work when a limiter binding is unavailable', async () => {
+    setLimiter('SHOP_BURST_LIMITER', { limit: vi.fn(async () => { throw new Error('binding failed') }) })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const result = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
+    expect(result.status).toBe(503)
+    expect(await result.json()).toEqual({ error: 'unavailable' })
+    expect(mocks.shop).not.toHaveBeenCalled()
+    expect(JSON.stringify(log.mock.calls)).not.toContain('71')
+    expect(JSON.stringify(log.mock.calls)).not.toContain('binding failed')
+    log.mockRestore()
+  })
+
+  it('returns 429 before every protected write service or outbox path', async () => {
+    setLimiter('ORDER_CLAIM_BURST_LIMITER')
+    expect((await postCustomerOrderClaim(request('/api/customer/orders', { orderId: '12345678901234567890' }), env)).status).toBe(429)
+    expect(mocks.claim).not.toHaveBeenCalled()
+
+    setLimiter('SUPPORT_CREATE_BURST_LIMITER')
+    expect((await postCustomerSupport(request('/api/customer/support', { category: 'order', message: 'Help', idempotencyKey: 'support_key_1234' }), env)).status).toBe(429)
+    expect(mocks.createSupport).not.toHaveBeenCalled()
+
+    setLimiter('SUPPORT_REPLY_BURST_LIMITER')
+    expect((await postCustomerSupportReply(request('/api/customer/support/ref/messages', { message: 'Help', idempotencyKey: 'support_key_1234' }), 'ref', env)).status).toBe(429)
+    expect(mocks.replySupport).not.toHaveBeenCalled()
+
+    setLimiter('FINANCIAL_MUTATION_BURST_LIMITER')
+    expect((await postCustomerWithdrawal(request('/api/customer/withdrawals', {
+      expectedAmountUsd: '5.00', allocations: [], idempotencyKey: 'request_key_123456', confirmed: true,
+    }), env)).status).toBe(429)
+    expect(mocks.withdrawal).not.toHaveBeenCalled()
+    const replacementReference = '123e4567-e89b-42d3-a456-426614174000'
+    expect((await postCustomerReplacement(request(`/api/customer/replacements/${replacementReference}`, {
+      paymentMethodId: 2, destinationType: 'usdt_wallet',
+      destinationData: { walletAddress: 'wallet123', walletNetwork: 'TRC20' },
+      idempotencyKey: 'replacement_key_1234', confirmed: true,
+    }), replacementReference, env)).status).toBe(429)
+    expect(mocks.replacement).not.toHaveBeenCalled()
+
+    setLimiter('ACCOUNT_MUTATION_BURST_LIMITER')
+    expect((await postCustomerCountry(request('/api/customer/country', { countryCode: 'FR' }), env)).status).toBe(429)
+    expect((await postCustomerLocale(request('/api/customer/locale', { locale: 'fr' }), env)).status).toBe(429)
+    expect(mocks.updateCountry).not.toHaveBeenCalled()
+    expect(mocks.locale).not.toHaveBeenCalled()
   })
 
   it('derives tracked-shopping customer authority only from the session', async () => {

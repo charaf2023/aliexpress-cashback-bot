@@ -289,8 +289,8 @@ function renderSupportDetail(locale: PublicLocale, data: CustomerSupportDetailRe
   return `${pageHeading(appText(locale, `category_${data.ticket.category}` as CustomerAppTextKey), supportStatus(locale, data.ticket.status))}<section class="customer-conversation customer-neon-card"><div class="customer-messages">${messages}</div>${reply}<div data-support-result aria-live="polite"></div></section>`
 }
 
-function renderError(locale: PublicLocale, route: CustomerAppRoute): string {
-  return shell(locale, route, `<div class="customer-error customer-neon-card" role="alert"><h1>${appText(locale, 'loadError')}</h1><button class="customer-button customer-button--primary" type="button" data-customer-retry>${appText(locale, 'retry')}</button></div>`)
+function renderError(locale: PublicLocale, route: CustomerAppRoute, message: CustomerAppTextKey = 'loadError'): string {
+  return shell(locale, route, `<div class="customer-error customer-neon-card" role="alert"><h1>${appText(locale, message)}</h1><button class="customer-button customer-button--primary" type="button" data-customer-retry>${appText(locale, 'retry')}</button></div>`)
 }
 
 function zeroBalance() {
@@ -402,7 +402,9 @@ export async function initializeIdentityDecision(root: HTMLElement): Promise<voi
     const data = await response.json().catch(() => null) as { location?: string } | null
     if (response.ok && data?.location) { location.assign(data.location); return }
     const result = root.querySelector<HTMLElement>('[data-identity-result]')
-    if (result) result.textContent = appText(locale, 'identityConflict')
+    if (result) result.textContent = response.status === 429
+      ? appText(locale, 'rateLimited')
+      : appText(locale, 'identityConflict')
     button.disabled = false
   }))
 }
@@ -429,6 +431,10 @@ export function renderShopOffers(locale: PublicLocale, offers: CustomerShopOffer
       return `<article class="customer-shop-offer"><strong>${escapeHtml(offer.label || `${appText(locale, 'popupTitle')} ${index + 1}`)}</strong><p dir="ltr">${safeUrl}</p><div class="customer-shop-offer-actions"><button class="customer-button customer-button--ghost" type="button" data-copy-shop-url="${safeUrl}">${appText(locale, 'copyOffer')}</button><a class="customer-button customer-button--primary" href="${safeUrl}" target="_blank" rel="noopener noreferrer">${appText(locale, 'openOffer')}</a></div></article>`
     } catch { return '' }
   }).join('')
+}
+
+function actionFailureText(locale: PublicLocale, response: Response, fallback: Parameters<typeof appText>[1] = 'actionError'): string {
+  return appText(locale, response.status === 429 ? 'rateLimited' : fallback)
 }
 
 export function closeShopResultPopup(popup: HTMLElement, returnFocus?: Pick<HTMLElement, 'focus'>): void {
@@ -462,7 +468,9 @@ export async function submitCustomerShopLink(input: {
     const response = await request('/api/customer/shop', { productUrl })
     if (!response.ok) {
       const error = await response.json().catch(() => null) as { error?: string } | null
-      feedback.textContent = error?.error === 'destination_required'
+      feedback.textContent = response.status === 429
+        ? appText(locale, 'rateLimited')
+        : error?.error === 'destination_required'
         ? appText(locale, 'destinationRequired')
         : error?.error === 'destination_unavailable'
           ? appText(locale, 'destinationUnavailable')
@@ -509,7 +517,14 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
     if (!csrf) { rerender(); return }
     const result = await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf }, body: '{}' })
     if (result.ok) location.assign('/')
-    else rerender()
+    else if (result.status === 429) {
+      const existing = root.querySelector<HTMLElement>('[data-rate-limit-message]')
+      if (existing) existing.textContent = appText(locale, 'rateLimited')
+      else root.querySelector<HTMLElement>('.customer-main')?.insertAdjacentHTML(
+        'afterbegin',
+        `<p class="customer-result" data-rate-limit-message role="alert">${appText(locale, 'rateLimited')}</p>`,
+      )
+    } else rerender()
   }))
   root.querySelector<HTMLElement>('[data-customer-retry]')?.addEventListener('click', rerender)
   root.querySelector<HTMLAnchorElement>('[data-customer-login][aria-disabled="true"]')?.addEventListener('click', (event) => event.preventDefault())
@@ -582,7 +597,8 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       if (!result) return
       if (!response.ok) {
         const data = await response.json().catch(() => null) as { error?: string } | null
-        result.textContent = data?.error === 'invalid_order_id' ? appText(locale, 'invalidOrderId')
+        result.textContent = response.status === 429 ? appText(locale, 'rateLimited')
+          : data?.error === 'invalid_order_id' ? appText(locale, 'invalidOrderId')
           : data?.error === 'already_claimed' ? appText(locale, 'orderClaimConflict')
             : appText(locale, 'actionError')
         form.dataset.submitting = 'false'
@@ -636,7 +652,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
         if (successful) {
           if (result) result.textContent = appText(locale, 'withdrawalSuccess')
           window.setTimeout(rerender, 700)
-        } else if (result) result.textContent = appText(locale, 'actionError')
+        } else if (result) result.textContent = actionFailureText(locale, response)
       } catch {
         if (result) result.textContent = appText(locale, 'actionError')
       } finally {
@@ -673,7 +689,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
           if (result) result.textContent = appText(locale, 'replacementSuccess')
           window.setTimeout(rerender, 700)
         } else if (result) result.textContent = response.status === 409
-          ? appText(locale, 'replacementUnavailable') : appText(locale, 'actionError')
+          ? appText(locale, 'replacementUnavailable') : actionFailureText(locale, response)
       } catch {
         if (result) result.textContent = appText(locale, 'actionError')
       } finally {
@@ -687,7 +703,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       const form = event.currentTarget as HTMLFormElement
       const response = await postCustomerJson('/api/customer/locale', { locale: new FormData(form).get('locale') })
       if (response.ok) rerender()
-      else { const result = root.querySelector<HTMLElement>('[data-locale-result]'); if (result) result.textContent = appText(locale, 'actionError') }
+      else { const result = root.querySelector<HTMLElement>('[data-locale-result]'); if (result) result.textContent = actionFailureText(locale, response) }
     })
 
     root.querySelector<HTMLFormElement>('[data-country-form]')?.addEventListener('submit', async (event) => {
@@ -701,7 +717,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
         const result = root.querySelector<HTMLElement>('[data-country-result]')
         if (result) result.textContent = response.status === 422
           ? appText(locale, 'destinationUnavailable')
-          : appText(locale, 'actionError')
+          : actionFailureText(locale, response)
       }
     })
 
@@ -712,7 +728,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
         message: values.get('message'), idempotencyKey: crypto.randomUUID(),
       })
       if (response.ok) rerender()
-      else { const result = root.querySelector<HTMLElement>('[data-support-result]'); if (result) result.textContent = appText(locale, 'actionError') }
+      else { const result = root.querySelector<HTMLElement>('[data-support-result]'); if (result) result.textContent = actionFailureText(locale, response) }
     }
     root.querySelector<HTMLFormElement>('[data-support-create]')?.addEventListener('submit', (event) => {
       event.preventDefault(); void submitSupport(event.currentTarget as HTMLFormElement, '/api/customer/support')
@@ -757,7 +773,14 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           installCustomerInteractions(root, run, locale, preview, replacementPreview)
           return
         }
-        if (!meResponse.ok) throw new Error('session unavailable')
+        if (!meResponse.ok) {
+          if (meResponse.status === 429) {
+            root.innerHTML = renderError(locale, route, 'rateLimited')
+            installCustomerInteractions(root, run, locale, preview, replacementPreview)
+            return
+          }
+          throw new Error('session unavailable')
+        }
         const me = await meResponse.json() as CustomerMeResponse
         locale = normalizePublicLocale(me.locale)
         document.documentElement.lang = locale
@@ -776,11 +799,25 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           installCustomerInteractions(root, run, locale, preview, replacementPreview)
           return
         }
-        if (!response.ok) throw new Error('customer read unavailable')
+        if (!response.ok) {
+          if (response.status === 429) {
+            root.innerHTML = renderError(locale, route, 'rateLimited')
+            installCustomerInteractions(root, run, locale, preview, replacementPreview)
+            return
+          }
+          throw new Error('customer read unavailable')
+        }
         data = await response.json()
         if (route === '/app/account') {
           const methodsResponse = await fetch('/api/customer/sign-in-methods', { credentials: 'same-origin', cache: 'no-store' })
-          if (!methodsResponse.ok) throw new Error('sign-in methods unavailable')
+          if (!methodsResponse.ok) {
+            if (methodsResponse.status === 429) {
+              root.innerHTML = renderError(locale, route, 'rateLimited')
+              installCustomerInteractions(root, run, locale, preview, replacementPreview)
+              return
+            }
+            throw new Error('sign-in methods unavailable')
+          }
           data = { ...(data as object), signInMethods: await methodsResponse.json() }
         }
         if (route === '/app/withdrawals') {
@@ -788,7 +825,14 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
             fetch('/api/customer/withdrawal-options', { credentials: 'same-origin', cache: 'no-store' }),
             fetch('/api/customer/replacements', { credentials: 'same-origin', cache: 'no-store' }),
           ])
-          if (!optionsResponse.ok || !replacementsResponse.ok) throw new Error('withdrawal options unavailable')
+          if (!optionsResponse.ok || !replacementsResponse.ok) {
+            if (optionsResponse.status === 429 || replacementsResponse.status === 429) {
+              root.innerHTML = renderError(locale, route, 'rateLimited')
+              installCustomerInteractions(root, run, locale, preview, replacementPreview)
+              return
+            }
+            throw new Error('withdrawal options unavailable')
+          }
           data = { ...(data as object), options: await optionsResponse.json(), replacements: await replacementsResponse.json() }
         }
       }
@@ -847,7 +891,7 @@ export async function initializeCountryOnboarding(root: HTMLElement): Promise<vo
     }
     const result = root.querySelector<HTMLElement>('[data-country-result]')
     if (result) result.textContent = response.status === 422
-      ? appText(locale, 'destinationUnavailable') : appText(locale, 'actionError')
+      ? appText(locale, 'destinationUnavailable') : actionFailureText(locale, response)
     if (submit) submit.disabled = false
   })
 }

@@ -13,12 +13,22 @@ import {
 import type { CustomerWebServiceDependencies } from './service'
 
 const origin = 'https://cashly.example'
+const allow = { limit: vi.fn(async () => ({ success: true })) }
 const env = {
   DATABASE_URL: 'unused',
   CASHLY_WEB_ORIGIN: origin,
   TELEGRAM_OIDC_CLIENT_ID: '123456789',
   TELEGRAM_OIDC_CLIENT_SECRET: 'unused-secret',
   TELEGRAM_OIDC_CALLBACK_URL: `${origin}/auth/telegram/callback`,
+  CUSTOMER_READ_BURST_LIMITER: allow, CUSTOMER_READ_MINUTE_LIMITER: allow,
+  SHOP_BURST_LIMITER: allow, SHOP_MINUTE_LIMITER: allow,
+  ORDER_CLAIM_BURST_LIMITER: allow, ORDER_CLAIM_MINUTE_LIMITER: allow,
+  SUPPORT_CREATE_BURST_LIMITER: allow, SUPPORT_CREATE_MINUTE_LIMITER: allow,
+  SUPPORT_REPLY_BURST_LIMITER: allow, SUPPORT_REPLY_MINUTE_LIMITER: allow,
+  ACCOUNT_MUTATION_BURST_LIMITER: allow, ACCOUNT_MUTATION_MINUTE_LIMITER: allow,
+  FINANCIAL_MUTATION_BURST_LIMITER: allow, FINANCIAL_MUTATION_MINUTE_LIMITER: allow,
+  LOGOUT_MINUTE_LIMITER: allow,
+  IDENTITY_DECISION_BURST_LIMITER: allow, IDENTITY_DECISION_MINUTE_LIMITER: allow,
 } as CustomerWebHttpEnv
 
 const balance: UserUsdCashbackBalance = {
@@ -32,6 +42,8 @@ describe('authenticated customer web HTTP reads', () => {
   let deps: CustomerWebHttpDependencies
 
   beforeEach(() => {
+    env.CUSTOMER_READ_BURST_LIMITER = allow as RateLimit
+    env.CUSTOMER_READ_MINUTE_LIMITER = allow as RateLimit
     observedUserIds = []
     const services: CustomerWebServiceDependencies = {
       getDestination: async (userId) => { observedUserIds.push(userId); return { code: 'DZ', confirmed: true, confirmedAt: new Date(0), providerSupported: true } },
@@ -58,6 +70,14 @@ describe('authenticated customer web HTTP reads', () => {
       const response = await getCustomerDashboard(new Request(`${origin}/api/customer/dashboard`), env, deps)
       expect(response.status).toBe(resolution.error === 'unauthenticated' ? 401 : 503)
     }
+    expect(observedUserIds).toEqual([])
+  })
+
+  it('rate-limits only after session resolution and before customer reads', async () => {
+    env.CUSTOMER_READ_BURST_LIMITER = { limit: async () => ({ success: false }) } as RateLimit
+    const response = await getCustomerDashboard(new Request(`${origin}/api/customer/dashboard`), env, deps)
+    expect(response.status).toBe(429)
+    expect(await response.json()).toEqual({ error: 'rate_limited' })
     expect(observedUserIds).toEqual([])
   })
 

@@ -18,13 +18,16 @@ import type { CustomerIdentityStore } from './identity-store'
 
 const origin = 'https://cashly.example'
 const now = new Date('2026-10-03T20:00:00Z')
-const env: CustomerAuthEnv = {
+const allow = { limit: async () => ({ success: true }) }
+const env = {
   DATABASE_URL: 'unused',
   CASHLY_WEB_ORIGIN: origin,
   TELEGRAM_OIDC_CLIENT_ID: '123456789',
   TELEGRAM_OIDC_CLIENT_SECRET: 'test-client-secret-value',
   TELEGRAM_OIDC_CALLBACK_URL: `${origin}/auth/telegram/callback`,
-}
+  CUSTOMER_READ_BURST_LIMITER: allow, CUSTOMER_READ_MINUTE_LIMITER: allow,
+  LOGOUT_MINUTE_LIMITER: allow,
+} as CustomerAuthEnv
 
 class FakeStore implements CustomerAuthStore {
   flow: (OidcFlowRecord & { stateHash: string; verifierHash: string; consumed: boolean }) | null = null
@@ -106,6 +109,7 @@ describe('customer web authentication HTTP foundation', () => {
   let deps: Partial<AuthDependencies>
   beforeEach(() => {
     store = new FakeStore()
+    ;(env as CustomerAuthEnv & Record<string, unknown>).LOGOUT_MINUTE_LIMITER = allow
     tokens = [state, verifier, nonce, sessionToken, csrfToken]
     deps = {
       store,
@@ -338,5 +342,21 @@ describe('customer web authentication HTTP foundation', () => {
     }), env, deps)
     expect(logout.status).toBe(204)
     expect(store.revoked).toContain(tokenHash)
+  })
+
+  it('rate-limits logout before session revocation', async () => {
+    const tokenHash = await sha256Base64Url(sessionToken)
+    store.sessions.set(tokenHash, {
+      userId: 7, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true,
+      csrfHash: await sha256Base64Url(csrfToken), expiresAt: new Date(now.getTime() + 60_000),
+    })
+    ;(env as CustomerAuthEnv & Record<string, unknown>).LOGOUT_MINUTE_LIMITER = { limit: async () => ({ success: false }) }
+    const response = await logoutCustomerSession(new Request(`${origin}/auth/logout`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-csrf-token': csrfToken,
+        cookie: `${customerAuthCookieNames.session}=${sessionToken}; ${customerAuthCookieNames.csrf}=${csrfToken}` }, body: '{}',
+    }), env, deps)
+    expect(response.status).toBe(429)
+    expect(store.revoked).not.toContain(tokenHash)
+    expect(store.sessions.has(tokenHash)).toBe(true)
   })
 })

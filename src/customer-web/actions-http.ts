@@ -1,5 +1,13 @@
-import { resolveCustomerMutation, resolveCustomerSession } from '../auth/http'
+import { configuredRequestOrigin, resolveCustomerMutation, resolveCustomerSession } from '../auth/http'
 import type { CustomerAuthEnv } from '../auth/config'
+import { requireCustomerWebOrigin } from '../auth/config'
+import {
+  applicationRateLimitResponse,
+  applyApplicationRateLimit,
+  type PhaseARateLimitEnv,
+  type RateLimitCategory,
+} from '../abuse/rate-limit'
+import { parseJsonObject, payloadTooLargeResponse, readBoundedBody } from '../http/bounded-body'
 import type { WithdrawalAllocationInput } from '../withdrawals/service'
 import {
   createCustomerShoppingOffers,
@@ -19,7 +27,18 @@ import {
   type CustomerActionEnv,
 } from './actions'
 
-export type CustomerActionHttpEnv = CustomerAuthEnv & CustomerActionEnv
+export type CustomerActionHttpEnv = CustomerAuthEnv & CustomerActionEnv & PhaseARateLimitEnv
+
+export const customerBodyByteCaps = {
+  shop: 4 * 1024,
+  orderClaim: 512,
+  country: 128,
+  locale: 64,
+  support: 12 * 1024,
+  supportReply: 12 * 1024,
+  withdrawal: 8 * 1024,
+  replacement: 8 * 1024,
+} as const
 
 function response(body: object, status: number): Response {
   return Response.json(body, { status, headers: {
@@ -32,18 +51,6 @@ function response(body: object, status: number): Response {
 function keysExactly(value: Record<string, unknown>, allowed: readonly string[]): boolean {
   const keys = Object.keys(value)
   return keys.length === allowed.length && keys.every((key) => allowed.includes(key))
-}
-
-async function jsonObject(request: Request): Promise<Record<string, unknown> | null> {
-  const statedLength = Number(request.headers.get('content-length') ?? '0')
-  if (Number.isFinite(statedLength) && statedLength > 16_384) return null
-  try {
-    const text = await request.text()
-    if (text.length > 16_384) return null
-    const value: unknown = JSON.parse(text)
-    return value && typeof value === 'object' && !Array.isArray(value)
-      ? value as Record<string, unknown> : null
-  } catch { return null }
 }
 
 function idempotencyKey(value: unknown): string | null {
@@ -63,18 +70,79 @@ async function mutationContext(request: Request, env: CustomerActionHttpEnv) {
   return { response: response({ error: resolution.error }, status) }
 }
 
+function mutationEnvelopeError(request: Request, env: CustomerActionHttpEnv): Response | null {
+  let webOrigin: string
+  try { webOrigin = requireCustomerWebOrigin(env) } catch {
+    return response({ error: 'authentication_unavailable' }, 503)
+  }
+  if (!configuredRequestOrigin(request, webOrigin) || request.headers.get('origin') !== webOrigin) {
+    return response({ error: 'invalid_origin' }, 403)
+  }
+  if (request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
+    return response({ error: 'invalid_request' }, 415)
+  }
+  return null
+}
+
+function limiterBindings(env: CustomerActionHttpEnv, category: RateLimitCategory): { burst: RateLimit; minute: RateLimit } {
+  if (category === 'shop') return { burst: env.SHOP_BURST_LIMITER, minute: env.SHOP_MINUTE_LIMITER }
+  if (category === 'order_claim') return { burst: env.ORDER_CLAIM_BURST_LIMITER, minute: env.ORDER_CLAIM_MINUTE_LIMITER }
+  if (category === 'support_create') return { burst: env.SUPPORT_CREATE_BURST_LIMITER, minute: env.SUPPORT_CREATE_MINUTE_LIMITER }
+  if (category === 'support_reply') return { burst: env.SUPPORT_REPLY_BURST_LIMITER, minute: env.SUPPORT_REPLY_MINUTE_LIMITER }
+  if (category === 'account_mutation') return { burst: env.ACCOUNT_MUTATION_BURST_LIMITER, minute: env.ACCOUNT_MUTATION_MINUTE_LIMITER }
+  if (category === 'financial_mutation') return { burst: env.FINANCIAL_MUTATION_BURST_LIMITER, minute: env.FINANCIAL_MUTATION_MINUTE_LIMITER }
+  return { burst: env.CUSTOMER_READ_BURST_LIMITER, minute: env.CUSTOMER_READ_MINUTE_LIMITER }
+}
+
+async function limitCustomer(
+  env: CustomerActionHttpEnv,
+  category: RateLimitCategory,
+  userId: number,
+): Promise<Response | null> {
+  const bindings = limiterBindings(env, category)
+  const decision = await applyApplicationRateLimit({
+    category,
+    subject: String(userId),
+    ...bindings,
+  })
+  return decision === 'allowed' ? null : applicationRateLimitResponse(decision)
+}
+
+async function prepareMutation(
+  request: Request,
+  env: CustomerActionHttpEnv,
+  maximumBytes: number,
+  category: RateLimitCategory,
+): Promise<{ response: Response } | { session: { userId: number; locale: 'ar' | 'en' | 'fr' }; body: Record<string, unknown> | null }> {
+  const envelopeError = mutationEnvelopeError(request, env)
+  if (envelopeError) return { response: envelopeError }
+  let bounded
+  try { bounded = await readBoundedBody(request, maximumBytes) }
+  catch { return { response: response({ error: 'invalid_request' }, 400) } }
+  if (!bounded.ok) return { response: payloadTooLargeResponse() }
+
+  const context = await mutationContext(request, env)
+  if ('response' in context) return context
+  const limited = await limitCustomer(env, category, context.session.userId)
+  if (limited) return { response: limited }
+  return { session: context.session, body: parseJsonObject(bounded.bytes) }
+}
+
 async function readContext(request: Request, env: CustomerActionHttpEnv) {
   const resolution = await resolveCustomerSession(request, env)
-  if (resolution.ok) return resolution
+  if (resolution.ok) {
+    const limited = await limitCustomer(env, 'customer_read', resolution.session.userId)
+    return limited ? { response: limited } : resolution
+  }
   const status = resolution.error === 'unauthenticated' ? 401
     : resolution.error === 'authentication_unavailable' ? 503 : 403
   return { response: response({ error: resolution.error }, status) }
 }
 
 export async function postCustomerShop(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await mutationContext(request, env)
+  const context = await prepareMutation(request, env, customerBodyByteCaps.shop, 'shop')
   if ('response' in context) return context.response
-  const body = await jsonObject(request)
+  const body = context.body
   if (!body || !keysExactly(body, ['productUrl']) || typeof body.productUrl !== 'string') {
     return response({ error: 'invalid_request' }, 400)
   }
@@ -92,9 +160,9 @@ export async function postCustomerShop(request: Request, env: CustomerActionHttp
 }
 
 export async function postCustomerOrderClaim(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await mutationContext(request, env)
+  const context = await prepareMutation(request, env, customerBodyByteCaps.orderClaim, 'order_claim')
   if ('response' in context) return context.response
-  const body = await jsonObject(request)
+  const body = context.body
   if (!body || !keysExactly(body, ['orderId']) || typeof body.orderId !== 'string') {
     return response({ error: 'invalid_request' }, 400)
   }
@@ -123,9 +191,9 @@ export async function getCustomerCountryHttp(request: Request, env: CustomerActi
 }
 
 export async function postCustomerCountry(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await mutationContext(request, env)
+  const context = await prepareMutation(request, env, customerBodyByteCaps.country, 'account_mutation')
   if ('response' in context) return context.response
-  const body = await jsonObject(request)
+  const body = context.body
   if (!body || !keysExactly(body, ['countryCode']) || typeof body.countryCode !== 'string' || !/^[A-Z]{2}$/.test(body.countryCode)) {
     return response({ error: 'invalid_request' }, 400)
   }
@@ -186,9 +254,9 @@ function withdrawalAllocations(value: unknown): WithdrawalAllocationInput[] | nu
 }
 
 export async function postCustomerWithdrawal(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await mutationContext(request, env)
+  const context = await prepareMutation(request, env, customerBodyByteCaps.withdrawal, 'financial_mutation')
   if ('response' in context) return context.response
-  const body = await jsonObject(request)
+  const body = context.body
   if (!body || !keysExactly(body, ['expectedAmountUsd', 'allocations', 'idempotencyKey', 'confirmed'])
     || typeof body.expectedAmountUsd !== 'string' || body.confirmed !== true) {
     return response({ error: 'invalid_request' }, 400)
@@ -223,10 +291,10 @@ export async function postCustomerReplacement(
   reference: string,
   env: CustomerActionHttpEnv,
 ): Promise<Response> {
-  const context = await mutationContext(request, env)
+  const context = await prepareMutation(request, env, customerBodyByteCaps.replacement, 'financial_mutation')
   if ('response' in context) return context.response
   if (!opaqueReference(reference)) return response({ error: 'not_found' }, 404)
-  const body = await jsonObject(request)
+  const body = context.body
   if (!body || !keysExactly(body, ['paymentMethodId', 'destinationType', 'destinationData', 'idempotencyKey', 'confirmed'])
     || !Number.isSafeInteger(body.paymentMethodId) || (body.paymentMethodId as number) <= 0
     || (body.destinationType !== 'usdt_wallet' && body.destinationType !== 'mobile_topup')
@@ -260,9 +328,9 @@ export async function postCustomerReplacement(
 }
 
 export async function postCustomerLocale(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await mutationContext(request, env)
+  const context = await prepareMutation(request, env, customerBodyByteCaps.locale, 'account_mutation')
   if ('response' in context) return context.response
-  const body = await jsonObject(request)
+  const body = context.body
   if (!body || !keysExactly(body, ['locale'])) return response({ error: 'invalid_request' }, 400)
   try { return response(await updateCustomerLocale(context.session.userId, body.locale, env), 200) }
   catch { return response({ error: 'invalid_locale' }, 400) }
@@ -288,9 +356,9 @@ export async function getCustomerSupportDetailHttp(
 }
 
 export async function postCustomerSupport(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await mutationContext(request, env)
+  const context = await prepareMutation(request, env, customerBodyByteCaps.support, 'support_create')
   if ('response' in context) return context.response
-  const body = await jsonObject(request)
+  const body = context.body
   if (!body || !keysExactly(body, ['category', 'message', 'idempotencyKey'])
     || typeof body.category !== 'string' || typeof body.message !== 'string') return response({ error: 'invalid_request' }, 400)
   const key = idempotencyKey(body.idempotencyKey)
@@ -306,9 +374,9 @@ export async function postCustomerSupport(request: Request, env: CustomerActionH
 export async function postCustomerSupportReply(
   request: Request, reference: string, env: CustomerActionHttpEnv,
 ): Promise<Response> {
-  const context = await mutationContext(request, env)
+  const context = await prepareMutation(request, env, customerBodyByteCaps.supportReply, 'support_reply')
   if ('response' in context) return context.response
-  const body = await jsonObject(request)
+  const body = context.body
   if (!body || !keysExactly(body, ['message', 'idempotencyKey']) || typeof body.message !== 'string') {
     return response({ error: 'invalid_request' }, 400)
   }

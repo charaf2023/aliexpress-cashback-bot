@@ -15,6 +15,11 @@ import {
   type VerifiedTelegramIdentity,
 } from './telegram-oidc'
 import { createCustomerIdentityStore, type CustomerIdentityStore, type PendingIdentityId } from './identity-store'
+import {
+  applicationRateLimitResponse,
+  applyApplicationRateLimit,
+  type PhaseARateLimitEnv,
+} from '../abuse/rate-limit'
 
 const FLOW_COOKIE = '__Host-cashly_oidc'
 const SESSION_COOKIE = '__Host-cashly_session'
@@ -461,6 +466,14 @@ export async function getCustomerSession(
 ): Promise<Response> {
   const resolution = await resolveCustomerSession(request, env, overrides)
   if (resolution.ok) {
+    const limitEnv = env as CustomerAuthEnv & PhaseARateLimitEnv
+    const limited = await applyApplicationRateLimit({
+      category: 'customer_read',
+      subject: String(resolution.session.userId),
+      burst: limitEnv.CUSTOMER_READ_BURST_LIMITER,
+      minute: limitEnv.CUSTOMER_READ_MINUTE_LIMITER,
+    })
+    if (limited !== 'allowed') return applicationRateLimitResponse(limited)
     return json({
       authenticated: true,
       locale: resolution.session.locale,
@@ -504,6 +517,13 @@ export async function logoutCustomerSession(
     if (!session || !timingSafeEqualText(await sha256Base64Url(csrfHeader), session.csrfHash)) {
       return json({ error: 'unauthenticated' }, 401)
     }
+    const limitEnv = env as CustomerAuthEnv & PhaseARateLimitEnv
+    const limited = await applyApplicationRateLimit({
+      category: 'logout',
+      subject: String(session.userId),
+      minute: limitEnv.LOGOUT_MINUTE_LIMITER,
+    })
+    if (limited !== 'allowed') return applicationRateLimitResponse(limited)
     await deps.store.revokeSession(session.tokenHash, now)
     const headers = new Headers({
       'cache-control': 'no-store',
