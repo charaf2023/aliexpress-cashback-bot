@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { publicSiteConfig, telegramAuthHref } from './src/config'
-import { moneyGraphicViolatesHeadingGap, renderHomepage, updateMoneyGraphicCollision } from './src/homepage'
+import { renderHomepage } from './src/homepage'
 import { localeDirection, normalizePublicLocale, translations } from './src/i18n'
 
 describe('Cashly public homepage', () => {
@@ -14,28 +14,14 @@ describe('Cashly public homepage', () => {
     expect(renderHomepage('ar')).toContain('class="money-bag-accent"')
   })
 
-  it('hides only the decorative money graphic when it violates the heading safety gap and restores it later', () => {
-    const heading = { top: 100, right: 500, bottom: 260, left: 100 }
-    const collision = { top: 150, right: 570, bottom: 250, left: 490 }
-    const clear = { top: 150, right: 700, bottom: 250, left: 520 }
-    expect(moneyGraphicViolatesHeadingGap(heading, collision, 10)).toBe(true)
-    expect(moneyGraphicViolatesHeadingGap(heading, clear, 10)).toBe(false)
-
-    const toggle = vi.fn()
-    const graphic = { getBoundingClientRect: () => collision, classList: { toggle } }
-    expect(updateMoneyGraphicCollision({ getBoundingClientRect: () => heading }, graphic, 10)).toBe(true)
-    expect(toggle).toHaveBeenLastCalledWith('is-collision-hidden', true)
-    graphic.getBoundingClientRect = () => clear
-    expect(updateMoneyGraphicCollision({ getBoundingClientRect: () => heading }, graphic, 10)).toBe(false)
-    expect(toggle).toHaveBeenLastCalledWith('is-collision-hidden', false)
-
-    const source = readFileSync('site/src/homepage.ts', 'utf8')
-    expect(source).toContain('new ResizeObserver(schedule)')
-    expect(source).toContain('document.fonts?.ready.then(schedule)')
-    expect(source).toContain('observer?.disconnect()')
-    expect(source).toContain("window.removeEventListener('resize', schedule)")
-    expect(source).toContain("window.removeEventListener('orientationchange', schedule)")
-    expect(source).not.toMatch(/setInterval|poll/i)
+  it('keeps the decorative money graphic unconditional without collision observers or hiding classes', () => {
+    const source = [
+      readFileSync('site/src/homepage.ts', 'utf8'),
+      readFileSync('site/src/main.ts', 'utf8'),
+      readFileSync('site/src/styles.css', 'utf8'),
+    ].join('\n')
+    expect(renderHomepage('ar')).toContain('class="money-bag-accent"')
+    expect(source).not.toMatch(/MoneyGraphicCollision|moneyGraphicViolatesHeadingGap|is-collision-hidden|ResizeObserver/)
   })
 
   it('renders complete natural English and French LTR variants', () => {
@@ -111,20 +97,20 @@ describe('Cashly public homepage', () => {
     expect(css).toContain('@media (max-width: 430px)')
     expect(css).toContain('overflow-x: hidden')
     expect(css).toContain(':focus-visible')
-    expect(css).toContain('.money-bag-accent.is-collision-hidden { visibility: hidden; opacity: 0; }')
-    expect(css).not.toContain('.hero h1.is-collision-hidden')
+    expect(css).not.toContain('is-collision-hidden')
     expect(css).toContain('.hero h1 { max-width: 690px; margin: 20px 0 18px; color: #fff; font-size: clamp(3.5rem, calc(1.7rem + 2.8vw), 5.85rem);')
     expect(css).toContain('@media (min-width: 1021px)')
-    expect(css).toContain('[dir="rtl"] .hero h1 { font-size: clamp(3.25rem, calc(1.4rem + 2.75vw), 5.5rem); }')
+    expect(css).toContain('[dir="rtl"] .hero h1 { font-size: clamp(3rem, calc(1.1rem + 2.5vw), 5.1rem); }')
     expect(css).toContain('.hero h1 { font-size: clamp(3.7rem, 7vw, 5.4rem); }')
     expect(css).toContain('.hero h1 { font-size: clamp(3.15rem, 14vw, 4.8rem); max-width: 620px; }')
     expect(css).toContain('[dir="rtl"] .hero h1 strong')
-    expect(css).toContain('[dir="rtl"] .hero h1 { letter-spacing: -.045em; line-height: 1.1;')
+    expect(css).toContain('[dir="rtl"] .hero h1 { letter-spacing: -.045em; line-height: 1.4;')
+    expect(css).toContain('[dir="rtl"] .hero h1 strong { line-height: inherit;')
     expect(css).toContain('padding-block: .015em .15em')
-    expect(css).toContain('.money-bag-accent { position: absolute; z-index: 4; width: 80px;')
-    expect(css).toContain('.money-bag-accent { width: 66px;')
-    expect(css).toContain('.money-bag-accent { width: 60px;')
-    expect(css).toContain('.money-bag-accent { width: 50px;')
+    expect(css).toContain('.money-bag-accent { position: absolute; z-index: 4; width: 64px;')
+    expect(css).toContain('.money-bag-accent { width: 54px;')
+    expect(css).toContain('.money-bag-accent { width: 48px;')
+    expect(css).toContain('.money-bag-accent { width: 42px;')
     expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -3%;')
     expect(css).toContain('.card-withdraw { inset-block-end: -3%; inset-inline-start: -4%; }')
     expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -2%; }')
