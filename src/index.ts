@@ -64,7 +64,8 @@ import {
   customerBodyByteCaps,
   customerMutationEnvelopeError,
 } from './customer-web/actions-http'
-import { refreshFeatureControlSnapshot, type FeatureControlEnv } from './feature-controls/service'
+import { checkFeatureControl, refreshFeatureControlSnapshot, type FeatureControlEnv } from './feature-controls/service'
+import { isFeatureControlId, type FeatureControlId } from './feature-controls/registry'
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 export { FeatureControlCoordinator } from './feature-controls/coordinator'
@@ -230,10 +231,22 @@ async function executeScheduledOrderSync(
   const startedMs = Date.now()
   let summary: Awaited<ReturnType<typeof runLockedScheduledOrderJob>> = null
   let skippedBecauseAlreadyRunning = false
+  let skippedByBreaker = false
   const scheduledJobType = cron === '*/10 * * * *' ? 'payment_discovery'
     : cron === '7 * * * *' ? 'lifecycle' : 'invalid'
   console.log('Scheduled synchronization started.', { run_id: runId, job_type: scheduledJobType })
   try {
+    const featureId: FeatureControlId = cron === '*/10 * * * *' ? 'SCHEDULED_PAYMENT_DISCOVERY'
+      : cron === '7 * * * *' ? 'SCHEDULED_LIFECYCLE_SYNC' : 'SCHEDULED_INVALID_RECONCILIATION'
+    const feature = await checkFeatureControl(featureId, env, 'scheduled_provider_sync')
+    if (!feature.enabled) {
+      skippedByBreaker = true
+      console.info(JSON.stringify({
+        event: 'scheduled_job_skipped_by_breaker', feature_id: featureId,
+        route_category: scheduledJobType, outcome: 'skipped_disabled',
+      }))
+      return
+    }
     summary = await runLockedScheduledOrderJob(cron, env as WorkerEnv & { ALIEXPRESS_PROVIDER_CONTROLLER: NonNullable<WorkerEnv['ALIEXPRESS_PROVIDER_CONTROLLER']> })
 
     if (!summary) {
@@ -313,8 +326,17 @@ async function executeScheduledOrderSync(
     }
     try {
       if (skippedBecauseAlreadyRunning) {
-        // A concurrent cron/manual synchronization owns the shared lease. This is
-        // an intentional no-op, not a failed provider job.
+        const db = createDatabase(env)
+        await db.execute(sql`select operations_api.record_scheduled_job_run(
+          ${runId}::uuid, ${scheduledJobType}, 'lease_busy', ${startedAt}, ${Date.now() - startedMs},
+          0, 0, 0, 0, 0, 0, null
+        )`)
+      } else if (skippedByBreaker) {
+        const db = createDatabase(env)
+        await db.execute(sql`select operations_api.record_scheduled_job_run(
+          ${runId}::uuid, ${scheduledJobType}, 'skipped_disabled', ${startedAt}, ${Date.now() - startedMs},
+          0, 0, 0, 0, 0, 0, null
+        )`)
       } else if (!summary) {
         const db = createDatabase(env)
         await db.execute(sql`select operations_api.record_scheduled_job_run(
@@ -342,16 +364,28 @@ async function executeScheduledOrderSync(
 export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
   async fetchAliExpressOrderById(orderId: string): Promise<AffiliateOrderGetResponse> {
     if (!/^\d{10,30}$/.test(orderId)) throw new Error('Invalid parent order identifier.')
+    if (!(await checkFeatureControl('SINGLE_ORDER_RECHECK', this.env, 'admin_order_recheck')).enabled) {
+      throw new Error('feature_temporarily_unavailable')
+    }
     return (await getAffiliateOrdersByIds(this.env, orderId)).data
   }
 
-  syncNow(): ReturnType<typeof runFullAliExpressSync> {
+  async syncNow(): Promise<Awaited<ReturnType<typeof runFullAliExpressSync>> | { status: 'disabled'; summaries: [] }> {
+    if (!(await checkFeatureControl('MANUAL_FULL_SYNC', this.env, 'admin_manual_sync')).enabled) {
+      return { status: 'disabled', summaries: [] }
+    }
     if (!this.env.ALIEXPRESS_PROVIDER_CONTROLLER) {
       return Promise.resolve({ status: 'failed', summaries: [] })
     }
     return runFullAliExpressSync(this.env as WorkerEnv & {
       ALIEXPRESS_PROVIDER_CONTROLLER: NonNullable<WorkerEnv['ALIEXPRESS_PROVIDER_CONTROLLER']>
     })
+  }
+
+  async getFeatureControlDecision(featureId: string): Promise<{ featureId: FeatureControlId; enabled: boolean }> {
+    if (!isFeatureControlId(featureId)) throw new Error('Unknown feature control.')
+    const decision = await checkFeatureControl(featureId, this.env, 'admin_control_check')
+    return { featureId, enabled: decision.enabled }
   }
 
   async refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }> {

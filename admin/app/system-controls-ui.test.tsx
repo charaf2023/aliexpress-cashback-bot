@@ -5,9 +5,9 @@ const panel = readFileSync('admin/app/SystemControlsPanel.tsx', 'utf8')
 const operations = readFileSync('admin/app/OperationsPage.tsx', 'utf8')
 
 describe('Admin System Controls UI', () => {
-  it('groups and renders all seven D1 controls from the authoritative read model', () => {
+  it('groups and renders D1 and D2 controls from the authoritative read model', () => {
     expect(operations).toContain('<SystemControlsPanel/>')
-    expect(panel).toContain("['Global','Shopping','Support','Withdrawals']")
+    expect(panel).toContain("'Account & Auth','Support','Withdrawals','Telegram','AliExpress','Scheduled AliExpress'")
     expect(panel).toContain("'/api/admin/feature-controls'")
     expect(panel).toContain('Operational')
     expect(panel).toContain('Disabled by read-only mode')
@@ -16,6 +16,11 @@ describe('Admin System Controls UI', () => {
     expect(panel).toContain('Changed by')
     expect(panel).toContain('Reason')
     expect(panel).toContain('Version')
+    expect(panel).toContain('15 minutes')
+    expect(panel).toContain('1 hour')
+    expect(panel).toContain('6 hours')
+    expect(panel).toContain('Until manually enabled')
+    expect(panel).toContain('Automatic re-enable pending')
   })
 
   it('requires reason and explicit confirmation for both enable and disable', () => {

@@ -15,6 +15,18 @@ export interface FeatureControlSnapshot {
   loadedAt: number
 }
 
+export async function expireDueFeatureControls(env: DatabaseEnv): Promise<FeatureControlId[]> {
+  const result = await createDatabase(env).execute<Record<string, unknown>>(sql`
+    select feature_id from cashly_runtime_api.expire_feature_controls()
+  `)
+  const expired: FeatureControlId[] = []
+  for (const row of result.rows) {
+    if (!isFeatureControlId(row.feature_id)) throw new Error('Feature-control expiry returned an invalid identifier.')
+    expired.push(row.feature_id)
+  }
+  return expired
+}
+
 export async function loadFeatureControlSnapshot(env: DatabaseEnv): Promise<FeatureControlSnapshot> {
   const result = await createDatabase(env).execute<Record<string, unknown>>(sql`
     select feature_id,enabled,version,effective_at,disabled_until

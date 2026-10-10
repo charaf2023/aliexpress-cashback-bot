@@ -20,6 +20,7 @@ import {
   applyApplicationRateLimit,
   type PhaseARateLimitEnv,
 } from '../abuse/rate-limit'
+import { checkFeatureControl, featureTemporarilyUnavailableResponse, type FeatureControlEnv } from '../feature-controls/service'
 
 const FLOW_COOKIE = '__Host-cashly_oidc'
 const SESSION_COOKIE = '__Host-cashly_session'
@@ -30,6 +31,7 @@ const HANDOFF_SECONDS = 3 * 60
 export const PENDING_IDENTITY_SECONDS = 10 * 60
 export const PENDING_IDENTITY_COOKIE = '__Host-cashly_pending'
 export const PENDING_IDENTITY_CSRF_COOKIE = '__Host-cashly_pending_csrf'
+type CustomerAuthFeatureEnv = CustomerAuthEnv & FeatureControlEnv
 
 type AuthDependencies = {
   store: CustomerAuthStore
@@ -134,7 +136,7 @@ export async function issueCustomerSessionRedirect(input: {
 
 export async function startTelegramWebLogin(
   request: Request,
-  env: CustomerAuthEnv,
+  env: CustomerAuthFeatureEnv,
   overrides?: Partial<AuthDependencies>,
 ): Promise<Response> {
   let config: ReturnType<typeof requireCustomerAuthConfig>
@@ -146,6 +148,9 @@ export async function startTelegramWebLogin(
   if (!configuredRequestOrigin(request, config.webOrigin)) {
     return json({ error: 'invalid_origin' }, 403)
   }
+  if (!(await checkFeatureControl('TELEGRAM_SIGN_IN', env, 'telegram_sign_in')).enabled) {
+    return featureTemporarilyUnavailableResponse()
+  }
   const now = (overrides?.now ?? (() => new Date()))()
   const deps = dependencies(env, overrides)
   const state = deps.randomToken()
@@ -154,6 +159,10 @@ export async function startTelegramWebLogin(
   const url = new URL(request.url)
   const returnPath = safeInternalReturnPath(url.searchParams.get('return_to'))
   const intent = url.searchParams.get('intent')
+  if ((intent === 'connect' || intent === 'link_pending')
+    && !(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) {
+    return featureTemporarilyUnavailableResponse()
+  }
   let purpose: OidcFlowRecord['purpose'] = 'login'
   let targetUserId: number | null = null
   let pendingIdentityId: PendingIdentityId | null = null
@@ -208,7 +217,7 @@ export async function startTelegramWebLogin(
 
 export async function completeTelegramWebLogin(
   request: Request,
-  env: CustomerAuthEnv,
+  env: CustomerAuthFeatureEnv,
   overrides?: Partial<AuthDependencies>,
 ): Promise<Response> {
   let config: ReturnType<typeof requireCustomerAuthConfig>
@@ -256,10 +265,12 @@ export async function completeTelegramWebLogin(
       providerUserId: identity.telegramUserId, username: identity.username }
     let userId: number | null = null
     if (flow.purpose === 'link_session') {
+      if (!(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) return featureTemporarilyUnavailableResponse()
       if (!flow.targetUserId) throw new Error('Missing link target.')
       await deps.identityStore.attachIdentity(flow.targetUserId, verified)
       userId = flow.targetUserId
     } else if (flow.purpose === 'link_pending') {
+      if (!(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) return featureTemporarilyUnavailableResponse()
       if (!flow.pendingIdentityId) throw new Error('Missing pending identity.')
       userId = (await deps.identityStore.linkPendingToVerified(flow.pendingIdentityId, verified)).user_id
     } else {

@@ -39,4 +39,11 @@ describe('operations health rules',()=>{
   it('warns when same-type scheduled runs overlap unusually often',()=>{
     expect(deriveOperationsHealth({...facts,overlappingRuns24h:3},now).health.scheduledJobs).toBe('warning')
   })
+  it.each(['skipped_disabled','lease_busy'])('distinguishes intentional %s outcomes from failures',status=>{
+    const jobs=facts.jobs.map(job=>job.jobType==='payment_discovery'
+      ? {...job,status,lastSuccessAt:'2026-09-01T00:00:00.000Z'} : job)
+    const result=deriveOperationsHealth({...facts,jobs},now)
+    expect(result.jobs.find(job=>job.jobType==='payment_discovery')).toMatchObject({lastRunStatus:status,status:'healthy'})
+    expect(result.health.scheduledJobs).toBe('healthy')
+  })
 })

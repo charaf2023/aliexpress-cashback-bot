@@ -38,13 +38,30 @@ describe('feature-control central API', () => {
     expect(fixture.getSnapshot).toHaveBeenCalledOnce()
   })
 
-  it('lets the customer-mutations master override every subordinate D1 mutation', async () => {
+  it('lets the customer-mutations master override every subordinate customer mutation', async () => {
     const fixture = environment(vi.fn(async () => ({ snapshot: snapshot({ CUSTOMER_MUTATIONS: false }), source: 'authoritative' as const })))
     for (const featureId of FEATURE_CONTROL_IDS) {
       const decision = await checkFeatureControl(featureId, fixture.env)
-      expect(decision.enabled).toBe(featureId === 'CUSTOMER_MUTATIONS' ? false : false)
-      expect(decision.masterOverride).toBe(featureId !== 'CUSTOMER_MUTATIONS')
+      const overridden = FEATURE_CONTROL_REGISTRY[featureId].overriddenByCustomerMutations
+      expect(decision.enabled).toBe(featureId === 'CUSTOMER_MUTATIONS' || overridden ? false : true)
+      expect(decision.masterOverride).toBe(overridden)
     }
+  })
+
+  it('treats an elapsed timed disable as enabled even before the alarm appends a new version', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-10-10T00:00:00.000Z'))
+    const expired = snapshot()
+    expired.controls.ORDER_CLAIM_SUBMISSION = {
+      ...expired.controls.ORDER_CLAIM_SUBMISSION,
+      enabled: false,
+      disabledUntil: '2026-10-09T00:00:00.000Z',
+    }
+    const fixture = environment(vi.fn(async () => ({ snapshot: expired, source: 'authoritative' as const })))
+    const decision = await checkFeatureControl('ORDER_CLAIM_SUBMISSION', fixture.env, 'order_claim')
+    expect(decision.enabled).toBe(true)
+    expect(decision.effectiveSource).toBe('authoritative')
+    vi.useRealTimers()
   })
 
   it('preserves every approved fail-open and fail-closed policy without a snapshot', async () => {

@@ -15,10 +15,15 @@ import {
 } from './http'
 import type { CustomerAuthStore, CustomerSessionRecord, OidcFlowRecord } from './store'
 import type { CustomerIdentityStore } from './identity-store'
+import { FEATURE_CONTROL_IDS } from '../feature-controls/registry'
+import { resetFeatureControlCacheForTest } from '../feature-controls/service'
 
 const origin = 'https://cashly.example'
 const now = new Date('2026-10-03T20:00:00Z')
 const allow = { limit: async () => ({ success: true }) }
+const featureSnapshot={loadedAt:Date.now(),controls:Object.fromEntries(FEATURE_CONTROL_IDS.map((featureId,index)=>[featureId,{
+  featureId,enabled:true,version:index+1,effectiveAt:'2026-10-10T00:00:00.000Z',disabledUntil:null,
+}]))}
 const env = {
   DATABASE_URL: 'unused',
   CASHLY_WEB_ORIGIN: origin,
@@ -27,6 +32,7 @@ const env = {
   TELEGRAM_OIDC_CALLBACK_URL: `${origin}/auth/telegram/callback`,
   CUSTOMER_READ_BURST_LIMITER: allow, CUSTOMER_READ_MINUTE_LIMITER: allow,
   LOGOUT_MINUTE_LIMITER: allow,
+  FEATURE_CONTROL_COORDINATOR:{getByName:()=>({getSnapshot:async()=>({snapshot:featureSnapshot,source:'authoritative'})})},
 } as CustomerAuthEnv
 
 class FakeStore implements CustomerAuthStore {
@@ -120,6 +126,8 @@ describe('customer web authentication HTTP foundation', () => {
         subject: 'telegram-subject', telegramUserId: '123456789', username: 'cashly',
       }),
     }
+    for(const control of Object.values(featureSnapshot.controls) as Array<{enabled:boolean;disabledUntil:string|null}>){control.enabled=true;control.disabledUntil=null}
+    resetFeatureControlCacheForTest()
   })
 
   async function start(returnTo = '/account') {
@@ -146,6 +154,14 @@ describe('customer web authentication HTTP foundation', () => {
     expect(store.flow?.returnPath).toBe('/')
     const authorization = new URL(response.headers.get('location')!)
     expect(authorization.searchParams.get('scope')).toBe('openid profile')
+  })
+
+  it('blocks Telegram Website sign-in starts without disabling callbacks or bot infrastructure', async () => {
+    featureSnapshot.controls.TELEGRAM_SIGN_IN.enabled=false
+    const response=await start()
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({error:'feature_temporarily_unavailable'})
+    expect(store.flow).toBeNull()
   })
 
   it('creates hash-only one-time handoffs and rejects replay', async () => {

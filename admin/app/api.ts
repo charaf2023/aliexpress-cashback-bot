@@ -3,6 +3,8 @@ export class AdminApiError extends Error {
     super(
       code === 'recent_auth_required'
         ? 'A fresh Cloudflare Access login is required for this sensitive financial action.'
+        : code === 'feature_temporarily_unavailable'
+          ? 'This operation is temporarily disabled in System Controls.'
         : status === 401
           ? 'Authentication required. Sign in through Cloudflare Access and try again.'
           : status === 403

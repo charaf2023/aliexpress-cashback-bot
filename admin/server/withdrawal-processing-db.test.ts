@@ -283,15 +283,30 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       .toBe('7|7|7|7|7|0')
     expect(query("select rolcanlogin::text from pg_roles where rolname='admin_action_executor';").output).toBe('false')
   })
-  it('applies 0057 with deterministic enabled defaults and least-privilege snapshot access',()=>{
-    expect(query("select count(*)||'|'||count(*) filter(where enabled) from admin_actions_api.feature_control_versions where effective_to is null;").output).toBe('7|7')
+  it('applies 0057 and 0060 with deterministic enabled defaults and least-privilege snapshot access',()=>{
+    expect(query("select count(*)||'|'||count(*) filter(where enabled) from admin_actions_api.feature_control_versions where effective_to is null;").output).toBe('19|19')
     expect(query("select pg_get_userbyid(proowner)||'|'||prosecdef::text||'|'||array_to_string(proconfig,',') from pg_proc where oid='cashly_runtime_api.read_feature_controls()'::regprocedure;").output)
       .toBe('admin_action_executor|true|search_path=pg_catalog, admin_actions_api')
     expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.read_feature_controls()','EXECUTE')||'|'||has_table_privilege('cashly_runtime','admin_actions_api.feature_control_versions','SELECT');").output).toBe('true|false')
     expect(query("select has_function_privilege('admin_readonly','admin_actions_api.read_feature_controls()','EXECUTE')||'|'||has_function_privilege('admin_actions','admin_actions_api.set_feature_control(text,boolean,integer,text,text,text,text,text,text,boolean)','EXECUTE');").output).toBe('true|true')
-    expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_feature_controls(); reset role;").output).toBe('7')
+    expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_feature_controls(); reset role;").output).toBe('19')
     expect(query("set role admin_actions; select count(*) from admin_actions_api.feature_control_versions; reset role;",true).status).not.toBe(0)
     expect(query("set role admin_readonly; select * from admin_actions_api.set_feature_control('SHOP_LINK_GENERATION',false,1,'reader','reader@example.invalid','operations','reader-request','reader-idempotency-0001','Unauthorized attempt',true); reset role;",true).status).not.toBe(0)
+  })
+  it('applies 0060 timed disables and automatic expiry with narrow grants and durable audit',()=>{
+    const signature='admin_actions_api.set_feature_control(text,boolean,integer,text,text,text,text,text,text,boolean,integer)'
+    expect(query(`select has_function_privilege('admin_actions','${signature}','EXECUTE')||'|'||has_function_privilege('admin_readonly','${signature}','EXECUTE')||'|'||has_function_privilege('public','${signature}','EXECUTE');`).output).toBe('true|false|false')
+    expect(query("select pg_get_userbyid(proowner)||'|'||prosecdef::text||'|'||array_to_string(proconfig,',') from pg_proc where oid='cashly_runtime_api.expire_feature_controls()'::regprocedure;").output)
+      .toBe('admin_action_executor|true|search_path=pg_catalog, admin_actions_api')
+    expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.expire_feature_controls()','EXECUTE')||'|'||has_function_privilege('admin_actions','cashly_runtime_api.expire_feature_controls()','EXECUTE')||'|'||has_function_privilege('public','cashly_runtime_api.expire_feature_controls()','EXECUTE');").output).toBe('true|false|false')
+    const initial=Number(query("select id from admin_actions_api.feature_control_versions where feature_id='GOOGLE_SIGN_IN' and effective_to is null;").output)
+    const disabled=query(`set role admin_actions; select result_code||'|'||(disabled_until is not null)::text||'|'||version::text from admin_actions_api.set_feature_control('GOOGLE_SIGN_IN',false,${initial},'operations-subject','operator@example.invalid','operations','d2-disable-request','d2-disable-idempotency-0001','Temporary auth incident',true,900); reset role;`).output.split(/\r?\n/)[0]
+    expect(disabled).toMatch(/^updated\|true\|\d+$/)
+    query("update admin_actions_api.feature_control_versions set effective_at=clock_timestamp()-interval '20 minutes',disabled_until=clock_timestamp()-interval '5 minutes' where feature_id='GOOGLE_SIGN_IN' and effective_to is null;")
+    expect(query("set role cashly_runtime; select feature_id from cashly_runtime_api.expire_feature_controls(); reset role;").output).toBe('GOOGLE_SIGN_IN')
+    expect(query("select enabled::text||'|'||(disabled_until is null)::text||'|'||transition_source from admin_actions_api.feature_control_versions where feature_id='GOOGLE_SIGN_IN' and effective_to is null;").output).toBe('true|true|automatic')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='feature_control.auto_reenabled' and target_reference='GOOGLE_SIGN_IN' and outcome='completed';").output).toBe('1')
+    expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.expire_feature_controls(); reset role;").output).toBe('0')
   })
   it('serializes versioned feature-control changes, idempotent retries, stale writes, and durable audit',()=>{
     const initial=Number(query("select id from admin_actions_api.feature_control_versions where feature_id='SHOP_LINK_GENERATION' and effective_to is null;").output)

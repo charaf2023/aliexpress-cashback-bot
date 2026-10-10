@@ -414,6 +414,13 @@
       "when": 1793026800000,
       "tag": "0059_admin_team_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1793113200000,
+      "tag": "0060_control_center_d2",
+      "breakpoints": true
     }
   ]
 }

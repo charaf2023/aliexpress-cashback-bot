@@ -149,6 +149,18 @@ describe('C2 customer action HTTP boundary', () => {
     expect(mocks.replySupport).not.toHaveBeenCalled()
   })
 
+  it('uses independent country and locale controls and stops before account mutation', async () => {
+    mocks.feature.mockImplementation(async (featureId:string) => ({ enabled: !['COUNTRY_CHANGES','LOCALE_CHANGES'].includes(featureId) }))
+    const country=await postCustomerCountry(request('/api/customer/country',{countryCode:'FR'}),env)
+    const locale=await postCustomerLocale(request('/api/customer/locale',{locale:'fr'}),env)
+    expect(country.status).toBe(503)
+    expect(locale.status).toBe(503)
+    expect(mocks.feature).toHaveBeenCalledWith('COUNTRY_CHANGES',env,'account_mutation')
+    expect(mocks.feature).toHaveBeenCalledWith('LOCALE_CHANGES',env,'account_mutation')
+    expect(mocks.updateCountry).not.toHaveBeenCalled()
+    expect(mocks.locale).not.toHaveBeenCalled()
+  })
+
   it('authenticates financial actions before the breaker and rejects before mutation', async () => {
     mocks.feature.mockResolvedValue({ enabled: false })
     const withdrawal = await postCustomerWithdrawal(request('/api/customer/withdrawals', {

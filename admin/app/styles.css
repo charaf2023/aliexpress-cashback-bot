@@ -171,6 +171,7 @@ body { margin: 0; min-width: 320px; }
 .operations-card p{margin:10px 0;color:var(--muted,#667085);font-size:.9rem}
 .operations-card a{display:inline-block;margin-top:8px}
 .operations-card-heading{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.system-control-duration{display:grid;gap:6px;margin-top:14px;color:var(--admin-muted,#667085);font-size:12px}.system-control-duration select{width:100%;min-height:40px;padding:9px 11px;border:1px solid var(--admin-line,#d8e0eb);border-radius:9px;background:var(--admin-raised,#fff);color:var(--admin-text,#253348)}
 .health-level{display:inline-flex;align-items:center;border-radius:999px;padding:4px 9px;text-transform:capitalize;font-size:.75rem;font-weight:700;background:#edf1f5;color:#475467}
 .health-level.healthy{background:#e7f6ed;color:#167044}.health-level.warning{background:#fff3d6;color:#8a5700}.health-level.critical{background:#fee4e2;color:#b42318}.health-level.unknown{background:#edf1f5;color:#475467}
 

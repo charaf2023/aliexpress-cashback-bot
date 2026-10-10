@@ -13,10 +13,12 @@ import {
   type PhaseARateLimitEnv,
 } from '../abuse/rate-limit'
 import { parseJsonObject, payloadTooLargeResponse, readBoundedBody } from '../http/bounded-body'
+import { checkFeatureControl, featureTemporarilyUnavailableResponse, type FeatureControlEnv } from '../feature-controls/service'
 
 const GOOGLE_FLOW_COOKIE = '__Host-cashly_oidc_google'
 const FLOW_SECONDS = 10 * 60
 export const IDENTITY_DECISION_BODY_BYTE_CAP = 1024
+type GoogleAuthEnv = CustomerAuthEnv & FeatureControlEnv
 
 type GoogleCallbackRejectionReason =
   | 'provider_error'
@@ -81,10 +83,11 @@ function deps(env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>)
 
 function unavailable() { return authJson({ error: 'authentication_unavailable' }, 503) }
 
-export async function startGoogleWebLogin(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+export async function startGoogleWebLogin(request: Request, env: GoogleAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
   let config: ReturnType<typeof requireGoogleAuthConfig>
   try { config = requireGoogleAuthConfig(env) } catch { return unavailable() }
   if (!configuredRequestOrigin(request, config.webOrigin)) return authJson({ error: 'invalid_origin' }, 403)
+  if (!(await checkFeatureControl('GOOGLE_SIGN_IN', env, 'google_sign_in')).enabled) return featureTemporarilyUnavailableResponse()
   const d = deps(env, overrides)
   const now = d.now()
   const url = new URL(request.url)
@@ -94,6 +97,10 @@ export async function startGoogleWebLogin(request: Request, env: CustomerAuthEnv
   let pendingIdentityId: PendingIdentityId | null = null
   let locale = normalizeCustomerLocale(url.searchParams.get('locale'))
   let returnPath = safeInternalReturnPath(url.searchParams.get('return_to') ?? '/app')
+  if ((intent === 'connect' || intent === 'link_pending')
+    && !(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) {
+    return featureTemporarilyUnavailableResponse()
+  }
   if (intent === 'connect') {
     const session = await resolveCustomerSession(request, env, { store: d.authStore, now: d.now })
     if (!session.ok) return authJson({ error: session.error }, session.error === 'invalid_origin' ? 403 : 401)
@@ -120,7 +127,7 @@ export async function startGoogleWebLogin(request: Request, env: CustomerAuthEnv
     'referrer-policy': 'no-referrer', 'set-cookie': hostCookie(GOOGLE_FLOW_COOKIE, verifier, FLOW_SECONDS, true, 'Lax') } })
 }
 
-export async function completeGoogleWebLogin(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
   let config: ReturnType<typeof requireGoogleAuthConfig>
   try { config = requireGoogleAuthConfig(env) } catch { return unavailable() }
   if (!configuredRequestOrigin(request, config.webOrigin)) return authJson({ error: 'invalid_origin' }, 403)
@@ -185,9 +192,11 @@ export async function completeGoogleWebLogin(request: Request, env: CustomerAuth
     const identity = { provider: 'google' as const, subject: google.subject }
     let userId: number | null
     if (flow.purpose === 'link_session') {
+      if (!(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) return featureTemporarilyUnavailableResponse()
       if (!flow.targetUserId) throw new Error('Missing link target.')
       await d.identityStore.attachIdentity(flow.targetUserId, identity); userId = flow.targetUserId
     } else if (flow.purpose === 'link_pending') {
+      if (!(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) return featureTemporarilyUnavailableResponse()
       if (!flow.pendingIdentityId) throw new Error('Missing pending identity.')
       userId = (await d.identityStore.linkPendingToVerified(flow.pendingIdentityId, identity)).user_id
     } else {
@@ -227,7 +236,7 @@ function pendingCsrfValid(request: Request, pendingCsrfHash: string): Promise<bo
     .then(async valid => valid && timingSafeEqualText(await sha256Base64Url(header!), pendingCsrfHash))
 }
 
-export async function getPendingIdentityDecision(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+export async function getPendingIdentityDecision(request: Request, env: GoogleAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
   let origin: string
   try { origin = requireCustomerWebOrigin(env) } catch { return unavailable() }
   if (!configuredRequestOrigin(request, origin)) return authJson({ error: 'invalid_origin' }, 403)
@@ -240,7 +249,7 @@ export async function getPendingIdentityDecision(request: Request, env: Customer
 
 export function pendingIdentityDecisionEnvelope(
   request: Request,
-  env: CustomerAuthEnv,
+  env: GoogleAuthEnv,
 ): { origin: string } | { response: Response } {
   let origin: string
   try { origin = requireCustomerWebOrigin(env) } catch { return { response: unavailable() } }
@@ -253,7 +262,7 @@ export function pendingIdentityDecisionEnvelope(
   return { origin }
 }
 
-export async function postPendingIdentityDecision(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+export async function postPendingIdentityDecision(request: Request, env: GoogleAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
   const envelope = pendingIdentityDecisionEnvelope(request, env)
   if ('response' in envelope) return envelope.response
   const { origin } = envelope
@@ -282,6 +291,9 @@ export async function postPendingIdentityDecision(request: Request, env: Custome
     return authJson({ location: '/auth/google/start?intent=link_pending' }, 200)
   }
   if (body?.action !== 'create_new') return authJson({ error: 'invalid_action' }, 422)
+  if (!(await checkFeatureControl('NEW_ACCOUNT_CREATION', env, 'new_account_creation')).enabled) {
+    return featureTemporarilyUnavailableResponse()
+  }
   try {
     const created = await d.identityStore.createPendingCustomer(tokenHash, pending.provider)
     return issueCustomerSessionRedirect({ request, userId: created.user_id, returnPath: '/auth/onboarding/country',
@@ -292,7 +304,7 @@ export async function postPendingIdentityDecision(request: Request, env: Custome
   }
 }
 
-export async function getConnectedProviders(request: Request, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
+export async function getConnectedProviders(request: Request, env: GoogleAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<Response> {
   const d = deps(env, overrides)
   const session = await resolveCustomerSession(request, env, { store: d.authStore, now: d.now })
   if (!session.ok) return authJson({ error: session.error }, session.error === 'invalid_origin' ? 403 : session.error === 'unauthenticated' ? 401 : 503)
@@ -312,7 +324,10 @@ export async function getConnectedProviders(request: Request, env: CustomerAuthE
 
 export async function createTelegramToGoogleLink(input: {
   telegramUserId: string; username: string | null; locale: 'ar' | 'en' | 'fr'
-}, env: CustomerAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<string> {
+}, env: GoogleAuthEnv, overrides?: Partial<GoogleAuthDependencies>): Promise<string> {
+  if (!(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) {
+    throw new Error('feature_temporarily_unavailable')
+  }
   const origin = requireCustomerWebOrigin(env)
   const d = deps(env, overrides); const now = d.now(); const token = d.randomToken(); const csrf = d.randomToken()
   await d.identityStore.createPending({ tokenHash: await sha256Base64Url(token),

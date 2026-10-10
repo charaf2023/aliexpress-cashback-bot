@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAdminApp } from './worker'
 
 const syncNow = vi.fn()
+const getFeatureControlDecision = vi.fn()
 const fresh = vi.fn(async () => ({ authenticatedAt: Math.floor(Date.now() / 1000) }))
 const url = 'https://admin.test/api/admin/actions/provider/sync'
 const headers: Record<string, string> = {
@@ -23,7 +24,7 @@ const env = {
   ALIEXPRESS_APP_KEY: 'unused',
   ALIEXPRESS_APP_SECRET: 'unused',
   CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com',
-  MAIN_WORKER: { syncNow },
+  MAIN_WORKER: { syncNow, getFeatureControlDecision },
 }
 const identity = (groups: string[]) => async () => ({
   email: 'operator@example.test',
@@ -35,6 +36,7 @@ const identity = (groups: string[]) => async () => ({
 beforeEach(() => {
   fresh.mockClear()
   syncNow.mockReset().mockResolvedValue({ status: 'completed', summaries: [] })
+  getFeatureControlDecision.mockReset().mockResolvedValue({ featureId: 'MANUAL_FULL_SYNC', enabled: true })
 })
 
 describe('manual AliExpress synchronization route', () => {
@@ -83,6 +85,16 @@ describe('manual AliExpress synchronization route', () => {
     }, env)
     expect(response.status).toBe(409)
     await expect(response.json()).resolves.toMatchObject({ error: 'already_running' })
+  })
+
+  it('returns a safe 503 without invoking the shared sync when manual sync is disabled', async () => {
+    getFeatureControlDecision.mockResolvedValue({ featureId: 'MANUAL_FULL_SYNC', enabled: false })
+    const response = await createAdminApp(identity(['operations']), fresh).request(url, {
+      method: 'POST', headers, body: JSON.stringify(validBody),
+    }, env)
+    expect(response.status).toBe(503)
+    await expect(response.json()).resolves.toEqual({ error: 'feature_temporarily_unavailable' })
+    expect(syncNow).not.toHaveBeenCalled()
   })
 
   it('records safe started and completed operational audit events with coarse counts', async () => {

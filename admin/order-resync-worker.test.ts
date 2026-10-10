@@ -6,11 +6,14 @@ vi.mock('./server/order-resync', async original => ({
 }))
 import { createAdminApp } from './worker'
 
+const getFeatureControlDecision=vi.fn()
+
 const env = {
   ASSETS:{fetch:async()=>new Response('asset')} as unknown as Fetcher,
   DATABASE_URL:'unused', ADMIN_ACTIONS_DATABASE_URL:'unused',
   ALIEXPRESS_APP_KEY:'unused', ALIEXPRESS_APP_SECRET:'unused',
   CF_ACCESS_TEAM_DOMAIN:'https://test-team.cloudflareaccess.com',
+  MAIN_WORKER:{getFeatureControlDecision},
 }
 const url = 'https://admin.test/api/admin/actions/orders/987654321098/resync'
 const headers:Record<string,string> = {
@@ -31,6 +34,7 @@ beforeEach(()=>{
     changedOrderCount:1, itemsCreated:0, itemsSettled:0, itemsCancelled:0,
     itemsReversed:0, settlementIssues:0, warnings:[], changedFields:['last_synced_at'],
   })
+  getFeatureControlDecision.mockReset().mockResolvedValue({featureId:'SINGLE_ORDER_RECHECK',enabled:true})
 })
 
 describe('finance manual order resync route',()=>{
@@ -59,6 +63,14 @@ describe('finance manual order resync route',()=>{
     expect(response.status).toBe(200)
     expect(stale).not.toHaveBeenCalled()
     expect(resyncKnownOrder).toHaveBeenCalledOnce()
+  })
+
+  it('returns a safe 503 and performs no provider re-check when the control is disabled',async()=>{
+    getFeatureControlDecision.mockResolvedValue({featureId:'SINGLE_ORDER_RECHECK',enabled:false})
+    const response=await createAdminApp(identity(['finance']),fresh).request(url,{method:'POST',headers,body:JSON.stringify(validBody)},env)
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({error:'feature_temporarily_unavailable'})
+    expect(resyncKnownOrder).not.toHaveBeenCalled()
   })
 
   it.each([

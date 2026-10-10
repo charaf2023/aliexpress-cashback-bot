@@ -23,6 +23,7 @@ const headers: Record<string, string> = {
 const body = {
   featureId: 'ORDER_CLAIM_SUBMISSION', enabled: false, expectedVersion: 7,
   idempotencyKey: 'feature-control-key-0001', reason: 'Pause new claims during incident review', confirmed: true,
+  disableDuration: 'manual',
 }
 const refreshFeatureControls = vi.fn()
 const env = {

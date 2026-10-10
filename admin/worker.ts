@@ -27,6 +27,7 @@ import { changeFeatureControl, listFeatureControls, parseFeatureControlChange } 
 import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminSupportTickets, parseSupportInbox, parseSupportReply, parseSupportStateAction } from './server/support'
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
+import type { FeatureControlId } from '../src/feature-controls/registry'
 import { parseFinancialReconciliationPageInput } from './server/financial-reconciliation-query'
 import {
   getFinancialReconciliationConflict,
@@ -57,7 +58,7 @@ import {
 interface MainWorkerSyncBinding {
   fetchAliExpressOrderById(orderId: string): Promise<import('../src/aliexpress/affiliate-orders').AffiliateOrderGetResponse>
   syncNow(): Promise<{
-    status:'completed'|'already_running'|'failed'
+    status:'completed'|'already_running'|'failed'|'disabled'
     summaries:Array<{
       jobSuccessful:boolean; ordersFetched:number; ordersUpserted:number
       cashbackItemsCreated:number; cashbackItemsSettledWaitingWithdrawal:number
@@ -65,6 +66,7 @@ interface MainWorkerSyncBinding {
     }>
   }>
   refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }>
+  getFeatureControlDecision(featureId: string): Promise<{ featureId: FeatureControlId; enabled: boolean }>
   kickSupportDelivery(): Promise<{ sent: number; manualReview: number }>
 }
 
@@ -77,6 +79,11 @@ interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv, Admin
 }
 interface AdminVariables { accessIdentity: AccessIdentity; actionActor: AdminActor }
 type AdminApp = Hono<{ Bindings: AdminBindings; Variables: AdminVariables }>
+
+async function adminProviderFeatureEnabled(env: AdminBindings, featureId: 'SINGLE_ORDER_RECHECK'|'MANUAL_FULL_SYNC'): Promise<boolean> {
+  try { return (await env.MAIN_WORKER.getFeatureControlDecision(featureId)).enabled }
+  catch { return false }
+}
 
 interface PageOptions {
   allowSearch?: boolean
@@ -334,7 +341,7 @@ export function createAdminApp(
         ...parsed,
         actorSubject: actor.subject,
         actorEmail: actor.email,
-        actorRole: actor.roles[0] === 'owner' ? 'finance' : actor.roles[0],
+        actorRole: actor.roles[0],
         requestId,
       }, c.env)
       if (changed.result_code === 'stale') {
@@ -354,6 +361,7 @@ export function createAdminApp(
         enabled: changed.enabled,
         version: Number(changed.version),
         effectiveAt: changed.effective_at,
+        disabledUntil: changed.disabled_until,
         propagation,
         warning: propagation === 'pending' ? 'saved_propagation_verification_pending' : null,
       })
@@ -880,6 +888,10 @@ export function createAdminApp(
     try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
     const parsed = parseOrderResyncBody(body)
     if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+    if (!await adminProviderFeatureEnabled(c.env, 'SINGLE_ORDER_RECHECK')) {
+      logAdminOperationalEvent({ event:'order.resync', requestId, orderId, outcome:'disabled', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({ error:'feature_temporarily_unavailable' },503)
+    }
     try {
       const result = await resyncKnownOrder({
         orderId, actorSubject: actor.subject, actorEmail: actor.email,
@@ -933,10 +945,15 @@ export function createAdminApp(
     try { body=await c.req.json() } catch { return c.json({ error:'invalid_request' },400) }
     const parsed=parseManualProviderSyncBody(body)
     if (!parsed) return c.json({ error:'invalid_request' },400)
+    if (!await adminProviderFeatureEnabled(c.env, 'MANUAL_FULL_SYNC')) {
+      logAdminOperationalEvent({ event:'provider.sync', requestId, outcome:'disabled', durationMs:Date.now()-startedAt, actorCapability })
+      return c.json({ error:'feature_temporarily_unavailable' },503)
+    }
     const audit = { event:'provider.sync' as const, requestId, actorCapability, actorSubject:actor.subject, reason:parsed.reason }
     logAdminOperationalEvent({ ...audit, outcome:'started', durationMs:0 })
     try {
       const result=await c.env.MAIN_WORKER.syncNow()
+      if (result.status==='disabled') return c.json({ error:'feature_temporarily_unavailable' },503)
       if (result.status==='already_running') {
         logAdminOperationalEvent({ ...audit, outcome:'conflict', durationMs:Date.now()-startedAt })
         return c.json({ error:'already_running', status:result.status },409)

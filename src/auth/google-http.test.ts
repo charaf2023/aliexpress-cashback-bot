@@ -6,14 +6,20 @@ import { completeGoogleWebLogin, googleAuthCookieNames, postPendingIdentityDecis
 import { customerAuthCookieNames } from './http'
 import type { CustomerIdentityStore, IdentityProvider, PendingIdentityRecord, VerifiedProviderIdentity } from './identity-store'
 import type { CustomerAuthStore, CustomerSessionRecord, OidcFlowClaimFailureReason, OidcFlowRecord } from './store'
+import { FEATURE_CONTROL_IDS } from '../feature-controls/registry'
+import { resetFeatureControlCacheForTest } from '../feature-controls/service'
 
 const origin='https://cashly.example'; const now=new Date('2026-10-06T12:00:00Z')
 const allow={limit:async()=>({success:true})}
+const enabledFeatureSnapshot={loadedAt:Date.now(),controls:Object.fromEntries(FEATURE_CONTROL_IDS.map((featureId,index)=>[featureId,{
+  featureId,enabled:true,version:index+1,effectiveAt:'2026-10-10T00:00:00.000Z',disabledUntil:null,
+}]))}
 const env={ DATABASE_URL:'unused',CASHLY_WEB_ORIGIN:origin,
   GOOGLE_OIDC_CLIENT_ID:'cashly-web.apps.googleusercontent.com',GOOGLE_OIDC_CLIENT_SECRET:'development-secret-value',
   GOOGLE_OIDC_CALLBACK_URL:`${origin}/auth/google/callback`,
   CUSTOMER_READ_BURST_LIMITER:allow,CUSTOMER_READ_MINUTE_LIMITER:allow,
   IDENTITY_DECISION_BURST_LIMITER:allow,IDENTITY_DECISION_MINUTE_LIMITER:allow,
+  FEATURE_CONTROL_COORDINATOR:{getByName:()=>({getSnapshot:async()=>({snapshot:enabledFeatureSnapshot,source:'authoritative'})})},
 } as CustomerAuthEnv
 const state='s'.repeat(43), verifier='v'.repeat(43), nonce='n'.repeat(43), pending='p'.repeat(43), pendingCsrf='q'.repeat(43)
 
@@ -64,6 +70,10 @@ describe('Google auth and identity decision HTTP',()=>{
     now:()=>now,randomToken:()=>tokens.shift()!,exchangeCode:async()=> 'signed-id-token',verifyToken:async()=>({subject:'google-subject',email:'same@example.test',emailVerified:true})}
     ;(env as CustomerAuthEnv & Record<string, unknown>).IDENTITY_DECISION_BURST_LIMITER=allow
     ;(env as CustomerAuthEnv & Record<string, unknown>).IDENTITY_DECISION_MINUTE_LIMITER=allow
+    for (const control of Object.values(enabledFeatureSnapshot.controls) as Array<{enabled:boolean;disabledUntil:string|null}>) {
+      control.enabled=true;control.disabledUntil=null
+    }
+    resetFeatureControlCacheForTest()
     warning=vi.spyOn(console,'warn').mockImplementation(()=>{});information=vi.spyOn(console,'log').mockImplementation(()=>{})})
   afterEach(()=>vi.restoreAllMocks())
   async function start(){return startGoogleWebLogin(new Request(`${origin}/auth/google/start?return_to=/app&locale=ar`),env,deps)}
@@ -85,6 +95,43 @@ describe('Google auth and identity decision HTTP',()=>{
     const events=information.mock.calls.map((call:unknown[])=>JSON.parse(String(call[0])).event)
     expect(events).toEqual(['google_auth_flow_created','google_callback_received','google_callback_flow_claimed'])
     for(const sensitive of [state,verifier,nonce,'once','google-subject','same@example.test'])expect(raw).not.toContain(sensitive)
+  })
+
+  it('blocks a new Google OAuth start before flow creation when Google sign-in is disabled',async()=>{
+    enabledFeatureSnapshot.controls.GOOGLE_SIGN_IN.enabled=false
+    const response=await start()
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({error:'feature_temporarily_unavailable'})
+    expect(auth.flow).toBeNull()
+  })
+
+  it('allows an existing identity callback but blocks only new canonical account creation',async()=>{
+    identity.known=7
+    await start();enabledFeatureSnapshot.controls.NEW_ACCOUNT_CREATION.enabled=false;resetFeatureControlCacheForTest()
+    expect((await callback()).status).toBe(303)
+    expect(auth.sessions.size).toBe(1)
+
+    auth=new AuthStore();identity=new IdentityStore();deps.authStore=auth;deps.identityStore=identity
+    tokens=[state,verifier,nonce,pending,pendingCsrf,'t'.repeat(43),'c'.repeat(43)]
+    resetFeatureControlCacheForTest();await start();await callback()
+    const response=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/decision`,{method:'POST',headers:{origin,
+      'content-type':'application/json','x-csrf-token':pendingCsrf,cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`},body:JSON.stringify({action:'create_new'})}),env,deps)
+    expect(response.status).toBe(503)
+    expect(identity.created).toBe(0)
+    expect(identity.pendingRecord).not.toBeNull()
+  })
+
+  it('blocks Google identity-link starts without affecting ordinary login starts',async()=>{
+    enabledFeatureSnapshot.controls.IDENTITY_LINKING.enabled=false
+    const existing='u'.repeat(43)
+    auth.sessions.set(await sha256Base64Url(existing),{userId:73,locale:'fr',csrfHash:await sha256Base64Url('z'.repeat(43)),
+      expiresAt:new Date(now.getTime()+60_000),destinationCountryCode:'FR',destinationCountryConfirmed:true})
+    const linked=await startGoogleWebLogin(new Request(`${origin}/auth/google/start?intent=connect`,{
+      headers:{cookie:`${customerAuthCookieNames.session}=${existing}`},
+    }),env,deps)
+    expect(linked.status).toBe(503)
+    expect(auth.flow).toBeNull()
+    expect((await start()).status).toBe(302)
   })
 
   it.each([

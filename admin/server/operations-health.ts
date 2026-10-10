@@ -21,6 +21,7 @@ export function operationalAgeHours(timestamp: string | null, now: number): numb
 
 function jobHealth(jobType: string, completedAt: string | null | undefined, lastStatus:string, durationMs:number, recentFailures: number, now: number): HealthLevel {
   if (recentFailures >= 3) return 'critical'
+  if (lastStatus === 'skipped_disabled' || lastStatus === 'lease_busy') return 'healthy'
   if (!completedAt) return 'critical'
   const age = operationalAgeHours(completedAt, now)
   const maximumHours = jobType === 'payment_discovery' ? 0.25 : jobType === 'lifecycle' ? 2 : 26

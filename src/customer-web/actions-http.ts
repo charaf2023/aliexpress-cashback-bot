@@ -208,7 +208,7 @@ export async function getCustomerCountryHttp(request: Request, env: CustomerActi
 }
 
 export async function postCustomerCountry(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await prepareMutation(request, env, customerBodyByteCaps.country, 'account_mutation')
+  const context = await prepareMutation(request, env, customerBodyByteCaps.country, 'account_mutation', 'COUNTRY_CHANGES')
   if ('response' in context) return context.response
   const body = context.body
   if (!body || !keysExactly(body, ['countryCode']) || typeof body.countryCode !== 'string' || !/^[A-Z]{2}$/.test(body.countryCode)) {
@@ -345,7 +345,7 @@ export async function postCustomerReplacement(
 }
 
 export async function postCustomerLocale(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
-  const context = await prepareMutation(request, env, customerBodyByteCaps.locale, 'account_mutation')
+  const context = await prepareMutation(request, env, customerBodyByteCaps.locale, 'account_mutation', 'LOCALE_CHANGES')
   if ('response' in context) return context.response
   const body = context.body
   if (!body || !keysExactly(body, ['locale'])) return response({ error: 'invalid_request' }, 400)

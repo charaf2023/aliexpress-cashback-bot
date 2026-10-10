@@ -210,6 +210,31 @@ describe('Cashly core Telegram handler UX', () => {
     expect(bot.sendMessage.mock.calls.at(-1)?.[1]).toBe(t('en', 'common.feature_unavailable'))
   })
 
+  it('applies the Telegram mutation overlay before the shared Add Order breaker', async () => {
+    checkFeatureControl.mockImplementation(async (featureId:string) => ({
+      featureId, enabled: featureId !== 'TELEGRAM_CUSTOMER_MUTATIONS', effectiveSource: 'authoritative',
+      disabledUntil: null, masterOverride: false,
+    }))
+    findExisting.mockResolvedValue({ id: 71, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    findUser.mockResolvedValue({ id: 71, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    const claim = vi.fn()
+    await expect(handleTelegramUpdate(message('90071992547409931234'), env, transport(), undefined, claim))
+      .resolves.toMatchObject({ responseType: 'feature_disabled' })
+    expect(checkFeatureControl).toHaveBeenCalledWith('TELEGRAM_CUSTOMER_MUTATIONS', env, 'telegram_customer_mutation')
+    expect(checkFeatureControl).not.toHaveBeenCalledWith('ORDER_CLAIM_SUBMISSION', expect.anything(), expect.anything())
+    expect(claim).not.toHaveBeenCalled()
+  })
+
+  it('keeps read-only Telegram commands available when the mutation overlay is disabled', async () => {
+    checkFeatureControl.mockImplementation(async (featureId:string) => ({
+      featureId, enabled: featureId !== 'TELEGRAM_CUSTOMER_MUTATIONS', effectiveSource: 'authoritative',
+      disabledUntil: null, masterOverride: false,
+    }))
+    findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale: 'en', createdAt: new Date() })
+    await expect(handleTelegramUpdate(message('/menu'), env, transport())).resolves.toMatchObject({ responseType: 'help' })
+    expect(checkFeatureControl).not.toHaveBeenCalled()
+  })
+
   it.each(['ar', 'en', 'fr'] as const)('rejects a malformed numeric Order ID with a localized %s error', async (locale) => {
     findExisting.mockResolvedValue({ id: 71, telegramUserId: '42', locale, createdAt: new Date() })
     findUser.mockResolvedValue({ id: 71, telegramUserId: '42', locale, createdAt: new Date() })

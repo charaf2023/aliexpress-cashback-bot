@@ -14,6 +14,16 @@ export interface FeatureControlDecision {
   masterOverride: boolean
 }
 
+export function isFeatureControlEffectivelyEnabled(
+  control: Pick<FeatureControlSnapshot['controls'][FeatureControlId], 'enabled' | 'disabledUntil'>,
+  now = Date.now(),
+): boolean {
+  if (control.enabled) return true
+  if (!control.disabledUntil) return false
+  const expiry = Date.parse(control.disabledUntil)
+  return Number.isFinite(expiry) && expiry <= now
+}
+
 export const FEATURE_CONTROL_ISOLATE_TTL_MS = 2_500
 const COORDINATOR_NAME = 'cashly-feature-controls-v1'
 let isolateSnapshot: FeatureControlSnapshot | null = null
@@ -79,8 +89,10 @@ export async function checkFeatureControl(
     const { snapshot, source } = await readSnapshot(env)
     const control = snapshot.controls[featureId]
     const master = snapshot.controls.CUSTOMER_MUTATIONS
-    const masterOverride = FEATURE_CONTROL_REGISTRY[featureId].overriddenByCustomerMutations && !master.enabled
-    const enabled = control.enabled && !masterOverride
+    const now = Date.now()
+    const masterEnabled = isFeatureControlEffectivelyEnabled(master, now)
+    const masterOverride = FEATURE_CONTROL_REGISTRY[featureId].overriddenByCustomerMutations && !masterEnabled
+    const enabled = isFeatureControlEffectivelyEnabled(control, now) && !masterOverride
     if (!enabled) logCoalesced('feature_disabled_rejection', featureId, routeCategory)
     return { featureId, enabled, effectiveSource: source, disabledUntil: control.disabledUntil, masterOverride }
   } catch {

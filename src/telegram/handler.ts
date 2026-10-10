@@ -474,6 +474,15 @@ async function rejectDisabledTelegramFeature(
   env: TelegramHandlerEnv,
   transport: TelegramMessageTransport,
 ): Promise<TelegramUpdateResult | null> {
+  if (featureId !== 'TELEGRAM_CUSTOMER_MUTATIONS') {
+    const overlay = await checkFeatureControl('TELEGRAM_CUSTOMER_MUTATIONS', env, 'telegram_customer_mutation')
+    if (!overlay.enabled) {
+      await transport.sendMessage(chatId, t(locale, 'common.feature_unavailable'), {
+        replyMarkup: createMainReplyKeyboard(locale),
+      })
+      return result('feature_disabled')
+    }
+  }
   const decision = await checkFeatureControl(featureId, env, 'telegram_customer_mutation')
   if (decision.enabled) return null
   await transport.sendMessage(chatId, t(locale, 'common.feature_unavailable'), {
@@ -1358,6 +1367,10 @@ export async function handleTelegramUpdate(
     if (!telegramUser) {
       if (callback.data === 'identity:new:telegram') {
         await safelyAnswerCallbackQuery(messageTransport, callback.id)
+        const featureBlocked = await rejectDisabledTelegramFeature(
+          'NEW_ACCOUNT_CREATION', 'ar', chatId, env, messageTransport,
+        )
+        if (featureBlocked) return featureBlocked
         telegramUser = await findOrCreateTelegramUser(callback.from, env)
         const locale = normalizeCustomerLocale(telegramUser.locale)
         await messageTransport.sendMessage(chatId, t(locale, 'start.welcome'), { replyMarkup: createMainReplyKeyboard(locale) })
@@ -1366,6 +1379,10 @@ export async function handleTelegramUpdate(
       }
       if (callback.data === 'identity:link:google') {
         await safelyAnswerCallbackQuery(messageTransport, callback.id)
+        const featureBlocked = await rejectDisabledTelegramFeature(
+          'IDENTITY_LINKING', 'ar', chatId, env, messageTransport,
+        )
+        if (featureBlocked) return featureBlocked
         try {
           const url = await createTelegramToGoogleLink({ telegramUserId: String(callback.from.id),
             username: callback.from.username?.trim() || null, locale: 'ar' }, env)
@@ -1390,6 +1407,10 @@ export async function handleTelegramUpdate(
     const localeSelection = /^locale:(ar|en|fr)$/.exec(callback.data)
     if (localeSelection) {
       await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      const featureBlocked = await rejectDisabledTelegramFeature(
+        'LOCALE_CHANGES', locale, chatId, env, messageTransport,
+      )
+      if (featureBlocked) return featureBlocked
       locale = localeSelection[1] as CustomerLocale
       await setTelegramUserLocale(telegramUser.id, locale, env)
       await messageTransport.sendMessage(chatId, t(locale, 'language.changed'), {
@@ -1401,6 +1422,10 @@ export async function handleTelegramUpdate(
     const countrySelection = /^country:set:([A-Z]{2})$/.exec(callback.data)
     if (countrySelection) {
       await safelyAnswerCallbackQuery(messageTransport, callback.id)
+      const featureBlocked = await rejectDisabledTelegramFeature(
+        'COUNTRY_CHANGES', locale, chatId, env, messageTransport,
+      )
+      if (featureBlocked) return featureBlocked
       try {
         const destination = await setCustomerDestination(telegramUser.id, countrySelection[1], env)
         await messageTransport.sendMessage(chatId, t(locale, 'country.changed', {
