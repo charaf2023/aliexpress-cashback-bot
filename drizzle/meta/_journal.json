@@ -407,6 +407,13 @@
       "when": 1792940400000,
       "tag": "0058_unified_support_inbox",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1793026800000,
+      "tag": "0059_admin_team_roles",
+      "breakpoints": true
     }
   ]
 }

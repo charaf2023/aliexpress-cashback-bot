@@ -9,6 +9,7 @@ import { OrderResyncAction } from './OrderResyncAction'
 import { FinancialReconciliationActions } from './FinancialReconciliationActions'
 import { OperationsPage } from './OperationsPage'
 import { SupportConversationPage, SupportInboxPage } from './SupportPage'
+import { TeamRolesPage } from './TeamRolesPage'
 import { AnalyticsPage } from './AnalyticsPage'
 import { AdminIcon, type AdminIconName } from './icons'
 import {
@@ -69,6 +70,7 @@ export const ADMIN_NAVIGATION_GROUPS:NavigationGroup[] = [
   ] },
   { label:'People', items:[
     { path:'/users', label:'Users', icon:'users' },
+    { path:'/team', label:'Team & Roles', icon:'users' },
     { path:'/support', label:'Support', icon:'notifications' },
     { path:'/notifications', label:'Notifications', icon:'notifications' },
   ] },
@@ -712,10 +714,12 @@ export function AdminApp(){
   const [open,setOpen]=useState(false)
   const [collapsed,setCollapsed]=useState(()=>readSidebarPreference(browserSidebarStorage()))
   const location=useLocation()
-  const identity=useApi<{identity:{email:string|null};roleLabel:string}>('/api/admin/me')
+   const identity=useApi<{identity:{email:string|null};roleLabel:string;capabilities:string[]}>('/api/admin/me')
   const menuButtonRef=useRef<HTMLButtonElement>(null)
   const sidebarRef=useRef<HTMLElement>(null)
-  const navigation=ADMIN_NAVIGATION_GROUPS.flatMap(group=>group.items)
+   const canManageTeam=identity.data?.capabilities.includes('team_roles_manage')===true
+   const visibleNavigation=ADMIN_NAVIGATION_GROUPS.map(group=>({...group,items:group.items.filter(item=>item.path!=='/team'||canManageTeam)}))
+   const navigation=visibleNavigation.flatMap(group=>group.items)
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
   useEffect(()=>writeSidebarPreference(collapsed,browserSidebarStorage()),[collapsed])
   useEffect(()=>setOpen(false),[location.pathname])
@@ -740,15 +744,16 @@ export function AdminApp(){
     return()=>{document.body.style.overflow=previousOverflow;document.removeEventListener('keydown',handleKeyDown)}
   },[open])
   const roleLabel=identity.data?.roleLabel??(identity.loading?'Verifying access':'Restricted')
+   if(identity.error instanceof AdminApiError&&identity.error.status===403)return <main className="admin-access-denied"><ErrorState title="Cashly Admin access denied" message="You are authenticated but are not authorized for Cashly Admin."/></main>
   return <div className={`app-shell ${collapsed?'sidebar-collapsed':''}`}>
     <button ref={menuButtonRef} className="mobile-menu" onClick={()=>setOpen(value=>!value)} aria-label={open?'Close navigation':'Open navigation'} aria-expanded={open} aria-controls="admin-sidebar"><AdminIcon name={open?'close':'menu'}/><span>{open?'Close':'Menu'}</span></button>
     <aside ref={sidebarRef} id="admin-sidebar" className={`sidebar ${open?'open':''}`} aria-label="Admin workspace">
       <div className="brand"><div className="brand-mark" aria-hidden="true">AC</div><div className="brand-copy"><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} {roleLabel}</span></div><button className="sidebar-close" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"><AdminIcon name="close"/></button></div>
       <button className="sidebar-toggle" type="button" onClick={()=>setCollapsed(value=>!value)} aria-label={collapsed?'Expand sidebar':'Collapse sidebar'} aria-pressed={collapsed} data-tooltip={collapsed?'Expand sidebar':'Collapse sidebar'}><AdminIcon name={collapsed?'expand':'collapse'}/><span>{collapsed?'Expand sidebar':'Collapse sidebar'}</span></button>
-      <nav aria-label="Admin navigation">{ADMIN_NAVIGATION_GROUPS.map(group=><div className="nav-group" key={group.label}><span className="nav-group-label">{group.label}</span>{group.items.map(item=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)} aria-label={item.label} data-tooltip={item.label}><span className="nav-icon"><AdminIcon name={item.icon}/></span><span className="nav-label">{item.label}</span></NavLink>)}</div>)}</nav>
+       <nav aria-label="Admin navigation">{visibleNavigation.map(group=><div className="nav-group" key={group.label}><span className="nav-group-label">{group.label}</span>{group.items.map(item=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)} aria-label={item.label} data-tooltip={item.label}><span className="nav-icon"><AdminIcon name={item.icon}/></span><span className="nav-label">{item.label}</span></NavLink>)}</div>)}</nav>
       <div className="sidebar-footer" tabIndex={0} aria-label={`Access protected. Current role: ${roleLabel}`} data-tooltip={`Access protected · ${roleLabel}`}><span className="role-icon"><AdminIcon name="shield"/></span><div className="sidebar-footer-copy"><span><i className="dot"/>Access protected</span><strong>{roleLabel}</strong></div></div>
     </aside>
     {open&&<button className="scrim" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"/>}
-    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/operations" element={<OperationsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main>
+    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/operations" element={<OperationsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/team" element={<TeamRolesPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main>
   </div>
 }

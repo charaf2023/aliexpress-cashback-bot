@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 const source = readFileSync('admin/app/SupportPage.tsx', 'utf8')
+const styles = readFileSync('admin/app/styles.css', 'utf8')
 
 describe('Admin unified Support live UX', () => {
   it('offers bounded workflow inbox filters and no assignment model', () => {
@@ -33,5 +34,22 @@ describe('Admin unified Support live UX', () => {
     }
     expect(source).toContain('scrollHeight-el.scrollTop-el.clientHeight<80')
     expect(source).toContain('New messages')
+  })
+
+  it('uses native dark Admin surfaces and distinct semantic message treatments', () => {
+    expect(styles).toMatch(/\.support-inbox-card[^}]*background:linear-gradient\([^}]*var\(--admin-card\)/s)
+    expect(styles).toMatch(/\.support-conversation-panel[^}]*background:var\(--admin-card\)/s)
+    expect(styles).toMatch(/\.support-message\{[^}]*background:#12233a/s)
+    expect(styles).toMatch(/\.support-message\.staff[^}]*background:/s)
+    expect(styles).toMatch(/\.support-reply-form textarea[^}]*background:var\(--admin-raised\)/s)
+    expect(styles.lastIndexOf('.support-inbox-card{')).toBeGreaterThan(styles.indexOf('background:#fff'))
+  })
+
+  it('keeps workflow badges readable and mobile conversations bounded', () => {
+    expect(styles).toContain('.state-waiting_staff')
+    expect(styles).toContain('.state-waiting_customer')
+    expect(styles).toContain('.state-closed')
+    expect(styles).toMatch(/@media\(max-width:720px\)[\s\S]*\.support-message\{max-width:92%/)
+    expect(styles).toMatch(/\.support-message[^}]*overflow-wrap:\s*anywhere/s)
   })
 })

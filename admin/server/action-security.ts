@@ -1,6 +1,6 @@
 ﻿import type { AccessIdentity } from './auth'
 
-export const ADMIN_ROLES = ['read_only', 'support', 'operations', 'finance'] as const
+export const ADMIN_ROLES = ['read_only', 'support', 'operations', 'finance', 'owner'] as const
 export type AdminRole = typeof ADMIN_ROLES[number]
 
 export const ADMIN_CAPABILITIES = [
@@ -8,6 +8,7 @@ export const ADMIN_CAPABILITIES = [
   'provider_sync',
   'system_controls_manage',
   'support_manage',
+  'team_roles_manage',
   'financial_reconciliation_review',
   'withdrawal_process',
   'withdrawal_reject',
@@ -32,6 +33,7 @@ const capabilityRoles: Record<AdminCapability, readonly AdminRole[]> = {
   provider_sync: ['operations', 'finance'],
   system_controls_manage: ['operations', 'finance'],
   support_manage: ['support', 'operations'],
+  team_roles_manage: ['owner'],
   financial_reconciliation_review: ['finance'],
   withdrawal_process: ['operations', 'finance'],
   withdrawal_reject: ['finance'],
@@ -50,6 +52,10 @@ const capabilityRoles: Record<AdminCapability, readonly AdminRole[]> = {
   notification_suppress: ['operations'],
 }
 
+for (const capability of ADMIN_CAPABILITIES) {
+  if (!capabilityRoles[capability].includes('owner')) capabilityRoles[capability] = [...capabilityRoles[capability], 'owner']
+}
+
 export interface AdminActor {
   subject: string
   email: string | null
@@ -64,7 +70,7 @@ export interface AdminSubjectRoleConfig {
   ADMIN_READONLY_SUBJECTS?: string
 }
 
-const subjectConfigByRole: Record<AdminRole, keyof AdminSubjectRoleConfig> = {
+const subjectConfigByRole: Record<Exclude<AdminRole, 'owner'>, keyof AdminSubjectRoleConfig> = {
   finance: 'ADMIN_FINANCE_SUBJECTS',
   operations: 'ADMIN_OPERATIONS_SUBJECTS',
   support: 'ADMIN_SUPPORT_SUBJECTS',
@@ -89,7 +95,7 @@ export function actorFromAccessIdentity(
     .filter((group): group is AdminRole => (ADMIN_ROLES as readonly string[]).includes(group))
   const subjectRoles: AdminRole[] = []
   let configurationValid = true
-  for (const role of ADMIN_ROLES) {
+  for (const role of ADMIN_ROLES.filter((value): value is Exclude<AdminRole, 'owner'> => value !== 'owner')) {
     const subjects = configuredSubjects(config[subjectConfigByRole[role]])
     if (subjects === null) {
       configurationValid = false
@@ -111,6 +117,12 @@ export function actorFromAccessIdentity(
   }
 }
 
+export function isSoleLegacyOwnerBootstrapSubject(identity: AccessIdentity, config: AdminSubjectRoleConfig): boolean {
+  if (!identity.subject) return false
+  const subjects = configuredSubjects(config.ADMIN_FINANCE_SUBJECTS)
+  return subjects !== null && subjects.size === 1 && subjects.has(identity.subject)
+}
+
 export function isKnownAdminReader(actor: AdminActor): boolean {
   return actor.roles.some((role) => ADMIN_ROLES.includes(role))
 }
@@ -120,6 +132,7 @@ const roleLabels: Record<AdminRole, string> = {
   support: 'Support',
   operations: 'Operations',
   finance: 'Finance',
+  owner: 'Owner',
 }
 
 export function adminRoleLabel(actor: AdminActor): string {

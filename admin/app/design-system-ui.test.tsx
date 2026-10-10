@@ -49,10 +49,11 @@ describe('unified Admin design system',()=>{
   it('renders grouped navigation with a named icon, tooltip, and current-page state for every primary route',()=>{
     expect(ADMIN_NAVIGATION_PATHS).toEqual([
       '/','/analytics','/operations','/orders','/funding','/withdrawals',
-      '/financial-reconciliation','/users','/support','/notifications','/settings',
+      '/financial-reconciliation','/users','/team','/support','/notifications','/settings',
     ])
     const html=renderToStaticMarkup(<MemoryRouter initialEntries={['/funding']}><AdminApp/></MemoryRouter>)
     for(const label of ['Dashboard','Analytics','Operations','Orders','Funding','Withdrawals','Financial Reconciliation','Users','Notifications','Settings'])expect(html).toContain(`data-tooltip="${label}"`)
+    expect(html).not.toContain('data-tooltip="Team &amp; Roles"')
     expect(html).toContain('aria-current="page"')
     expect(html).toContain('aria-label="Collapse sidebar"')
     expect(html).toContain('aria-controls="admin-sidebar"')

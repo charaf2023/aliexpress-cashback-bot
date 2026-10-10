@@ -7,6 +7,9 @@ import {
   validateActionRequest,
   validateExactDecimal,
   validateIdempotencyKey,
+  isSoleLegacyOwnerBootstrapSubject,
+  ADMIN_CAPABILITIES,
+  requiredRoles,
 } from './action-security'
 
 describe('admin action security foundation', () => {
@@ -25,6 +28,33 @@ describe('admin action security foundation', () => {
     expect(hasCapability(operations, 'financial_reconciliation_review')).toBe(false)
     expect(hasCapability(operations, 'business_analytics_view')).toBe(false)
     expect(hasCapability(operations, 'expense_manage')).toBe(false)
+  })
+  it('gives Owner every capability while keeping Team & Roles Owner-only', () => {
+    const owner = actorFromAccessIdentity({ subject: 'owner-subject', email: 'owner@example.test', groups: ['owner'], issuedAt: null })
+    for (const capability of ADMIN_CAPABILITIES) expect(hasCapability(owner, capability)).toBe(true)
+    for (const role of ['finance', 'operations', 'support', 'read_only'] as const) {
+      const actor = actorFromAccessIdentity({ subject: `${role}-subject`, email: null, groups: [role], issuedAt: null })
+      expect(hasCapability(actor, 'team_roles_manage')).toBe(false)
+    }
+  })
+  it('preserves the reviewed non-Owner separation-of-duties matrix', () => {
+    const expected = {
+      finance: ['order_resync','provider_sync','system_controls_manage','financial_reconciliation_review','withdrawal_process','withdrawal_reject','withdrawal_fail','withdrawal_pay','withdrawal_destination_reveal','withdrawal_method_manage','business_settings_manage','business_analytics_view','expense_manage','funding_create','funding_cancel','funding_confirm'],
+      operations: ['provider_sync','system_controls_manage','support_manage','withdrawal_process','notification_retry','notification_acknowledge','notification_suppress'],
+      support: ['support_manage','notification_retry','notification_acknowledge'],
+      read_only: [],
+    } as const
+    for (const [role, capabilities] of Object.entries(expected)) {
+      const actual = ADMIN_CAPABILITIES.filter((capability) => requiredRoles(capability).includes(role as never))
+      expect(actual).toEqual(capabilities)
+    }
+  })
+  it('permits legacy Owner bootstrap only for one exact trusted Finance subject', () => {
+    const identity = { subject: 'trusted-subject', email: 'owner@example.test', groups: ['finance'], issuedAt: null }
+    expect(isSoleLegacyOwnerBootstrapSubject(identity, { ADMIN_FINANCE_SUBJECTS: 'trusted-subject' })).toBe(true)
+    expect(isSoleLegacyOwnerBootstrapSubject(identity, { ADMIN_FINANCE_SUBJECTS: 'trusted-subject,other-subject' })).toBe(false)
+    expect(isSoleLegacyOwnerBootstrapSubject(identity, { ADMIN_FINANCE_SUBJECTS: 'other-subject' })).toBe(false)
+    expect(isSoleLegacyOwnerBootstrapSubject(identity, { ADMIN_FINANCE_SUBJECTS: 'invalid subject' })).toBe(false)
   })
   it('matches configured role names without case sensitivity but does not infer from email', () => {
     const finance = actorFromAccessIdentity({ subject: 'sub', email: 'staff@example.test', groups: [' Finance '], issuedAt: null })
