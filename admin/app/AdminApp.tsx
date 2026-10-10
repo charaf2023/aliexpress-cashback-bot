@@ -8,6 +8,7 @@ import { BusinessSettingsPanel } from './BusinessSettingsPanel'
 import { OrderResyncAction } from './OrderResyncAction'
 import { FinancialReconciliationActions } from './FinancialReconciliationActions'
 import { OperationsPage } from './OperationsPage'
+import { SupportConversationPage, SupportInboxPage } from './SupportPage'
 import { AnalyticsPage } from './AnalyticsPage'
 import { AdminIcon, type AdminIconName } from './icons'
 import {
@@ -68,6 +69,7 @@ export const ADMIN_NAVIGATION_GROUPS:NavigationGroup[] = [
   ] },
   { label:'People', items:[
     { path:'/users', label:'Users', icon:'users' },
+    { path:'/support', label:'Support', icon:'notifications' },
     { path:'/notifications', label:'Notifications', icon:'notifications' },
   ] },
   { label:'Configuration', items:[{ path:'/settings', label:'Settings', icon:'settings' }] },
@@ -747,6 +749,6 @@ export function AdminApp(){
       <div className="sidebar-footer" tabIndex={0} aria-label={`Access protected. Current role: ${roleLabel}`} data-tooltip={`Access protected · ${roleLabel}`}><span className="role-icon"><AdminIcon name="shield"/></span><div className="sidebar-footer-copy"><span><i className="dot"/>Access protected</span><strong>{roleLabel}</strong></div></div>
     </aside>
     {open&&<button className="scrim" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"/>}
-    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/operations" element={<OperationsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main>
+    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/operations" element={<OperationsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main>
   </div>
 }

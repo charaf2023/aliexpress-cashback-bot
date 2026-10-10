@@ -206,11 +206,11 @@ app.get('/api/customer/country', (c) => getCustomerCountryHttp(c.req.raw, c.env)
 app.post('/api/customer/country', (c) => postCustomerCountry(c.req.raw, c.env))
 app.post('/api/customer/country/', (c) => postCustomerCountry(c.req.raw, c.env))
 app.get('/api/customer/support', (c) => getCustomerSupportListHttp(c.req.raw, c.env))
-app.post('/api/customer/support', (c) => postCustomerSupport(c.req.raw, c.env))
-app.post('/api/customer/support/', (c) => postCustomerSupport(c.req.raw, c.env))
+app.post('/api/customer/support', (c) => postCustomerSupport(c.req.raw, c.env, c.executionCtx))
+app.post('/api/customer/support/', (c) => postCustomerSupport(c.req.raw, c.env, c.executionCtx))
 app.get('/api/customer/support/:reference', (c) => getCustomerSupportDetailHttp(c.req.raw, c.req.param('reference'), c.env))
-app.post('/api/customer/support/:reference/messages', (c) => postCustomerSupportReply(c.req.raw, c.req.param('reference'), c.env))
-app.post('/api/customer/support/:reference/messages/', (c) => postCustomerSupportReply(c.req.raw, c.req.param('reference'), c.env))
+app.post('/api/customer/support/:reference/messages', (c) => postCustomerSupportReply(c.req.raw, c.req.param('reference'), c.env, c.executionCtx))
+app.post('/api/customer/support/:reference/messages/', (c) => postCustomerSupportReply(c.req.raw, c.req.param('reference'), c.env, c.executionCtx))
 
 app.post('/telegram/webhook', async (c) => {
   try {
@@ -357,6 +357,10 @@ export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
   async refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }> {
     const snapshot = await refreshFeatureControlSnapshot(this.env)
     return { refreshed: true, loadedAt: snapshot.loadedAt }
+  }
+
+  async kickSupportDelivery(): Promise<{ sent: number; manualReview: number }> {
+    return deliverSupportOutbox(this.env, 5)
   }
 }
 

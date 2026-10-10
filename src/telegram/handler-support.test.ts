@@ -43,6 +43,7 @@ const env = {
   TELEGRAM_ACTIVITY_CHANNEL_USERNAME: '@CashlyActivity',
   TELEGRAM_DEALS_CHANNEL_USERNAME: '@CashlyDeals',
   TELEGRAM_SUPPORT_CHAT_ID: '-100456',
+  TELEGRAM_ADMIN_USER_IDS: '70000',
 }
 
 function transport(status = 'member') {
@@ -143,25 +144,38 @@ describe('Cashly support Telegram routing', () => {
       update_id: 3,
       message: {
         message_id: 92, message_thread_id: 501, is_topic_message: true,
-        chat: { id: -100456, type: 'supergroup' }, from: { id: 700 }, text: 'Safe staff reply',
+        chat: { id: -100456, type: 'supergroup' }, from: { id: 70000 }, text: 'Safe staff reply',
       },
     }
     await expect(handleTelegramUpdate(update, env, bot)).resolves.toMatchObject({ responseType: 'support_staff_reply' })
-    expect(bot.getChatMember).toHaveBeenCalledWith('-100456', 700)
-    expect(mocks.recordStaff).toHaveBeenCalledWith({ topicThreadId: 501, sourceMessageId: 92, body: 'Safe staff reply' }, env)
+    expect(bot.getChatMember).toHaveBeenCalledWith('-100456', 70000)
+    expect(mocks.recordStaff).toHaveBeenCalledWith({ topicThreadId: 501, sourceMessageId: 92, body: 'Safe staff reply', operatorReference: 'telegram:70000' }, env)
+  })
+
+  it('rejects a Telegram chat administrator who is not explicitly allowlisted', async () => {
+    const bot = transport('administrator')
+    const update = {
+      update_id: 31,
+      message: {
+        message_id: 93, message_thread_id: 501, is_topic_message: true,
+        chat: { id: -100456, type: 'supergroup' }, from: { id: 70100 }, text: 'Unauthorized staff reply',
+      },
+    }
+    await expect(handleTelegramUpdate(update, env, bot)).resolves.toMatchObject({ handled: false })
+    expect(mocks.recordStaff).not.toHaveBeenCalled()
   })
 
   it('rejects non-staff and a different supergroup without cross-ticket relay', async () => {
     const member = transport('member')
     const configured = {
       update_id: 4,
-      message: { message_id: 1, message_thread_id: 501, chat: { id: -100456, type: 'supergroup' }, from: { id: 701 }, text: 'not staff' },
+      message: { message_id: 1, message_thread_id: 501, chat: { id: -100456, type: 'supergroup' }, from: { id: 70100 }, text: 'not staff' },
     }
     await expect(handleTelegramUpdate(configured, env, member)).resolves.toMatchObject({ handled: false })
     const other = transport('administrator')
     const wrongGroup = {
       update_id: 5,
-      message: { message_id: 2, message_thread_id: 501, chat: { id: -100999, type: 'supergroup' }, from: { id: 700 }, text: 'wrong group' },
+      message: { message_id: 2, message_thread_id: 501, chat: { id: -100999, type: 'supergroup' }, from: { id: 70000 }, text: 'wrong group' },
     }
     await expect(handleTelegramUpdate(wrongGroup, env, other)).resolves.toMatchObject({ handled: false })
     expect(mocks.recordStaff).not.toHaveBeenCalled()
@@ -174,7 +188,7 @@ describe('Cashly support Telegram routing', () => {
       update_id: 51,
       message: {
         message_id: 4, message_thread_id: 999, is_topic_message: true,
-        chat: { id: -100456, type: 'supergroup' }, from: { id: 700 }, text: 'wrong topic',
+        chat: { id: -100456, type: 'supergroup' }, from: { id: 70000 }, text: 'wrong topic',
       },
     }
     await expect(handleTelegramUpdate(update, env, bot)).resolves.toMatchObject({ handled: false })
@@ -188,11 +202,11 @@ describe('Cashly support Telegram routing', () => {
       update_id: 6,
       message: {
         message_id: 93, message_thread_id: 501,
-        chat: { id: -100456, type: 'supergroup' }, from: { id: 700 }, text: '/close',
+        chat: { id: -100456, type: 'supergroup' }, from: { id: 70000 }, text: '/close',
       },
     }
     await expect(handleTelegramUpdate(update, env, bot)).resolves.toMatchObject({ responseType: 'support_closed' })
-    expect(mocks.closeTicket).toHaveBeenCalledWith(501, 93, env)
+    expect(mocks.closeTicket).toHaveBeenCalledWith(501, 93, 'telegram:70000', env)
     expect(mocks.deliver).toHaveBeenCalledWith(env, 3)
   })
 })

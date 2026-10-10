@@ -15,6 +15,7 @@ import {
 } from '../feature-controls/service'
 import type { FeatureControlId } from '../feature-controls/registry'
 import type { WithdrawalAllocationInput } from '../withdrawals/service'
+import { deliverSupportOutbox } from '../support/service'
 import {
   createCustomerShoppingOffers,
   createCustomerWebSupport,
@@ -365,13 +366,22 @@ export async function getCustomerSupportDetailHttp(
 ): Promise<Response> {
   const context = await readContext(request, env)
   if ('response' in context) return context.response
+  const after = new URL(request.url).searchParams.get('after') ?? '0'
+  if (!/^\d{1,15}$/.test(after) || !Number.isSafeInteger(Number(after))) return response({ error: 'invalid_request' }, 400)
   try {
-    const ticket = await getCustomerWebSupport(context.session.userId, reference, env)
+    const ticket = await getCustomerWebSupport(context.session.userId, reference, env, Number(after))
     return ticket ? response(ticket, 200) : response({ error: 'not_found' }, 404)
   } catch { return response({ error: 'not_found' }, 404) }
 }
 
-export async function postCustomerSupport(request: Request, env: CustomerActionHttpEnv): Promise<Response> {
+function kickSupportDelivery(env: CustomerActionHttpEnv, executionContext?: Pick<ExecutionContext, 'waitUntil'>): void {
+  if (!executionContext) return
+  executionContext.waitUntil(deliverSupportOutbox(env, 5).catch(() => {
+    console.error('Immediate support delivery deferred.', { error_category: 'support_delivery_deferred' })
+  }))
+}
+
+export async function postCustomerSupport(request: Request, env: CustomerActionHttpEnv, executionContext?: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
   const context = await prepareMutation(request, env, customerBodyByteCaps.support, 'support_create', 'SUPPORT_TICKET_CREATION')
   if ('response' in context) return context.response
   const body = context.body
@@ -380,15 +390,18 @@ export async function postCustomerSupport(request: Request, env: CustomerActionH
   const key = idempotencyKey(body.idempotencyKey)
   if (!key) return response({ error: 'invalid_request' }, 400)
   try {
-    return response(await createCustomerWebSupport({
+    const created = await createCustomerWebSupport({
       userId: context.session.userId, locale: context.session.locale,
       category: body.category, body: body.message, idempotencyKey: key,
-    }, env), 201)
+    }, env)
+    kickSupportDelivery(env, executionContext)
+    return response(created, 201)
   } catch { return response({ error: 'invalid_or_active_ticket' }, 409) }
 }
 
 export async function postCustomerSupportReply(
   request: Request, reference: string, env: CustomerActionHttpEnv,
+  executionContext?: Pick<ExecutionContext, 'waitUntil'>,
 ): Promise<Response> {
   const context = await prepareMutation(request, env, customerBodyByteCaps.supportReply, 'support_reply', 'SUPPORT_REPLIES')
   if ('response' in context) return context.response
@@ -399,8 +412,10 @@ export async function postCustomerSupportReply(
   const key = idempotencyKey(body.idempotencyKey)
   if (!key) return response({ error: 'invalid_request' }, 400)
   try {
-    return response(await replyCustomerWebSupport({
+    const recorded = await replyCustomerWebSupport({
       userId: context.session.userId, reference, body: body.message, idempotencyKey: key,
-    }, env), 201)
+    }, env)
+    kickSupportDelivery(env, executionContext)
+    return response(recorded, 201)
   } catch { return response({ error: 'not_found_or_closed' }, 409) }
 }

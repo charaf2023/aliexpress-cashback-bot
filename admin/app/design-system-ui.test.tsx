@@ -49,7 +49,7 @@ describe('unified Admin design system',()=>{
   it('renders grouped navigation with a named icon, tooltip, and current-page state for every primary route',()=>{
     expect(ADMIN_NAVIGATION_PATHS).toEqual([
       '/','/analytics','/operations','/orders','/funding','/withdrawals',
-      '/financial-reconciliation','/users','/notifications','/settings',
+      '/financial-reconciliation','/users','/support','/notifications','/settings',
     ])
     const html=renderToStaticMarkup(<MemoryRouter initialEntries={['/funding']}><AdminApp/></MemoryRouter>)
     for(const label of ['Dashboard','Analytics','Operations','Orders','Funding','Withdrawals','Financial Reconciliation','Users','Notifications','Settings'])expect(html).toContain(`data-tooltip="${label}"`)

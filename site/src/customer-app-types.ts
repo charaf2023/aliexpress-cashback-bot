@@ -130,5 +130,5 @@ export interface CustomerSupportTicket {
 export interface CustomerSupportListResponse { items: CustomerSupportTicket[] }
 export interface CustomerSupportDetailResponse {
   ticket: CustomerSupportTicket
-  messages: Array<{ direction: 'customer' | 'staff'; body: string; createdAt: string }>
+  messages: Array<{ sequence: number; direction: 'customer' | 'staff'; body: string; createdAt: string }>
 }

@@ -24,6 +24,8 @@ import { finalizeWithdrawalPaid, parseFinalizeWithdrawalBody } from './server/wi
 import { parseOrderResyncBody, resyncKnownOrder } from './server/order-resync'
 import { parseManualProviderSyncBody } from './server/manual-provider-sync'
 import { changeFeatureControl, listFeatureControls, parseFeatureControlChange } from './server/feature-controls'
+import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminSupportTickets, parseSupportInbox, parseSupportReply, parseSupportStateAction } from './server/support'
+import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
 import { parseFinancialReconciliationPageInput } from './server/financial-reconciliation-query'
 import {
   getFinancialReconciliationConflict,
@@ -62,6 +64,7 @@ interface MainWorkerSyncBinding {
     }>
   }>
   refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }>
+  kickSupportDelivery(): Promise<{ sent: number; manualReview: number }>
 }
 
 interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv, AdminSubjectRoleConfig {
@@ -247,6 +250,39 @@ export function createAdminApp(
     } catch {
       return c.json({ error: 'unavailable' }, 503)
     }
+  })
+  app.get('/api/admin/support', async (c) => {
+    const input=parseSupportInbox(new URL(c.req.url))
+    if(!input)return c.json({error:'invalid_request'},400)
+    try{return c.json({...await listAdminSupportTickets(input,c.env),canManage:hasCapability(c.get('actionActor'),'support_manage')})}
+    catch{return c.json({error:'unavailable'},503)}
+  })
+  app.get('/api/admin/support/:reference',async(c)=>{
+    const after=Number(new URL(c.req.url).searchParams.get('after')??'0')
+    if(!Number.isSafeInteger(after)||after<0)return c.json({error:'invalid_request'},400)
+    try{const result=await getAdminSupportTicket(c.req.param('reference'),after,c.env);return result?c.json({...result,canManage:hasCapability(c.get('actionActor'),'support_manage')}):c.json({error:'not_found'},404)}
+    catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/actions/support/:reference/reply',async(c)=>{
+    const actor=c.get('actionActor');if(!hasCapability(actor,'support_manage'))return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
+    const bounded=await readBoundedBody(c.req.raw,8*1024).catch(()=>null);if(!bounded)return c.json({error:'invalid_request'},400);if(!bounded.ok)return c.json({error:'payload_too_large'},413)
+    const parsed=parseSupportReply(parseJsonObject(bounded.bytes));if(!parsed)return c.json({error:'invalid_request'},400)
+    try{const result=await adminSupportReply(c.req.param('reference'),parsed,{subject:actor.subject,email:actor.email,role:actor.roles[0],requestId:crypto.randomUUID()},c.env);if(!result)return c.json({error:'unavailable'},503);if(result.result_code==='not_found')return c.json({error:'not_found'},404);if(result.result_code==='closed')return c.json({error:'closed'},409)
+      const delivery=c.env.MAIN_WORKER.kickSupportDelivery().catch(()=>console.error('Admin support delivery deferred.'))
+      try{c.executionCtx.waitUntil(delivery)}catch{/* test adapter without ExecutionContext */}
+      return c.json({status:result.result_code,ticketStatus:result.resulting_status,messageSequence:Number(result.message_sequence)})
+    }catch{return c.json({error:'unavailable'},503)}
+  })
+  for(const action of ['close','reopen'] as const)app.post(`/api/admin/actions/support/:reference/${action}`,async(c)=>{
+    const actor=c.get('actionActor');if(!hasCapability(actor,'support_manage'))return c.json({error:'forbidden'},403)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
+    const bounded=await readBoundedBody(c.req.raw,4*1024).catch(()=>null);if(!bounded)return c.json({error:'invalid_request'},400);if(!bounded.ok)return c.json({error:'payload_too_large'},413)
+    const parsed=parseSupportStateAction(parseJsonObject(bounded.bytes));if(!parsed)return c.json({error:'invalid_request'},400)
+    try{const result=await adminSupportState(action,c.req.param('reference'),parsed,{subject:actor.subject,email:actor.email,role:actor.roles[0],requestId:crypto.randomUUID()},c.env);if(!result)return c.json({error:'unavailable'},503);if(result.result_code==='not_found')return c.json({error:'not_found'},404);if(['already_closed','not_closed','another_active_ticket'].includes(String(result.result_code)))return c.json({error:result.result_code},409)
+      if(action==='close'){const delivery=c.env.MAIN_WORKER.kickSupportDelivery().catch(()=>console.error('Admin support delivery deferred.'));try{c.executionCtx.waitUntil(delivery)}catch{/* test adapter */}}
+      return c.json({status:result.result_code,ticketStatus:result.resulting_status})
+    }catch{return c.json({error:'unavailable'},503)}
   })
   app.post('/api/admin/actions/feature-controls/:featureId', async (c) => {
     const actor = c.get('actionActor')

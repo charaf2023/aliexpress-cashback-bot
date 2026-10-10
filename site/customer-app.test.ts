@@ -491,13 +491,16 @@ describe('Cashly authenticated customer web app', () => {
     expect(source).not.toContain('scrollIntoView')
   })
 
-  it('contains no public-data query, polling loop, or client customer authority', () => {
+  it('contains no public-data query or client customer authority and limits polling to the open support conversation', () => {
     const source = [
       readFileSync('site/src/customer-app.ts', 'utf8'),
       readFileSync('site/src/main.ts', 'utf8'),
     ].join('\n')
     expect(source).not.toMatch(/DATABASE_URL|createDatabase|drizzle|neon\(/)
-    expect(source).not.toMatch(/setInterval|user_id|telegram_id|provider_subject/i)
+    expect(source).not.toMatch(/user_id|telegram_id|provider_subject/i)
+    expect(source.match(/setInterval/g)).toHaveLength(1)
+    expect(source).toContain("document.visibilityState==='hidden'")
+    expect(source).toContain('stopCustomerSupportPolling')
     expect(source).toContain("postCustomerJson('/api/customer/country'")
     expect(source).toContain("fetch('/api/me'")
     expect(source).toContain("method: 'POST'")

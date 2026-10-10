@@ -621,7 +621,21 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-ticket > .app-icon { width: 34px; color: var(--cashly-cyan); filter: drop-shadow(0 0 9px rgba(77,231,255,.5)); }
 .customer-ticket span { display: grid; gap: 5px; }
 .customer-ticket small { color: #8399af; }
-.customer-messages { display: grid; gap: 13px; margin-bottom: 22px; }
+.customer-messages {
+  display: grid;
+  gap: 13px;
+  max-height: min(58vh, 620px);
+  margin-bottom: 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+}
+.customer-new-messages {
+  position: sticky;
+  inset-block-end: 12px;
+  z-index: 1;
+  justify-self: center;
+}
 .customer-message { max-width: min(78%, 680px); padding: 14px 16px; border: 1px solid rgba(77,231,255,.25); border-radius: 17px; background: rgba(53,167,255,.07); }
 .customer-message--staff { justify-self: start; border-color: rgba(139,92,246,.45); background: rgba(139,92,246,.08); }
 .customer-message--customer { justify-self: end; border-color: rgba(51,245,154,.35); background: rgba(51,245,154,.055); }

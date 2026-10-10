@@ -291,9 +291,10 @@ function renderSupport(locale: PublicLocale, data: CustomerSupportListResponse):
 }
 
 function renderSupportDetail(locale: PublicLocale, data: CustomerSupportDetailResponse): string {
-  const messages = data.messages.map((message) => `<article class="customer-message customer-message--${message.direction}"><strong>${message.direction === 'staff' ? 'Cashly' : appText(locale, 'account')}</strong><p>${escapeHtml(message.body)}</p><time>${escapeHtml(new Date(message.createdAt).toLocaleString(locale))}</time></article>`).join('')
+  const messages = data.messages.map((message) => `<article class="customer-message customer-message--${message.direction}" data-support-sequence="${message.sequence}"><strong>${message.direction === 'staff' ? 'Cashly Support' : appText(locale, 'account')}</strong><p>${escapeHtml(message.body)}</p><time>${escapeHtml(new Date(message.createdAt).toLocaleString(locale))}</time></article>`).join('')
   const reply = data.ticket.status === 'closed' ? '' : `<form class="customer-reply-form" data-support-reply data-reference="${escapeHtml(data.ticket.reference)}"><label>${appText(locale, 'message')}<textarea name="message" minlength="1" maxlength="3000" required></textarea></label><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'reply')}</button></form>`
-  return `${pageHeading(appText(locale, `category_${data.ticket.category}` as CustomerAppTextKey), supportStatus(locale, data.ticket.status))}<section class="customer-conversation customer-neon-card"><div class="customer-messages">${messages}</div>${reply}<div data-support-result aria-live="polite"></div></section>`
+  const heading=`<div class="customer-page-heading"><div><p class="customer-eyebrow">Cashly</p><h1>${escapeHtml(appText(locale, `category_${data.ticket.category}` as CustomerAppTextKey))}</h1><p data-support-status>${escapeHtml(supportStatus(locale,data.ticket.status))}</p></div></div>`
+  return `${heading}<section class="customer-conversation customer-neon-card" data-support-live data-reference="${escapeHtml(data.ticket.reference)}"><div class="customer-messages">${messages}</div><button class="customer-button customer-button--ghost customer-new-messages" data-support-new hidden>${appText(locale, 'newMessages')}</button>${reply}<div data-support-result aria-live="polite"></div></section>`
 }
 
 function renderError(locale: PublicLocale, route: CustomerAppRoute, message: CustomerAppTextKey = 'loadError'): string {
@@ -512,7 +513,10 @@ export async function submitCustomerShopLink(input: {
   }
 }
 
+let stopCustomerSupportPolling: (() => void) | null = null
+
 function installCustomerInteractions(root: HTMLElement, rerender: () => void, locale: PublicLocale = 'ar', preview = false, replacementPreview = false): void {
+  stopCustomerSupportPolling?.(); stopCustomerSupportPolling = null
   const menu = root.querySelector<HTMLButtonElement>('[data-customer-menu]')
   const mobile = root.querySelector<HTMLElement>('[data-customer-mobile-nav]')
   const close = () => {
@@ -752,6 +756,24 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       event.preventDefault(); const form = event.currentTarget as HTMLFormElement
       void submitSupport(form, `/api/customer/support/${encodeURIComponent(form.dataset.reference ?? '')}/messages`)
     })
+    const live=root.querySelector<HTMLElement>('[data-support-live]')
+    if(live){
+      const messages=live.querySelector<HTMLElement>('.customer-messages'),newButton=live.querySelector<HTMLButtonElement>('[data-support-new]'),reference=live.dataset.reference??''
+      let last=Math.max(0,...Array.from(live.querySelectorAll<HTMLElement>('[data-support-sequence]')).map(item=>Number(item.dataset.supportSequence??0))),active=true,busy=false
+      const nearBottom=()=>!messages||messages.scrollHeight-messages.scrollTop-messages.clientHeight<80
+      const scroll=()=>messages?.scrollTo({top:messages.scrollHeight,behavior:'smooth'})
+      newButton?.addEventListener('click',()=>{newButton.hidden=true;scroll()})
+      const poll=async()=>{if(!active||busy||document.visibilityState==='hidden'||!reference)return;busy=true;const stick=nearBottom()
+        try{const response=await fetch(`/api/customer/support/${encodeURIComponent(reference)}?after=${last}`,{credentials:'same-origin',cache:'no-store'});if(!response.ok)return
+          const data=await response.json() as CustomerSupportDetailResponse
+          for(const item of data.messages.sort((a,b)=>a.sequence-b.sequence)){if(item.sequence<=last)continue;const article=document.createElement('article');article.className=`customer-message customer-message--${item.direction}`;article.dataset.supportSequence=String(item.sequence);const strong=document.createElement('strong');strong.textContent=item.direction==='staff'?'Cashly Support':appText(locale,'account');const body=document.createElement('p');body.textContent=item.body;const time=document.createElement('time');time.textContent=new Date(item.createdAt).toLocaleString(locale);article.append(strong,body,time);messages?.append(article);last=item.sequence}
+          const status=root.querySelector<HTMLElement>('[data-support-status]');if(status)status.textContent=supportStatus(locale,data.ticket.status)
+          if(data.ticket.status==='closed')live.querySelector('[data-support-reply]')?.remove()
+          if(data.messages.length){if(stick)scroll();else if(newButton)newButton.hidden=false}
+        }catch{/* scheduled retry recovers from transient polling failures */}finally{busy=false}}
+      const timer=window.setInterval(()=>void poll(),3000),visibility=()=>{if(document.visibilityState==='visible')void poll()};document.addEventListener('visibilitychange',visibility)
+      stopCustomerSupportPolling=()=>{active=false;window.clearInterval(timer);document.removeEventListener('visibilitychange',visibility)}
+    }
   }
   document.onkeydown = (event) => { if (event.key === 'Escape') close() }
 }

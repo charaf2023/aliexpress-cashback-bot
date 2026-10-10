@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getCountry: vi.fn(), updateCountry: vi.fn(),
   claim: vi.fn(),
   feature: vi.fn(),
+  deliver: vi.fn(),
 }))
 
 vi.mock('../auth/http', () => ({
@@ -38,6 +39,7 @@ vi.mock('../feature-controls/service', () => ({
     { status: 503, headers: { 'cache-control': 'no-store' } },
   ),
 }))
+vi.mock('../support/service', () => ({ deliverSupportOutbox: mocks.deliver }))
 
 import {
   getCustomerOrderDetailHttp,
@@ -81,6 +83,7 @@ describe('C2 customer action HTTP boundary', () => {
     mocks.resolveMutation.mockResolvedValue(session)
     mocks.resolveSession.mockResolvedValue(session)
     mocks.feature.mockResolvedValue({ enabled: true })
+    mocks.deliver.mockResolvedValue({ sent: 1, manualReview: 0 })
   })
 
   it('fails closed before shopping when the session or CSRF boundary rejects', async () => {
@@ -331,6 +334,38 @@ describe('C2 customer action HTTP boundary', () => {
     const support = await postCustomerSupport(request('/api/customer/support', { category: 'order', message: 'Help', idempotencyKey: 'support_key_1234' }), env)
     expect(support.status).toBe(201)
     expect(mocks.createSupport).toHaveBeenCalledWith(expect.objectContaining({ userId: 71, locale: 'ar' }), env)
+  })
+
+  it('kicks immediate bounded Telegram delivery after a committed Website support write', async () => {
+    mocks.createSupport.mockResolvedValue({ reference: 'opaque', created: true })
+    const pending: Promise<unknown>[] = []
+    const executionContext = { waitUntil: vi.fn((promise: Promise<unknown>) => pending.push(promise)) }
+    const response = await postCustomerSupport(
+      request('/api/customer/support', { category: 'order', message: 'Help', idempotencyKey: 'support_key_1234' }),
+      env,
+      executionContext,
+    )
+    expect(response.status).toBe(201)
+    expect(executionContext.waitUntil).toHaveBeenCalledOnce()
+    await Promise.all(pending)
+    expect(mocks.deliver).toHaveBeenCalledWith(env, 5)
+  })
+
+  it('keeps the canonical Website support success when immediate Telegram delivery fails', async () => {
+    mocks.createSupport.mockResolvedValue({ reference: 'opaque', created: true })
+    mocks.deliver.mockRejectedValueOnce(new Error('telegram unavailable'))
+    const pending: Promise<unknown>[] = []
+    const executionContext = { waitUntil: (promise: Promise<unknown>) => pending.push(promise) }
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const response = await postCustomerSupport(
+      request('/api/customer/support', { category: 'order', message: 'Help', idempotencyKey: 'support_key_1234' }),
+      env,
+      executionContext,
+    )
+    expect(response.status).toBe(201)
+    await expect(Promise.all(pending)).resolves.toBeDefined()
+    expect(error.mock.calls.flat().join(' ')).not.toContain('telegram unavailable')
+    error.mockRestore()
   })
 
   it('reads and mutates destination only for the verified session customer', async () => {

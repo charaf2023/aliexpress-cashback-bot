@@ -191,8 +191,9 @@ export async function getCustomerWebSupport(
   userId: number,
   reference: string,
   env: CustomerActionEnv,
+  afterSequence = 0,
 ) {
-  return getCustomerSupportTicket(userId, reference, env)
+  return getCustomerSupportTicket(userId, reference, env, afterSequence)
 }
 
 export async function createCustomerWebSupport(

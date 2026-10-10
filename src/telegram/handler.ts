@@ -1292,12 +1292,14 @@ async function handleSupportStaffUpdate(
   }
   try {
     const member = await transport.getChatMember(configuredChatId, message.from.id)
-    if (!isSupportStaff(member)) return unhandled()
+    if (!isSupportStaff(member) || !isTelegramAdmin(message.from.id, env)) return unhandled()
+    const operatorReference = `telegram:${String(message.from.id)}`
     const text = message.text.trim()
     if (text.split(/\s+/, 1)[0].split('@', 1)[0].toLowerCase() === '/close') {
       const ticketId = await closeSupportTicket(
         message.message_thread_id!,
         message.message_id,
+        operatorReference,
         env,
       )
       if (ticketId === null) return unhandled()
@@ -1309,6 +1311,7 @@ async function handleSupportStaffUpdate(
       topicThreadId: message.message_thread_id!,
       sourceMessageId: message.message_id,
       body: text,
+      operatorReference,
     }, env)
     if (!recorded) return unhandled()
     await deliverSupportOutbox(env, 3)

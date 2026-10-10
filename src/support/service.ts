@@ -172,63 +172,31 @@ export async function recordCustomerSupportMessage(
 }
 
 export async function recordStaffSupportMessage(
-  input: { topicThreadId: number; sourceMessageId: number; body: string },
+  input: { topicThreadId: number; sourceMessageId: number; body: string; operatorReference: string },
   env: DatabaseEnv,
 ): Promise<{ ticketId: number; recorded: boolean } | null> {
   const body = cleanMessage(input.body)
   const db = createDatabase(env)
-  const result = await db.execute<{ ticket_id: number; recorded: boolean }>(sql`
-    with ticket as (
-      select id from public.support_tickets
-      where topic_thread_id = ${input.topicThreadId} and topic_state = 'ready' and status <> 'closed'
-      limit 1
-    ), inserted_message as (
-      insert into public.support_ticket_messages(ticket_id, direction, source_message_id, body)
-      select id, 'staff_to_customer', ${input.sourceMessageId}, ${body} from ticket
-      on conflict (ticket_id, direction, source_message_id) do nothing
-      returning id, ticket_id
-    ), existing_message as (
-      select m.id, m.ticket_id from public.support_ticket_messages m
-      join ticket t on t.id = m.ticket_id
-      where m.direction = 'staff_to_customer' and m.source_message_id = ${input.sourceMessageId}
-    ), selected_message as (
-      select id, ticket_id, true as recorded from inserted_message
-      union all select id, ticket_id, false as recorded from existing_message
-      limit 1
-    ), delivery as (
-      insert into public.support_delivery_outbox(ticket_id, message_id, delivery_type, dedupe_key)
-      select ticket_id, id, 'staff_to_customer', 'support_message:staff:' || id::text
-      from selected_message
-      on conflict (dedupe_key) do nothing
-    ), updated as (
-      update public.support_tickets t set status = 'waiting_customer', updated_at = now()
-      from ticket where t.id = ticket.id
-    )
-    select ticket_id, recorded from selected_message
+  const result = await db.execute<{ result_code: string; ticket_reference: string }>(sql`
+    select * from cashly_runtime_api.reply_support_ticket_from_telegram(
+      ${input.topicThreadId},${input.sourceMessageId},${body},${input.operatorReference})
   `)
   const row = result.rows[0]
-  return row ? { ticketId: row.ticket_id, recorded: row.recorded } : null
+  return row ? { ticketId: input.topicThreadId, recorded: row.result_code === 'replied' } : null
 }
 
 export async function closeSupportTicket(
   topicThreadId: number,
   sourceMessageId: number,
+  operatorReference: string,
   env: DatabaseEnv,
 ): Promise<number | null> {
   const db = createDatabase(env)
-  const result = await db.execute<{ id: number }>(sql`
-    with closed as (
-      update public.support_tickets set status = 'closed', closed_at = now(), updated_at = now()
-      where topic_thread_id = ${topicThreadId} and status <> 'closed'
-      returning id
-    ), delivery as (
-      insert into public.support_delivery_outbox(ticket_id, delivery_type, dedupe_key)
-      select id, 'closed_to_customer', 'support_closed:' || id::text || ':' || ${sourceMessageId}::text
-      from closed on conflict (dedupe_key) do nothing
-    )
-    select id from closed
+  const result = await db.execute<{ result_code: string }>(sql`
+    select * from cashly_runtime_api.close_support_ticket_from_telegram(
+      ${topicThreadId},${sourceMessageId},${operatorReference})
   `)
-  return result.rows[0]?.id ?? null
+  return result.rows[0] ? topicThreadId : null
 }
 
 export type CustomerSupportTicketStatus = 'open' | 'waiting_customer' | 'waiting_staff' | 'closed'
@@ -242,6 +210,7 @@ export interface CustomerSupportTicketSummary {
 }
 
 export interface CustomerSupportMessage {
+  sequence: number
   direction: 'customer' | 'staff'
   body: string
   createdAt: string
@@ -297,6 +266,7 @@ export async function getCustomerSupportTicket(
   userId: number,
   reference: string,
   env: DatabaseEnv,
+  afterSequence = 0,
 ): Promise<{ ticket: CustomerSupportTicketSummary; messages: CustomerSupportMessage[] } | null> {
   const webReference = normalizeWebReference(reference)
   const db = createDatabase(env)
@@ -312,11 +282,11 @@ export async function getCustomerSupportTicket(
   const row = ticketResult.rows[0]
   if (!row) return null
   const messages = await db.execute<{
-    direction: 'customer_to_staff' | 'staff_to_customer'; body: string; created_at: Date | string
+    id: number; direction: 'customer_to_staff' | 'staff_to_customer'; body: string; created_at: Date | string
   }>(sql`
-    select direction, body, created_at
+    select id, direction, body, created_at
     from public.support_ticket_messages
-    where ticket_id = ${row.id}
+    where ticket_id = ${row.id} and id > ${Math.max(0, afterSequence)}
     order by id asc
     limit 200
   `)
@@ -329,6 +299,7 @@ export async function getCustomerSupportTicket(
       updatedAt: isoTimestamp(row.updated_at),
     },
     messages: messages.rows.map((message) => ({
+      sequence: message.id,
       direction: message.direction === 'staff_to_customer' ? 'staff' : 'customer',
       body: message.body,
       createdAt: isoTimestamp(message.created_at),
@@ -502,7 +473,12 @@ function isAmbiguousDeliveryError(error: unknown): boolean {
 async function claimSupportDeliveries(env: DatabaseEnv, limit: number): Promise<SupportDelivery[]> {
   const db = createDatabase(env)
   const result = await db.execute<{ claimed: SupportDelivery[] }>(sql`
-    with candidates as (
+    with stale_ambiguous as (
+      update public.support_delivery_outbox
+      set status = 'manual_review', locked_at = null, last_error_category = 'stale_sending'
+      where status = 'sending' and locked_at < now() - interval '10 minutes'
+      returning id
+    ), candidates as (
       select o.id from public.support_delivery_outbox o
       join public.support_tickets t on t.id = o.ticket_id
       where o.status = 'pending' and o.available_at <= now()

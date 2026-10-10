@@ -39,10 +39,11 @@ describe('durable support relay', () => {
       userId: 7, locale: 'ar', sourceMessageId: 81, body: 'Order help',
     }, env)).resolves.toEqual({ ticketId: 1042, created: true, recorded: true })
 
-    execute.mockResolvedValueOnce({ rows: [{ ticket_id: 1042, recorded: false }] })
+    execute.mockResolvedValueOnce({ rows: [{ result_code: 'duplicate', ticket_reference: '10000000-0000-4000-8000-000000000001' }] })
     await expect(recordStaffSupportMessage({
       topicThreadId: 501, sourceMessageId: 92, body: 'Please send a masked reference.',
-    }, env)).resolves.toEqual({ ticketId: 1042, recorded: false })
+      operatorReference: 'telegram:700',
+    }, env)).resolves.toEqual({ ticketId: 501, recorded: false })
   })
 
   it('routes Web-created tickets into the same durable Telegram topic outbox', async () => {
@@ -133,10 +134,14 @@ describe('durable support relay', () => {
     error.mockRestore()
   })
 
-  it('claims only pending support deliveries so a lost response cannot duplicate a relay', async () => {
+  it('claims only pending support deliveries and quarantines stale ambiguous sends instead of duplicating them', async () => {
     execute.mockResolvedValueOnce({ rows: [{ claimed: [] }] })
     const transport = { createForumTopic: vi.fn(), sendMessage: vi.fn() }
     await deliverSupportOutbox(env, 5, transport)
-    expect(String(execute.mock.calls[0][0])).not.toContain("status = 'sending'")
+    const query = readFileSync('src/support/service.ts', 'utf8')
+    expect(query).toContain("where o.status = 'pending'")
+    expect(query).toContain("set status = 'manual_review'")
+    expect(query).toContain("where status = 'sending' and locked_at < now() - interval '10 minutes'")
+    expect(query).not.toContain("or (o.status = 'sending'")
   })
 })
