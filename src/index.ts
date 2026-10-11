@@ -66,6 +66,9 @@ import {
 } from './customer-web/actions-http'
 import { checkFeatureControl, refreshFeatureControlSnapshot, type FeatureControlEnv } from './feature-controls/service'
 import { isFeatureControlId, type FeatureControlId } from './feature-controls/registry'
+import { FEATURE_CONTROL_IDS } from './feature-controls/registry'
+import { readEmergencyOverrides } from './feature-controls/emergency-overrides'
+import { isUnexpectedServerError, safeRouteCategory } from './observability/runtime'
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 export { FeatureControlCoordinator } from './feature-controls/coordinator'
@@ -74,6 +77,16 @@ export type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv &
   & PhaseBLiteRateLimitEnv & FeatureControlEnv & { ASSETS: Fetcher }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
+const lastWorkerErrorLog = new Map<string, number>()
+
+app.use('*',async(c,next)=>{
+  await next()
+  if(!(await isUnexpectedServerError(c.res)))return
+  const routeCategory=safeRouteCategory(c.req.path),now=Date.now()
+  if(now-(lastWorkerErrorLog.get(routeCategory)??0)<60_000)return
+  lastWorkerErrorLog.set(routeCategory,now)
+  console.error(JSON.stringify({event:'worker_error',component:'main_worker',operation:routeCategory,outcome:String(c.res.status),failure_category:'http_5xx'}))
+})
 
 function preSessionRateLimit(
   categories: readonly PreSessionRateLimitCategory[],
@@ -217,7 +230,7 @@ app.post('/telegram/webhook', async (c) => {
   try {
     return await handleTelegramWebhook(c.req.raw, c.env)
   } catch {
-    console.error('Telegram webhook processing failed.')
+    console.error(JSON.stringify({ event: 'worker_error', component: 'telegram_webhook', operation: 'process_update', outcome: 'failed', failure_category: 'runtime' }))
     return c.json({ ok: false }, 500)
   }
 })
@@ -289,7 +302,7 @@ async function executeScheduledOrderSync(
     cashback_settlement_issues: summary.cashbackSettlementIssues,
     })
   } catch {
-    console.error('Scheduled synchronization failed.', { run_id: runId, job_type: scheduledJobType })
+    console.error(JSON.stringify({ event: 'scheduled_job_failed', component: 'scheduled_sync', operation: scheduledJobType, outcome: 'failed', failure_category: 'runtime' }))
     throw new Error('Scheduled synchronization failed.')
   } finally {
     try {
@@ -299,7 +312,7 @@ async function executeScheduledOrderSync(
         notifications_pending: delivery.pending,
       })
     } catch {
-      console.error('Customer notification delivery failed.')
+      console.error(JSON.stringify({ event: 'support_delivery_failed', component: 'telegram', operation: 'customer_notification_outbox', outcome: 'failed', failure_category: 'runtime' }))
     }
     try {
       const delivery = await deliverSupportOutbox(env)
@@ -308,9 +321,7 @@ async function executeScheduledOrderSync(
         manual_review: delivery.manualReview,
       })
     } catch {
-      console.error('Support delivery failed.', {
-        error_category: 'support_delivery_runtime',
-      })
+      console.error(JSON.stringify({ event: 'support_delivery_failed', component: 'telegram', operation: 'support_outbox', outcome: 'failed', failure_category: 'runtime' }))
     }
     try {
       const delivery = await deliverPublicActivity(env)
@@ -386,6 +397,70 @@ export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
     if (!isFeatureControlId(featureId)) throw new Error('Unknown feature control.')
     const decision = await checkFeatureControl(featureId, this.env, 'admin_control_check')
     return { featureId, enabled: decision.enabled }
+  }
+
+  async getRuntimeHealthSnapshot(): Promise<{
+    generatedAt: string
+    featureControls: { source: string; unavailable: boolean; disabledCount: number; pendingExpiryCount: number }
+    emergencyOverrides: ReturnType<typeof readEmergencyOverrides>
+    provider: { available: boolean; rateLimits: number; exhaustedRetries: number; rejectedOverload: number } | null
+    supportDelivery: { pending: number; sending: number; failed: number; manualReview: number; oldestUnresolvedAt: string | null } | null
+  }> {
+    const decisions = await Promise.all(FEATURE_CONTROL_IDS.map((featureId) =>
+      checkFeatureControl(featureId, this.env, 'system_health')))
+    const sources = new Set(decisions.map((decision) => decision.effectiveSource))
+    let provider: { available: boolean; rateLimits: number; exhaustedRetries: number; rejectedOverload: number } | null = null
+    try {
+      const metrics = await this.env.ALIEXPRESS_PROVIDER_CONTROLLER
+        ?.getByName('cashly-primary-aliexpress-app-v1').metrics()
+      if (metrics) provider = {
+        available: true,
+        rateLimits: metrics.rateLimits,
+        exhaustedRetries: metrics.exhaustedRetries,
+        rejectedOverload: metrics.rejectedOverload,
+      }
+    } catch {
+      provider = { available: false, rateLimits: 0, exhaustedRetries: 0, rejectedOverload: 0 }
+    }
+    let supportDelivery: { pending: number; sending: number; failed: number; manualReview: number; oldestUnresolvedAt: string | null } | null = null
+    try {
+      const result = await createDatabase(this.env).execute<Record<string, unknown>>(sql`
+        select count(*) filter(where status='pending')::int as pending,
+          count(*) filter(where status='sending')::int as sending,
+          count(*) filter(where status='failed')::int as failed,
+          count(*) filter(where status='manual_review')::int as manual_review,
+          min(created_at) filter(where status in ('pending','sending','failed','manual_review')) as oldest_unresolved
+        from public.support_delivery_outbox
+      `)
+      const row = result.rows[0] ?? {}
+      const safeCount = (value: unknown) => {
+        const parsed = Number(value ?? 0)
+        return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0
+      }
+      const oldest = row.oldest_unresolved == null ? null : new Date(String(row.oldest_unresolved))
+      supportDelivery = {
+        pending: safeCount(row.pending), sending: safeCount(row.sending), failed: safeCount(row.failed),
+        manualReview: safeCount(row.manual_review),
+        oldestUnresolvedAt: oldest && !Number.isNaN(oldest.getTime()) ? oldest.toISOString() : null,
+      }
+    } catch {
+      // Database status is represented as unavailable without exposing connection details.
+    }
+    return {
+      generatedAt: new Date().toISOString(),
+      featureControls: {
+        source: sources.has('fail_policy') ? 'fail_policy'
+          : sources.has('last_known_good') ? 'last_known_good'
+            : sources.has('authoritative') ? 'authoritative' : 'emergency_override',
+        unavailable: sources.has('fail_policy'),
+        disabledCount: decisions.filter((decision) => !decision.enabled).length,
+        pendingExpiryCount: decisions.filter((decision) =>
+          !decision.enabled && decision.disabledUntil !== null && Date.parse(decision.disabledUntil) > Date.now()).length,
+      },
+      emergencyOverrides: readEmergencyOverrides(this.env),
+      provider,
+      supportDelivery,
+    }
   }
 
   async refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }> {

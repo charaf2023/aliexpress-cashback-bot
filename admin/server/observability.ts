@@ -16,5 +16,15 @@ export interface AdminOperationalLog {
 }
 
 export function logAdminOperationalEvent(entry: AdminOperationalLog): void {
-  console.log(JSON.stringify(entry))
+  // Durable Admin audit retains actor/reason/target references. Worker Logs are
+  // deliberately low-cardinality and never receive those identifiers.
+  console.log(JSON.stringify({
+    event:entry.event,
+    component:'admin_worker',
+    operation:entry.event,
+    outcome:entry.outcome,
+    duration_ms:entry.durationMs,
+    ...(entry.actorCapability?{actor_capability:entry.actorCapability}:{}),
+    ...(entry.counts?{counts:entry.counts}:{}),
+  }))
 }

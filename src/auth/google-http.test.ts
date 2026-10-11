@@ -152,8 +152,9 @@ describe('Google auth and identity decision HTTP',()=>{
     expect(await response.json()).toEqual({error:'invalid_login_callback'})
     expect(identity.created).toBe(0);expect(identity.pendingRecord).toBeNull();expect(auth.sessions.size).toBe(0)
     const raw=String(warning.mock.calls[0]?.[0]);const payload=warningPayload()
-    expect(payload).toMatchObject({event:'google_callback_rejected',reason,ray_id:'safe-ray-id',
-      route:'/auth/google/callback',http_status:400,flow_cookie_present:withCookie})
+    expect(payload).toMatchObject({event:'google_callback_rejected',reason,route_category:'google_callback',
+      http_status:400,flow_cookie_present:withCookie})
+    expect(payload).not.toHaveProperty('ray_id')
     for(const sensitive of [sensitiveCode,state,verifier,nonce,sensitiveSubject,sensitiveEmail])expect(raw).not.toContain(sensitive)
   })
 

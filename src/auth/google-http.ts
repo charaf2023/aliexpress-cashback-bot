@@ -39,8 +39,7 @@ function logGoogleCallbackRejected(
   console.warn(JSON.stringify({
     event: 'google_callback_rejected',
     reason,
-    ray_id: request.headers.get('cf-ray') ?? undefined,
-    route: url.pathname,
+    route_category: 'google_callback',
     http_status: 400,
     code_present: url.searchParams.has('code'),
     state_present: url.searchParams.has('state'),
@@ -53,10 +52,10 @@ function logGoogleAuthEvent(
   event: 'google_auth_flow_created' | 'google_callback_received' | 'google_callback_flow_claimed',
   details: Record<string, string | number | boolean | undefined> = {},
 ): void {
+  void request
   console.log(JSON.stringify({
     event,
-    ray_id: request.headers.get('cf-ray') ?? undefined,
-    route: new URL(request.url).pathname,
+    route_category: event === 'google_auth_flow_created' ? 'google_start' : 'google_callback',
     ...details,
   }))
 }
@@ -221,8 +220,13 @@ export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEn
     response.headers.append('set-cookie', clearHostCookie(GOOGLE_FLOW_COOKIE, true, 'Lax'))
     return response
   } catch (error) {
-    if (error instanceof GoogleOidcError) return authJson({ error: error.category === 'provider_unavailable'
-      ? 'authentication_unavailable' : 'invalid_identity' }, error.category === 'provider_unavailable' ? 503 : 401)
+    if (error instanceof GoogleOidcError) {
+      if (error.category === 'provider_unavailable') console.error(JSON.stringify({
+        event:'auth_provider_failure',component:'authentication',provider:'google',operation:'callback',outcome:'failed',failure_category:'provider_unavailable',
+      }))
+      return authJson({ error: error.category === 'provider_unavailable'
+        ? 'authentication_unavailable' : 'invalid_identity' }, error.category === 'provider_unavailable' ? 503 : 401)
+    }
     console.error('Google identity resolution failed.', { error_category: 'identity_conflict_or_storage' })
     return new Response(null, { status: 303, headers: { location: `${config.webOrigin}/auth/identity/conflict`,
       'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } })

@@ -13,6 +13,8 @@ interface OperationsData {
   jobs:Array<{jobType:string;status:Level;lastRunAt:string|null;lastSuccessAt:string|null;lastRunStatus:string;durationMs:number|null;errorCategory:string|null;resultCounts:{ordersFetched:number;ordersUpserted:number;cashbackCreated:number;cashbackSettled:number;cashbackCancelled:number;cashbackReversed:number}|null}>
   facts:{recentJobFailures:number;overlappingRuns24h:number;providerStaleOrders:number;ordersNeedingReview:number;manuallyResyncedOrders24h:number;notifications:{pending:number;sending:number;failed:number;unacknowledgedFailed:number;oldestUnresolvedAt:string|null};funding:{eligibleItems:number;staleDrafts:number;blockedDrafts:number;oldestWaitingAt:string|null};withdrawals:{requested:number;processing:number;oldestRequestedAt:string|null;oldestProcessingAt:string|null;failedEffectiveAllocations:number;activeReplacementRequests:number};conflicts:{open:number;acknowledged:number;oldestOpenAt:string|null;recent:number}}
   thresholds:Record<string,number>;notes:Record<string,string>
+  systemHealth:Array<{id:string;label:string;group:'Core'|'Integrations'|'Operations';status:'operational'|'degraded'|'incident'|'disabled'|'unknown';reason:string;evidenceAt:string|null;action:string}>
+  runtime:null|{emergencyOverrides:Array<{name:string;enabled:boolean;valid:boolean}>}
 }
 
 const date=(value:string|null)=>value?formatAdminDate(value):'—'
@@ -25,6 +27,8 @@ export function OperationsPage(){
   if(state.loading)return <><PageHeader title="Operations" description="Advisory production health and protected worker activity."/><LoadingState label="Reading operational health."/></>
   if(state.error||!state.data)return <><PageHeader title="Operations" description="Advisory production health and protected worker activity."/><ErrorState title="Operations unavailable" message={state.error??'Operational health could not be loaded.'}/></>
   const data=state.data
+  const healthTone=(status:OperationsData['systemHealth'][number]['status'])=>status==='operational'?'green' as const:status==='degraded'?'amber' as const:status==='incident'?'red' as const:status==='disabled'?'red' as const:'gray' as const
+  const emergency=data.runtime?.emergencyOverrides.filter(item=>item.enabled)??[]
   const cards=[
     {key:'orders',title:'Orders',href:'/orders',lines:[`${data.facts.providerStaleOrders} stale provider syncs`,`${data.facts.ordersNeedingReview} financial reviews required`,`${data.facts.manuallyResyncedOrders24h} manually re-checked in 24 hours`] },
     {key:'notifications',title:'Notifications',href:'/notifications',lines:[`${data.facts.notifications.pending} pending · ${data.facts.notifications.sending} sending`,`${data.facts.notifications.failed} failed (${data.facts.notifications.unacknowledgedFailed} unacknowledged) · oldest unresolved ${date(data.facts.notifications.oldestUnresolvedAt)}`] },
@@ -38,6 +42,16 @@ export function OperationsPage(){
   ]
   return <>
     <PageHeader title="Operations" description="Advisory production health and guarded operational controls."/>
+    <SectionCard className="system-health-panel">
+      <div className="operations-card-heading"><div><h2>System Health</h2><p>Evidence-backed operational state. Unknown is shown when Cashly has no trustworthy recent signal.</p></div><span className="health-live-dot" aria-hidden="true"/></div>
+      {emergency.length>0?<div className="emergency-override-banner" role="alert"><strong>Hard emergency override effective</strong><span>Requires Worker configuration/deployment to clear. Normal System Controls cannot edit it.</span></div>:null}
+      {(['Core','Integrations','Operations'] as const).map(group=><section className="system-health-group" key={group}><h3>{group}</h3><div className="system-health-grid">
+        {data.systemHealth.filter(item=>item.group===group).map(item=><article className="system-health-item" key={item.id}>
+          <div className="operations-card-heading"><strong>{item.label}</strong><StatusBadge label={item.status.toUpperCase()} tone={healthTone(item.status)}/></div>
+          <p>{item.reason}</p><small>Evidence: {date(item.evidenceAt)}</small><small>{item.action}</small>
+        </article>)}
+      </div></section>)}
+    </SectionCard>
     <AliExpressSyncAction canSync={data.canSync} onComplete={setActionMessage}/>
     {actionMessage&&<p role="status" className="scope-note">{actionMessage}</p>}
     <SystemControlsPanel/>

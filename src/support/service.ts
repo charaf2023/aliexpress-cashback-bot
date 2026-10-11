@@ -588,12 +588,11 @@ export async function deliverSupportOutbox(
           lastErrorCategory: category,
         }).where(eq(supportDeliveryOutbox.id, row.id))
         if (ambiguousDelivery) manualReview += 1
-        console.error('Support delivery failed.', {
-          delivery: row.delivery_type,
-          error_category: category,
-          manual_review: ambiguousDelivery,
-          terminal,
-        })
+        console.error(JSON.stringify({
+          event: 'support_delivery_failed', component: 'telegram', operation: row.delivery_type,
+          outcome: ambiguousDelivery ? 'manual_review' : terminal ? 'retry_exhausted' : 'retrying',
+          failure_category: category,
+        }))
       }
     }
   }

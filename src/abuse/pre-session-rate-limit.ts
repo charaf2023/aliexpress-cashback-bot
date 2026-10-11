@@ -27,6 +27,14 @@ const bindings = (env: PhaseBLiteRateLimitEnv): Record<PreSessionRateLimitCatego
   customer_mutation: env.CUSTOMER_MUTATION_IP_LIMITER,
   customer_api: env.CUSTOMER_API_IP_LIMITER,
 })
+const lastDeniedLog = new Map<PreSessionRateLimitCategory, number>()
+
+function logDenied(category: PreSessionRateLimitCategory): void {
+  const now = Date.now()
+  if (now - (lastDeniedLog.get(category) ?? 0) < 60_000) return
+  lastDeniedLog.set(category, now)
+  console.warn(JSON.stringify({ event: 'rate_limit_denied', component: 'main_worker', operation: category, outcome: '429', failure_category: 'pre_session_ip' }))
+}
 
 function trustedSourceIp(request: Request): string | null {
   const value = request.headers.get('cf-connecting-ip')?.trim()
@@ -91,5 +99,8 @@ export async function applyPreSessionRateLimits(input: {
       return true
     }
   }))
-  return decisions.every(Boolean) ? null : rateLimitedResponse()
+  if (decisions.every(Boolean)) return null
+  const deniedCategory = input.categories.find((_, index) => !decisions[index]) ?? input.categories[0]
+  logDenied(deniedCategory)
+  return rateLimitedResponse()
 }

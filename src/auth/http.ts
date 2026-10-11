@@ -300,6 +300,9 @@ export async function completeTelegramWebLogin(
     return response
   } catch (error) {
     if (error instanceof TelegramOidcError) {
+      if (error.category === 'provider_unavailable') console.error(JSON.stringify({
+        event:'auth_provider_failure',component:'authentication',provider:'telegram',operation:'callback',outcome:'failed',failure_category:'provider_unavailable',
+      }))
       return json(
         { error: error.category === 'provider_unavailable' ? 'authentication_unavailable' : 'invalid_identity' },
         error.category === 'provider_unavailable' ? 503 : 401,

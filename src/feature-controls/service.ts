@@ -1,17 +1,23 @@
 import type { FeatureControlCoordinator } from './coordinator'
 import { FEATURE_CONTROL_REGISTRY, type FeatureControlId } from './registry'
 import type { FeatureControlSnapshot } from './store'
+import {
+  emergencyOverrideForFeature,
+  type EmergencyOverrideEnv,
+  type EmergencyOverrideName,
+} from './emergency-overrides'
 
-export interface FeatureControlEnv {
+export interface FeatureControlEnv extends EmergencyOverrideEnv {
   FEATURE_CONTROL_COORDINATOR?: DurableObjectNamespace<FeatureControlCoordinator>
 }
 
 export interface FeatureControlDecision {
   featureId: FeatureControlId
   enabled: boolean
-  effectiveSource: 'authoritative' | 'last_known_good' | 'fail_policy'
+  effectiveSource: 'authoritative' | 'last_known_good' | 'fail_policy' | 'emergency_override'
   disabledUntil: string | null
   masterOverride: boolean
+  emergencyOverride: EmergencyOverrideName | null
 }
 
 export function isFeatureControlEffectivelyEnabled(
@@ -32,6 +38,7 @@ let isolateSnapshotSource: 'authoritative' | 'last_known_good' = 'last_known_goo
 let snapshotRequest: Promise<{ snapshot: FeatureControlSnapshot; source: 'authoritative' | 'last_known_good' }> | null = null
 const lastStoreErrorByFeature = new Map<FeatureControlId, number>()
 const lastRejectionByFeature = new Map<FeatureControlId, number>()
+const lastEmergencyConfigError = new Map<EmergencyOverrideName, number>()
 
 function logCoalesced(
   event: 'feature_control_store_error' | 'feature_disabled_rejection',
@@ -85,6 +92,30 @@ export async function checkFeatureControl(
   env: FeatureControlEnv,
   routeCategory = 'customer_mutation',
 ): Promise<FeatureControlDecision> {
+  const emergencyOverride = emergencyOverrideForFeature(featureId, env)
+  if (emergencyOverride) {
+    if (!emergencyOverride.valid) {
+      const now = Date.now()
+      if (now - (lastEmergencyConfigError.get(emergencyOverride.name) ?? 0) >= 60_000) {
+        lastEmergencyConfigError.set(emergencyOverride.name, now)
+        console.error(JSON.stringify({
+          event: 'emergency_override_configuration_error',
+          component: 'system_controls',
+          operation: emergencyOverride.name,
+          outcome: 'fail_safe_disabled',
+        }))
+      }
+    }
+    logCoalesced('feature_disabled_rejection', featureId, routeCategory)
+    return {
+      featureId,
+      enabled: false,
+      effectiveSource: 'emergency_override',
+      disabledUntil: null,
+      masterOverride: emergencyOverride.name === 'EMERGENCY_DISABLE_CUSTOMER_MUTATIONS',
+      emergencyOverride: emergencyOverride.name,
+    }
+  }
   try {
     const { snapshot, source } = await readSnapshot(env)
     const control = snapshot.controls[featureId]
@@ -94,7 +125,7 @@ export async function checkFeatureControl(
     const masterOverride = FEATURE_CONTROL_REGISTRY[featureId].overriddenByCustomerMutations && !masterEnabled
     const enabled = isFeatureControlEffectivelyEnabled(control, now) && !masterOverride
     if (!enabled) logCoalesced('feature_disabled_rejection', featureId, routeCategory)
-    return { featureId, enabled, effectiveSource: source, disabledUntil: control.disabledUntil, masterOverride }
+    return { featureId, enabled, effectiveSource: source, disabledUntil: control.disabledUntil, masterOverride, emergencyOverride: null }
   } catch {
     logCoalesced('feature_control_store_error', featureId, routeCategory)
     return {
@@ -103,6 +134,7 @@ export async function checkFeatureControl(
       effectiveSource: 'fail_policy',
       disabledUntil: null,
       masterOverride: false,
+      emergencyOverride: null,
     }
   }
 }
@@ -121,4 +153,5 @@ export function resetFeatureControlCacheForTest(): void {
   snapshotRequest = null
   lastStoreErrorByFeature.clear()
   lastRejectionByFeature.clear()
+  lastEmergencyConfigError.clear()
 }

@@ -31,6 +31,16 @@ export type RateLimitCategory =
   | 'identity_decision'
 
 export type ApplicationRateLimitDecision = 'allowed' | 'denied' | 'unavailable'
+const lastDeniedLog = new Map<RateLimitCategory, number>()
+
+function denied(category: RateLimitCategory): ApplicationRateLimitDecision {
+  const now = Date.now()
+  if (now - (lastDeniedLog.get(category) ?? 0) >= 60_000) {
+    lastDeniedLog.set(category, now)
+    console.warn(JSON.stringify({ event: 'rate_limit_denied', component: 'main_worker', operation: category, outcome: '429', failure_category: 'canonical_user' }))
+  }
+  return 'denied'
+}
 
 export async function applyApplicationRateLimit(input: {
   category: RateLimitCategory
@@ -40,8 +50,8 @@ export async function applyApplicationRateLimit(input: {
 }): Promise<ApplicationRateLimitDecision> {
   try {
     const key = `${input.category}:${input.subject}`
-    if (input.burst && !(await input.burst.limit({ key })).success) return 'denied'
-    if (!(await input.minute.limit({ key })).success) return 'denied'
+    if (input.burst && !(await input.burst.limit({ key })).success) return denied(input.category)
+    if (!(await input.minute.limit({ key })).success) return denied(input.category)
     return 'allowed'
   } catch {
     console.error(JSON.stringify({

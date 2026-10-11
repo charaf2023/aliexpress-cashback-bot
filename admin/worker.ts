@@ -8,6 +8,7 @@ import { getNotificationDetail, listNotificationActionAudit } from './server/not
 import { getNotificationMetrics, listOperationalNotifications } from './server/notification-operations-service'
 import { getOperationsOverview } from './server/operations-read-service'
 import { operationsErrorDiagnostic } from './server/operations-error'
+import { deriveSystemHealth } from './server/system-health'
 import { parseNotificationPageInput } from './server/notification-query'
 import { logAdminOperationalEvent } from './server/observability'
 import { parseStartProcessingBody, startWithdrawalProcessing } from './server/withdrawal-processing'
@@ -68,6 +69,13 @@ interface MainWorkerSyncBinding {
   refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }>
   getFeatureControlDecision(featureId: string): Promise<{ featureId: FeatureControlId; enabled: boolean }>
   kickSupportDelivery(): Promise<{ sent: number; manualReview: number }>
+  getRuntimeHealthSnapshot(): Promise<{
+    generatedAt:string
+    featureControls:{source:string;unavailable:boolean;disabledCount:number;pendingExpiryCount:number}
+    emergencyOverrides:Array<{name:string;enabled:boolean;valid:boolean}>
+    provider:{available:boolean;rateLimits:number;exhaustedRetries:number;rejectedOverload:number}|null
+    supportDelivery:{pending:number;sending:number;failed:number;manualReview:number;oldestUnresolvedAt:string|null}|null
+  }>
 }
 
 interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv, AdminSubjectRoleConfig {
@@ -277,9 +285,15 @@ export function createAdminApp(
   app.get('/api/admin/operations', async (c) => {
     const actor=c.get('actionActor')
     if (!isKnownAdminReader(actor)) return c.json({error:'forbidden'},403)
-    try { return c.json({ ...(await getOperationsOverview(c.env)), canSync: hasCapability(actor, 'provider_sync') }) }
+    try {
+      const [overview,runtime]=await Promise.all([
+        getOperationsOverview(c.env),
+        c.env.MAIN_WORKER.getRuntimeHealthSnapshot().catch(()=>null),
+      ])
+      return c.json({ ...overview, runtime, systemHealth:deriveSystemHealth(overview.facts,runtime), canSync: hasCapability(actor, 'provider_sync') })
+    }
     catch (error) {
-      console.error(JSON.stringify({...operationsErrorDiagnostic(error),requestId:crypto.randomUUID()}))
+      console.error(JSON.stringify(operationsErrorDiagnostic(error)))
       return c.json({error:'unavailable',database:{status:'critical'}},503)
     }
   })

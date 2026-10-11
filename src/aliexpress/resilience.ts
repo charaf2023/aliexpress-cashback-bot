@@ -377,6 +377,7 @@ export class AliExpressResilienceEngine {
     const totalQueued = this.queues.high.length + this.queues.normal.length + this.queues.low.length
     if (totalQueued >= (this.options.maxQueueSize ?? DEFAULT_MAX_QUEUE_SIZE)) {
       this.metrics.rejectedOverload += 1
+      this.log(request.method, 'queue_overload', 0, 0)
       return Promise.resolve(this.failure('coordinator_unavailable', null, 0, 'none', false, 0))
     }
     const promise = new Promise<AliExpressControllerResponse>((resolve) => {
@@ -650,6 +651,10 @@ export class AliExpressResilienceEngine {
     this.options.log?.({
       event: 'aliexpress_provider_call', method, outcome, attempts, queue_delay_ms: queueDelayMs,
     })
+    const event = outcome === 'rate_limited' ? 'provider_rate_limited'
+      : outcome === 'exhausted' ? 'provider_retry_exhausted'
+        : outcome === 'queue_overload' ? 'provider_queue_overload' : null
+    if (event) this.options.log?.({ event, provider: 'aliexpress', operation: method, outcome })
   }
 }
 
