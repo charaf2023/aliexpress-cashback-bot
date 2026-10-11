@@ -1,11 +1,7 @@
-import { loadEnvFile } from 'node:process'
 import { neon } from '@neondatabase/serverless'
+import { resolveProductionAuditDatabaseUrl } from './database-environment.mjs'
 
-if (!process.env.DATABASE_URL) {
-  try { loadEnvFile('.dev.vars') } catch { /* Use the injected production binding. */ }
-}
-if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL unavailable')
-const sql = neon(process.env.DATABASE_URL)
+const sql = neon(resolveProductionAuditDatabaseUrl())
 
 const [identity] = await sql`select current_user as role_name,current_database() as database_name`
 console.log(`db_identity=${identity.role_name};database=${identity.database_name}`)

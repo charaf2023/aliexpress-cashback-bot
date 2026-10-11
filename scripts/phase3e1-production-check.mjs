@@ -1,11 +1,7 @@
-import { loadEnvFile } from 'node:process'
 import { neon } from '@neondatabase/serverless'
+import { resolveProductionAuditDatabaseUrl } from './database-environment.mjs'
 
-if (!process.env.DATABASE_URL) {
-  try { loadEnvFile('.dev.vars') } catch { /* Use the injected production binding. */ }
-}
-if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL unavailable')
-const sql = neon(process.env.DATABASE_URL)
+const sql = neon(resolveProductionAuditDatabaseUrl())
 
 const [journal] = await sql`select count(*)::int as entries, coalesce(max(id),0)::int as max_id from drizzle.__drizzle_migrations`
 console.log(`migration_entries=${journal.entries};max_id=${journal.max_id}`)

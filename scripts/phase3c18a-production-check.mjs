@@ -1,9 +1,6 @@
-import fs from 'node:fs'
 import { neon } from '@neondatabase/serverless'
-const raw = fs.readFileSync('.dev.vars', 'utf8')
-const value = raw.match(/^DATABASE_URL\s*=\s*(.+)$/m)?.[1]
-if (!value) throw new Error('DATABASE_URL unavailable')
-const sql = neon(value.trim().replace(/^['"]|['"]$/g, ''))
+import { resolveProductionAuditDatabaseUrl } from './database-environment.mjs'
+const sql = neon(resolveProductionAuditDatabaseUrl())
 const checks = await sql`select
   exists (select 1 from pg_roles where rolname='bot_replacement_actions') as role_exists,
   has_function_privilege('bot_replacement_actions','bot_actions_api.confirm_allocation_replacement(integer,text,integer,jsonb,text)','EXECUTE') as confirm_execute,

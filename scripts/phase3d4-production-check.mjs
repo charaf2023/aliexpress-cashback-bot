@@ -1,13 +1,9 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { loadEnvFile } from 'node:process'
 import { neon } from '@neondatabase/serverless'
+import { resolveProductionAuditDatabaseUrl } from './database-environment.mjs'
 
-if (!process.env.DATABASE_URL) {
-  try { loadEnvFile('.dev.vars') } catch { /* Production environment binding is preferred. */ }
-}
-if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL unavailable')
-const sql = neon(process.env.DATABASE_URL)
+const sql = neon(resolveProductionAuditDatabaseUrl())
 const mode = process.argv[2] ?? 'pre'
 const [connectionIdentity] = await sql`select current_user as current_user, session_user as session_user`
 console.log(`database_current_user=${connectionIdentity.current_user}`)

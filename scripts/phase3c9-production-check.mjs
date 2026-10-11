@@ -1,15 +1,7 @@
-import fs from 'node:fs'
 import { neon } from '@neondatabase/serverless'
+import { resolveProductionAuditDatabaseUrl } from './database-environment.mjs'
 
-const raw = fs.readFileSync('.dev.vars', 'utf8')
-const match = raw.match(/^DATABASE_URL\s*=\s*(.+)$/m)
-if (!match?.[1]) throw new Error('DATABASE_URL is unavailable.')
-let connectionString = match[1].trim()
-if ((connectionString.startsWith('"') && connectionString.endsWith('"'))
-  || (connectionString.startsWith("'") && connectionString.endsWith("'"))) {
-  connectionString = connectionString.slice(1, -1)
-}
-const sql = neon(connectionString)
+const sql = neon(resolveProductionAuditDatabaseUrl())
 const [withdrawals, users, methods, allocations, privileges] = await Promise.all([
   sql`select count(*)::integer as count from withdrawal_requests`,
   sql`select count(*)::integer as count from users`,

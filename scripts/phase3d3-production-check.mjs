@@ -1,14 +1,9 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { loadEnvFile } from 'node:process'
 import { neon } from '@neondatabase/serverless'
+import { resolveProductionAuditDatabaseUrl } from './database-environment.mjs'
 
-if (!process.env.DATABASE_URL) {
-  try { loadEnvFile('.dev.vars') } catch { /* environment binding is preferred */ }
-}
-const databaseUrl = process.env.DATABASE_URL
-if (!databaseUrl) throw new Error('DATABASE_URL unavailable')
-const sql = neon(databaseUrl)
+const sql = neon(resolveProductionAuditDatabaseUrl())
 const mode = process.argv[2] ?? 'pre'
 
 const migration = readFileSync('drizzle/0037_safe_single_order_resync.sql', 'utf8')

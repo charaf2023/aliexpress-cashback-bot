@@ -39,9 +39,24 @@ npm.cmd run type-check
 
 ## Local secrets
 
-Store local AliExpress credentials in `.dev.vars`, which is ignored by Git.
-`.dev.vars.example` contains safe, empty placeholders that can be committed as
-a reference. Fill in `.dev.vars` manually and never commit it.
+Store only disposable local-development credentials in `.dev.vars`, which is
+ignored by Git. Copy `.dev.vars.example`, retain its explicit local-only guard
+values, and never place a production database credential in that file.
+
+Local migrations require an explicitly injected loopback credential and cannot
+fall back to `.dev.vars`:
+
+```powershell
+$env:CASHLY_ENV = 'local'
+$env:CASHLY_LOCAL_DATABASE_CONFIRM = 'DISPOSABLE_LOCAL_DATABASE_ONLY'
+$env:CASHLY_LOCAL_DATABASE_NAME = 'cashly_local'
+$env:CASHLY_LOCAL_DATABASE_URL = '<disposable-loopback-postgresql-url>'
+npm.cmd run db:migrate
+Remove-Item Env:CASHLY_LOCAL_DATABASE_URL
+```
+
+Production migrations use the separate guarded procedure in
+`docs/production-migration-safety.md`.
 
 ## Regenerate Cloudflare types
 
@@ -62,7 +77,11 @@ The launch recovery runbooks are maintained in:
 Run the safe read-only production integrity and privilege check explicitly:
 
 ```powershell
+$env:CASHLY_ENV = 'production'
+$env:CASHLY_PRODUCTION_AUDIT_CONFIRM = 'READ_CASHLY_PRODUCTION'
+$env:CASHLY_PRODUCTION_AUDIT_DATABASE_URL = '<operator-supplied-read-only-url>'
 npm.cmd run recovery:check -- --production
+Remove-Item Env:CASHLY_PRODUCTION_AUDIT_DATABASE_URL
 ```
 
 Without `--production`, the command requires `RECOVERY_DATABASE_URL` and is

@@ -1,6 +1,5 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { loadEnvFile } from 'node:process'
 
 function files(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry =>
@@ -17,7 +16,6 @@ try {
     assert(!/[\uFFFD\u00e2\u00c2\u00f0]/.test(source), 'source_unicode_scan')
     if (path.includes('read-service')) assert(!/\b(insert|update|delete|truncate|upsert|alter|drop)\b/i.test(source), 'read_service_mutation_scan')
   }
-  for (const path of ['.dev.vars', 'admin/.dev.vars']) if (existsSync(path)) loadEnvFile(path)
   const secretValues = Object.entries(process.env).filter(([name, value]) => /DATABASE_URL|TOKEN|SECRET|PASSWORD|CF_ACCESS_AUD/.test(name) && value && value.length >= 16).map(([, value]) => value)
   for (const path of files('admin/dist')) {
     const bundle = readFileSync(path, 'utf8')

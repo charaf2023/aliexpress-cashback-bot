@@ -1,5 +1,10 @@
-DATABASE_URL=
-ADMIN_ACTIONS_DATABASE_URL=
+# LOCAL ADMIN DEVELOPMENT ONLY. Use disposable loopback database roles.
+# Production Worker secrets are configured in Cloudflare, never in this file.
+CASHLY_ENV=local
+CASHLY_LOCAL_DATABASE_CONFIRM=DISPOSABLE_LOCAL_DATABASE_ONLY
+CASHLY_LOCAL_DATABASE_NAME=cashly_local
+DATABASE_URL=postgresql://admin_readonly_local:replace-me@127.0.0.1:5432/cashly_local
+ADMIN_ACTIONS_DATABASE_URL=postgresql://admin_actions_local:replace-me@127.0.0.1:5432/cashly_local
 CF_ACCESS_TEAM_DOMAIN=
 CF_ACCESS_AUD=
 ADMIN_FINANCE_SUBJECTS=

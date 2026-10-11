@@ -1,8 +1,7 @@
-import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { loadEnvFile } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { neon } from '@neondatabase/serverless'
+import { resolveProductionAuditDatabaseUrl } from '../../scripts/database-environment.mjs'
 
 export const CRITICAL_RELATIONS = Object.freeze([
   ['users', 'public.users'],
@@ -50,20 +49,10 @@ function safeSqlState(error) {
   return typeof candidate === 'string' && /^[0-9A-Z]{5}$/.test(candidate) ? candidate : undefined
 }
 
-function envFileCandidates() {
-  const here = fileURLToPath(new URL('.', import.meta.url))
-  return [resolve(process.cwd(), '.dev.vars'), resolve(here, '..', '..', '.dev.vars')]
-}
-
 export function resolveRecoveryMode(argv, env = process.env) {
   const production = argv.includes('--production')
   if (production) {
-    if (!env.DATABASE_URL) {
-      const envPath = envFileCandidates().find(existsSync)
-      if (envPath) loadEnvFile(envPath)
-    }
-    if (!env.DATABASE_URL) throw new Error('DATABASE_URL is required for an explicit production check.')
-    return { mode: 'production', databaseUrl: env.DATABASE_URL }
+    return { mode: 'production', databaseUrl: resolveProductionAuditDatabaseUrl(env) }
   }
 
   if (!env.RECOVERY_DATABASE_URL) {

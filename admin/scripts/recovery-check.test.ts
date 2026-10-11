@@ -36,9 +36,14 @@ describe('read-only disaster-recovery checker', () => {
       databaseUrl: 'postgres://restore',
     })
     expect(() => resolveRecoveryMode([], {})).toThrow('RECOVERY_DATABASE_URL')
-    expect(resolveRecoveryMode(['--production'], { DATABASE_URL: 'postgres://production' })).toEqual({
+    expect(resolveRecoveryMode(['--production'], {
+      CASHLY_ENV: 'production',
+      CASHLY_PRODUCTION_AUDIT_CONFIRM: 'READ_CASHLY_PRODUCTION',
+      CASHLY_PRODUCTION_AUDIT_DATABASE_URL: 'postgres://admin_readonly@production.example.test/cashly',
+    })).toEqual({
       mode: 'production',
-      databaseUrl: 'postgres://production',
+      databaseUrl: 'postgres://admin_readonly@production.example.test/cashly',
     })
+    expect(() => resolveRecoveryMode(['--production'], { DATABASE_URL: 'postgres://legacy' })).toThrow('explicit production read confirmation')
   })
 })

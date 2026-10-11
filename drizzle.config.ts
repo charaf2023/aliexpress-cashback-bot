@@ -1,14 +1,16 @@
-import { loadEnvFile } from 'node:process'
 import { defineConfig } from 'drizzle-kit'
 
-if (!process.env.DATABASE_URL) {
-  loadEnvFile('.dev.vars')
-}
-
-const databaseUrl = process.env.DATABASE_URL
+const databaseUrl = process.env.CASHLY_DRIZZLE_DATABASE_URL
+const mode = process.env.CASHLY_DRIZZLE_MODE
+const guard = process.env.CASHLY_DRIZZLE_GUARD
 
 if (typeof databaseUrl !== 'string' || databaseUrl.trim().length === 0) {
-  throw new Error('DATABASE_URL is required for Drizzle Kit.')
+  throw new Error('Direct Drizzle execution is disabled. Use db:migrate, migrate:production, or db:generate.')
+}
+if ((mode === 'local' && guard !== 'DISPOSABLE_LOCAL_DATABASE_ONLY')
+    || (mode === 'production' && guard !== 'APPLY_CASHLY_PRODUCTION_MIGRATIONS')
+    || (mode !== 'local' && mode !== 'production')) {
+  throw new Error('Drizzle execution refused: the guarded database mode is invalid.')
 }
 
 export default defineConfig({
