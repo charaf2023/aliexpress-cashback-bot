@@ -48,12 +48,13 @@ describe('unified Admin design system',()=>{
 
   it('renders grouped navigation with a named icon, tooltip, and current-page state for every primary route',()=>{
     expect(ADMIN_NAVIGATION_PATHS).toEqual([
-      '/','/analytics','/operations','/orders','/funding','/withdrawals',
+      '/','/analytics','/treasury','/operations','/orders','/funding','/withdrawals',
       '/financial-reconciliation','/users','/team','/support','/notifications','/settings',
     ])
     const html=renderToStaticMarkup(<MemoryRouter initialEntries={['/funding']}><AdminApp/></MemoryRouter>)
     for(const label of ['Dashboard','Analytics','Operations','Orders','Funding','Withdrawals','Financial Reconciliation','Users','Notifications','Settings'])expect(html).toContain(`data-tooltip="${label}"`)
     expect(html).not.toContain('data-tooltip="Team &amp; Roles"')
+    expect(html).not.toContain('data-tooltip="Treasury &amp; Liabilities"')
     expect(html).toContain('aria-current="page"')
     expect(html).toContain('aria-label="Collapse sidebar"')
     expect(html).toContain('aria-controls="admin-sidebar"')
@@ -76,7 +77,7 @@ describe('unified Admin design system',()=>{
 
   it('keeps every existing route mounted after the shell refactor',()=>{
     const source=readFileSync('admin/app/AdminApp.tsx','utf8')
-    for(const route of ['operations','orders/:orderId','funding/:id','withdrawals/:id','financial-reconciliation/:id','users/:id','notifications/:id','analytics','settings'])expect(source).toContain(`path="/${route}"`)
+    for(const route of ['operations','orders/:orderId','funding/:id','withdrawals/:id','financial-reconciliation/:id','users/:id','notifications/:id','analytics','treasury','settings'])expect(source).toContain(`path="/${route}"`)
   })
 
   it('uses the same semantic order-status colors as the customer experience',()=>{

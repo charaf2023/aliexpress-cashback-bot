@@ -36,6 +36,7 @@ import { deliverCustomerNotifications } from '../../src/notifications/service'
 import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupportSection, listOrders, listWithdrawals, listFunding } from './read-service'
 import { getOperationsOverview } from './operations-read-service'
 import { getBusinessAnalytics, listExpenseCategories, listExpenses } from './analytics-read-service'
+import { getTreasury } from './treasury-read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
 // loopback-only PostgreSQL cluster and applies the real forward migrations.
@@ -2032,6 +2033,39 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(categories.items.map(item=>item.code)).toEqual(expect.arrayContaining(['infrastructure','marketing','payout_fees']))
     const ledger=await listExpenses({page:1,limit:25},{DATABASE_URL:'local-fixture'})
     expect(ledger.total).toBe(0)
+  })
+  it('computes canonical per-currency Treasury liabilities without reducing reserved value for a partially paid split plan',async()=>{
+    query(`begin; delete from admin_actions_api.withdrawal_allocation_payouts; delete from admin_actions_api.withdrawal_allocation_supersessions;
+      delete from public.withdrawal_request_items; delete from public.withdrawal_payout_allocations; delete from public.withdrawal_payouts; delete from public.withdrawal_requests;
+      delete from public.funding_batch_items; delete from public.funding_batches; delete from public.cashback_items; delete from public.cashback_claims; delete from public.affiliate_orders; delete from public.users;
+      insert into public.users(id,telegram_user_id) values(16001,'TREASURY-FIXTURE');
+      insert into public.cashback_claims(id,order_id,user_id,status) values(16001,'TREASURY-ORDER',16001,'pending');
+      insert into public.affiliate_orders(sub_order_id,order_id,order_status,settled_currency,estimated_paid_commission,estimated_finished_commission) values
+        ('T-PENDING','TREASURY-ORDER','Payment Completed','USD',10,null),('T-SETTLED','TREASURY-ORDER','Completed Settlement','USD',10,10),
+        ('T-AVAILABLE','TREASURY-ORDER','Completed Settlement','USD',20,20),('T-RESERVED','TREASURY-ORDER','Completed Settlement','USD',30,30),
+        ('T-PAID','TREASURY-ORDER','Completed Settlement','USD',40,40),('T-CANCELLED','TREASURY-ORDER','Invalid','USD',50,50),('T-REVERSED','TREASURY-ORDER','Invalid','USD',60,60);
+      insert into public.cashback_items(id,claim_id,sub_order_id,state,customer_share_bps,source_currency,source_commission,commission_basis_field,cashback_amount,settled_at,funded_at,paid_at,cancelled_at,reversed_at) values
+        (16001,16001,'T-PENDING','pending',2500,null,null,null,null,null,null,null,null,null),
+        (16002,16001,'T-SETTLED','settled_waiting_withdrawal',3000,'USD',10,'estimated_finished_commission',3,'2026-09-10',null,null,null,null),
+        (16003,16001,'T-AVAILABLE','available',3000,'USD',20,'estimated_finished_commission',6,'2026-09-11','2026-09-12',null,null,null),
+        (16004,16001,'T-RESERVED','reserved_for_withdrawal',3000,'USD',30,'estimated_finished_commission',9,'2026-09-13','2026-09-14',null,null,null),
+        (16005,16001,'T-PAID','paid',3000,'USD',40,'estimated_finished_commission',12,'2026-09-15','2026-09-16','2026-09-17',null,null),
+        (16006,16001,'T-CANCELLED','cancelled',3000,'USD',50,'estimated_finished_commission',15,'2026-09-18',null,null,'2026-09-19',null),
+        (16007,16001,'T-REVERSED','reversed',3000,'USD',60,'estimated_finished_commission',18,'2026-09-20',null,null,null,'2026-09-21');
+      insert into public.withdrawal_requests(id,user_id,status,allocation_model,requested_amount_usd,payout_method,requested_at,processing_at) values(16001,16001,'processing','split',9,'allocations','2026-09-20','2026-09-20');
+      insert into public.withdrawal_request_items(withdrawal_request_id,cashback_item_id,cashback_amount_usd) values(16001,16004,9);
+      insert into public.withdrawal_payout_allocations(id,withdrawal_request_id,payment_method_id,method_code_snapshot,method_display_name_snapshot,payout_currency_snapshot,destination_type_snapshot,destination_data,amount_usd,state,processing_at,paid_at)
+        values(16001,16001,(select id from withdrawal_payment_methods where code='usdt_wallet'),'usdt_wallet','USDT','USDT','usdt_wallet','{"walletAddress":"SYNTHETIC-NOT-A-WALLET","walletNetwork":"TRC20"}',9,'paid','2026-09-20','2026-09-21'); commit;`)
+    const period={preset:'30d' as const,start:'2026-09-01T00:00:00.000Z',end:'2026-10-01T00:00:00.000Z',previousStart:'2026-08-02T00:00:00.000Z',previousEnd:'2026-09-01T00:00:00.000Z',granularity:'day' as const,timezone:'UTC' as const}
+    const treasury=await getTreasury({period,currency:'USD'},{DATABASE_URL:'local-fixture'})
+    expect(treasury.snapshot[0]).toMatchObject({settledWaitingFunding:'3',availableLiability:'6',reservedLiability:'9',fundedPayableLiability:'15',totalEarnedOutstandingLiability:'18',paidHistorical:'12'})
+    expect(treasury.snapshot[0].provisionalCashback).toMatch(/^2\.5(?:0+)?$/)
+    expect(treasury.operations.paidLegsAwaitingParent).toBe(1)
+    expect(treasury.periodFlows[0]).toMatchObject({grossProviderCommission:'100',customerCashbackCost:'30',cashlyGrossShare:'70'})
+    const analytics=await getBusinessAnalytics(period,{DATABASE_URL:'local-fixture'})
+    expect(analytics.kpis.settledCommission.value).toBe(treasury.periodFlows[0].grossProviderCommission)
+    expect(analytics.kpis.customerCashback.value).toBe(treasury.periodFlows[0].customerCashbackCost)
+    expect(analytics.kpis.grossMargin.value).toBe(treasury.periodFlows[0].cashlyGrossShare)
   })
   it('creates, replays, corrects, voids, and aggregates expenses without destructive history',async()=>{
     const infrastructure=query("select id from admin_actions_api.expense_categories where code='infrastructure';").output

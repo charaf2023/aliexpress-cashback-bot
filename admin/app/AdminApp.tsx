@@ -11,6 +11,7 @@ import { OperationsPage } from './OperationsPage'
 import { SupportConversationPage, SupportInboxPage } from './SupportPage'
 import { TeamRolesPage } from './TeamRolesPage'
 import { AnalyticsPage } from './AnalyticsPage'
+import { TreasuryPage } from './TreasuryPage'
 import { AdminIcon, type AdminIconName } from './icons'
 import {
   Banner,
@@ -60,6 +61,7 @@ export const ADMIN_NAVIGATION_GROUPS:NavigationGroup[] = [
   { label:'Overview', items:[
     { path:'/', label:'Dashboard', icon:'dashboard' },
     { path:'/analytics', label:'Analytics', icon:'analytics' },
+    { path:'/treasury', label:'Treasury & Liabilities', icon:'funding' },
   ] },
   { label:'Operations', items:[
     { path: '/operations', label:'Operations', icon:'operations' },
@@ -718,7 +720,8 @@ export function AdminApp(){
   const menuButtonRef=useRef<HTMLButtonElement>(null)
   const sidebarRef=useRef<HTMLElement>(null)
    const canManageTeam=identity.data?.capabilities.includes('team_roles_manage')===true
-   const visibleNavigation=ADMIN_NAVIGATION_GROUPS.map(group=>({...group,items:group.items.filter(item=>item.path!=='/team'||canManageTeam)}))
+   const canViewTreasury=identity.data?.capabilities.includes('business_analytics_view')===true
+   const visibleNavigation=ADMIN_NAVIGATION_GROUPS.map(group=>({...group,items:group.items.filter(item=>(item.path!=='/team'||canManageTeam)&&(item.path!=='/treasury'||canViewTreasury))}))
    const navigation=visibleNavigation.flatMap(group=>group.items)
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
   useEffect(()=>writeSidebarPreference(collapsed,browserSidebarStorage()),[collapsed])
@@ -754,6 +757,6 @@ export function AdminApp(){
       <div className="sidebar-footer" tabIndex={0} aria-label={`Access protected. Current role: ${roleLabel}`} data-tooltip={`Access protected · ${roleLabel}`}><span className="role-icon"><AdminIcon name="shield"/></span><div className="sidebar-footer-copy"><span><i className="dot"/>Access protected</span><strong>{roleLabel}</strong></div></div>
     </aside>
     {open&&<button className="scrim" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"/>}
-    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/operations" element={<OperationsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/team" element={<TeamRolesPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main>
+    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={<Dashboard/>}/><Route path="/operations" element={<OperationsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/team" element={<TeamRolesPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/treasury" element={<TreasuryPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main>
   </div>
 }

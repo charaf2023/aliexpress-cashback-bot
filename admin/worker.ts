@@ -42,6 +42,7 @@ import {
 import { cancelFundingDraft, confirmFundingReceived, createFundingDraft, parseCancelFundingBody, parseConfirmFundingBody, parseCreateFundingDraftBody } from './server/funding-actions'
 import { parseAnalyticsPeriod } from './server/analytics-query'
 import { getBusinessAnalytics, listExpenseCategories, listExpenses, type ExpenseListInput } from './server/analytics-read-service'
+import { getTreasury, parseTreasuryCurrency } from './server/treasury-read-service'
 import {
   correctExpense, createExpense, createExpenseCategory, parseCreateExpenseCategory,
   parseExpenseMutation, parseUpdateExpenseCategory, parseVoidExpense,
@@ -1354,6 +1355,13 @@ export function createAdminApp(
     if(!period)return c.json({error:'invalid_request'},400)
     try { return c.json({...await getBusinessAnalytics(period,c.env),canManageExpenses:hasCapability(c.get('actionActor'),'expense_manage')}) }
     catch { console.error('Admin analytics read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/treasury', async (c) => {
+    if (!hasCapability(c.get('actionActor'),'business_analytics_view')) return c.json({error:'forbidden'},403)
+    const url=new URL(c.req.url),period=parseAnalyticsPeriod(url),currency=parseTreasuryCurrency(url.searchParams.get('currency'))
+    if(!period||currency===undefined)return c.json({error:'invalid_request'},400)
+    try{return c.json(await getTreasury({period,currency},c.env))}
+    catch{console.error('Admin treasury read failed.');return c.json({error:'unavailable'},503)}
   })
   app.get('/api/admin/expenses', async (c) => {
     if (!hasCapability(c.get('actionActor'),'business_analytics_view')) return c.json({error:'forbidden'},403)

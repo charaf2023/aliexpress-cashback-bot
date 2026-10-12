@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import { createDatabase } from '../../src/db/client'
 import type { AdminReadEnv, PageResult } from './read-service'
 import type { AnalyticsPeriod } from './analytics-query'
+import { getCanonicalTreasuryPeriodEconomics } from './treasury-read-service'
 
 function decimal(value: unknown): string {
   if (value === null || value === undefined) return '0'
@@ -53,6 +54,12 @@ export async function getBusinessAnalytics(period: AnalyticsPeriod, env: AdminRe
   const previousStart = period.previousStart ?? period.start
   const previousEnd = period.previousEnd ?? period.start
   const granularity = period.granularity
+  const [currentTreasuryEconomics, previousTreasuryEconomics] = await Promise.all([
+    getCanonicalTreasuryPeriodEconomics(start,end,env,'USD'),
+    getCanonicalTreasuryPeriodEconomics(previousStart,previousEnd,env,'USD'),
+  ])
+  const currentEconomics=currentTreasuryEconomics[0]??{grossProviderCommission:'0',customerCashbackCost:'0',cashlyGrossShare:'0'}
+  const previousEconomics=previousTreasuryEconomics[0]??{grossProviderCommission:'0',customerCashbackCost:'0',cashlyGrossShare:'0'}
 
   const [summary, series, growth, liability, cashbackActivity, customers, funding, withdrawals, methods, expenses, expenseDimensions, expenseTrend, warnings] = await Promise.all([
     db.execute<Record<string, unknown>>(sql`
@@ -64,12 +71,8 @@ export async function getBusinessAnalytics(period: AnalyticsPeriod, env: AdminRe
           coalesce((select sum(coalesce(ao.estimated_finished_commission,ao.estimated_paid_commission))
             from affiliate_orders ao where ao.first_seen_at>=r.start_at and ao.first_seen_at<r.end_at
               and ao.settled_currency='USD' and ao.order_status<>'Invalid'),0) observed_commission,
-          coalesce((select sum(ci.source_commission) from cashback_items ci
-            where ci.settled_at>=r.start_at and ci.settled_at<r.end_at and ci.source_currency='USD'
-              and ci.state not in ('cancelled','reversed')),0) settled_commission,
-          coalesce((select sum(ci.cashback_amount) from cashback_items ci
-            where ci.settled_at>=r.start_at and ci.settled_at<r.end_at and ci.source_currency='USD'
-              and ci.state not in ('cancelled','reversed')),0) cashback_cost,
+          case when r.label='current' then ${currentEconomics.grossProviderCommission}::numeric else ${previousEconomics.grossProviderCommission}::numeric end settled_commission,
+          case when r.label='current' then ${currentEconomics.customerCashbackCost}::numeric else ${previousEconomics.customerCashbackCost}::numeric end cashback_cost,
           coalesce((select sum(e.reporting_amount_usd) from admin_actions_api.business_expenses_safe e
             where e.incurred_at>=r.start_at and e.incurred_at<r.end_at and e.status='active'),0) operating_expenses,
           coalesce((select sum(e.reporting_amount_usd) from admin_actions_api.business_expenses_safe e
