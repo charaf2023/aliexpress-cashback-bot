@@ -6,7 +6,8 @@ import { neon } from '@neondatabase/serverless'
 
 export const EXPECTED_PRODUCTION_MIGRATION_BEFORE = 60
 export const EXPECTED_REPOSITORY_MIGRATION_COUNT = 61
-export const EXPECTED_PENDING_MIGRATION = '0061_financial_reconciliation_center.sql'
+export const EXPECTED_PENDING_MIGRATION_TAG = '0061_financial_reconciliation_center'
+export const EXPECTED_PENDING_MIGRATION = `${EXPECTED_PENDING_MIGRATION_TAG}.sql`
 
 function blocked(category) {
   return new Error(`production_migration_blocked=${category}`)
@@ -33,6 +34,8 @@ export function loadRepositoryMigrationPlan(migrationsDirectory = join(process.c
       if (!existsSync(path)) throw new Error('missing migration')
       const sql = readFileSync(path)
       return {
+        index: entry.idx,
+        tag: entry.tag,
         filename,
         hash: createHash('sha256').update(sql).digest('hex'),
         createdAt: String(entry.when),
@@ -50,14 +53,13 @@ export function loadRepositoryMigrationPlan(migrationsDirectory = join(process.c
   }
 }
 
-function assertAppliedPrefix(repositoryMigrations, databaseRows) {
-  for (let index = 0; index < databaseRows.length; index += 1) {
-    const expected = repositoryMigrations[index]
-    const observed = databaseRows[index]
-    if (!expected || expected.hash !== observed.hash || expected.createdAt !== observed.createdAt) {
-      throw blocked('unexpected_pending_set')
-    }
+function pendingByDrizzleSemantics(repositoryMigrations, databaseRows) {
+  const latestApplied = databaseRows.at(-1)
+  if (!latestApplied?.createdAt || !/^\d+$/u.test(latestApplied.createdAt)) {
+    throw blocked('unexpected_pending_set')
   }
+  const latestCreatedAt = BigInt(latestApplied.createdAt)
+  return repositoryMigrations.filter((migration) => BigInt(migration.createdAt) > latestCreatedAt)
 }
 
 export function verifyPreMigrationState(repositoryMigrations, rawDatabaseRows) {
@@ -68,12 +70,14 @@ export function verifyPreMigrationState(repositoryMigrations, rawDatabaseRows) {
   if (databaseRows.length !== EXPECTED_PRODUCTION_MIGRATION_BEFORE) {
     throw blocked('unexpected_current_count')
   }
-  assertAppliedPrefix(repositoryMigrations, databaseRows)
-  const pending = repositoryMigrations.slice(databaseRows.length).map((migration) => migration.filename)
-  if (pending.length !== 1 || pending[0] !== EXPECTED_PENDING_MIGRATION) {
+  const pending = pendingByDrizzleSemantics(repositoryMigrations, databaseRows)
+  if (pending.length !== 1
+      || pending[0].index !== 60
+      || pending[0].tag !== EXPECTED_PENDING_MIGRATION_TAG
+      || pending[0].filename !== EXPECTED_PENDING_MIGRATION) {
     throw blocked('unexpected_pending_set')
   }
-  return { beforeCount: databaseRows.length, pendingMigration: pending[0] }
+  return { beforeCount: databaseRows.length, pendingMigration: pending[0].filename }
 }
 
 export function verifyPostMigrationState(repositoryMigrations, rawDatabaseRows) {
@@ -81,12 +85,13 @@ export function verifyPostMigrationState(repositoryMigrations, rawDatabaseRows) 
   if (databaseRows.length !== EXPECTED_REPOSITORY_MIGRATION_COUNT) {
     throw blocked('post_migration_count_mismatch')
   }
+  let pending
   try {
-    assertAppliedPrefix(repositoryMigrations, databaseRows)
+    pending = pendingByDrizzleSemantics(repositoryMigrations, databaseRows)
   } catch {
     throw blocked('post_migration_pending_mismatch')
   }
-  if (repositoryMigrations.slice(databaseRows.length).length !== 0) {
+  if (pending.length !== 0) {
     throw blocked('post_migration_pending_mismatch')
   }
   return { afterCount: databaseRows.length, pendingCount: 0 }
@@ -105,14 +110,33 @@ export async function readProductionMigrationRows(databaseUrl) {
   }
 }
 
-export function runGuardedDrizzleProcess(env) {
-  const executable = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+export function guardedDrizzleInvocation(platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
+    return {
+      executable: env.ComSpec || env.COMSPEC || 'cmd.exe',
+      args: ['/d', '/s', '/c', 'npx.cmd drizzle-kit migrate --config drizzle.config.ts'],
+    }
+  }
+  return {
+    executable: 'npx',
+    args: ['drizzle-kit', 'migrate', '--config', 'drizzle.config.ts'],
+  }
+}
+
+export function runGuardedDrizzleProcess(env, spawnProcess = spawn, platform = process.platform) {
+  const invocation = guardedDrizzleInvocation(platform, env)
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['drizzle-kit', 'migrate', '--config', 'drizzle.config.ts'], {
-      stdio: ['ignore', 'ignore', 'ignore'],
-      env,
-      shell: false,
-    })
+    let child
+    try {
+      child = spawnProcess(invocation.executable, invocation.args, {
+        stdio: ['ignore', 'ignore', 'ignore'],
+        env,
+        shell: false,
+      })
+    } catch {
+      reject(blocked('migration_command_failed'))
+      return
+    }
     child.once('error', () => reject(blocked('migration_command_failed')))
     child.once('exit', (code, signal) => {
       if (signal || code !== 0) reject(blocked('migration_failed'))

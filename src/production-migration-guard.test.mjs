@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   executeCountGuardedMigration,
+  guardedDrizzleInvocation,
   loadRepositoryMigrationPlan,
+  runGuardedDrizzleProcess,
   safeProductionMigrationFailure,
   verifyPostMigrationState,
   verifyPreMigrationState,
@@ -9,6 +11,8 @@ import {
 
 function repositoryPlan(overrides = {}) {
   return Array.from({ length: 61 }, (_, index) => ({
+    index,
+    tag: index === 60 ? '0061_financial_reconciliation_center' : `${String(index + 1).padStart(4, '0')}_migration`,
     filename: index === 60 ? '0061_financial_reconciliation_center.sql' : `${String(index + 1).padStart(4, '0')}_migration.sql`,
     hash: `hash-${index}`,
     createdAt: String(1_700_000_000_000 + index),
@@ -21,10 +25,47 @@ function appliedRows(plan, count) {
 }
 
 describe('production migration count guard', () => {
+  it('uses cmd.exe for the fixed Windows npx.cmd command without secret-bearing arguments', () => {
+    const secret = 'postgresql://owner:must-not-be-an-argument@host/database'
+    const invocation = guardedDrizzleInvocation('win32', {
+      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
+      CASHLY_DRIZZLE_DATABASE_URL: secret,
+    })
+    expect(invocation).toEqual({
+      executable: 'C:\\Windows\\System32\\cmd.exe',
+      args: ['/d', '/s', '/c', 'npx.cmd drizzle-kit migrate --config drizzle.config.ts'],
+    })
+    expect(JSON.stringify(invocation)).not.toContain(secret)
+  })
+
+  it('keeps the direct npx invocation on non-Windows platforms', () => {
+    expect(guardedDrizzleInvocation('linux')).toEqual({
+      executable: 'npx',
+      args: ['drizzle-kit', 'migrate', '--config', 'drizzle.config.ts'],
+    })
+  })
+
+  it('classifies a synchronous child-process construction failure safely', async () => {
+    const secret = 'postgresql://owner:must-not-leak@host/database'
+    const throwingSpawn = () => { throw new Error(`spawn failed ${secret}`) }
+    await expect(runGuardedDrizzleProcess({ ComSpec: 'cmd.exe' }, throwingSpawn, 'win32'))
+      .rejects.toThrow('production_migration_blocked=migration_command_failed')
+  })
+
   it('recognizes the checked-in 61-migration repository plan', () => {
     const plan = loadRepositoryMigrationPlan()
     expect(plan).toHaveLength(61)
+    expect(plan.at(-1)?.index).toBe(60)
+    expect(plan.at(-1)?.tag).toBe('0061_financial_reconciliation_center')
     expect(plan.at(-1)?.filename).toBe('0061_financial_reconciliation_center.sql')
+  })
+
+  it('allows 60 applied migrations with the real repository migration 0061 pending', () => {
+    const plan = loadRepositoryMigrationPlan()
+    expect(verifyPreMigrationState(plan, appliedRows(plan, 60))).toEqual({
+      beforeCount: 60,
+      pendingMigration: '0061_financial_reconciliation_center.sql',
+    })
   })
 
   it('allows only the exact 60 to 61 transition with migration 0061 pending', () => {
@@ -44,13 +85,14 @@ describe('production migration count guard', () => {
 
   it('blocks multiple pending migrations', () => {
     const plan = repositoryPlan()
-    plan.push({ filename: '0062_unexpected.sql', hash: 'hash-61', createdAt: '1700000000061' })
-    expect(() => verifyPreMigrationState(plan, appliedRows(plan, 60)))
-      .toThrow('production_migration_blocked=unexpected_repository_count')
+    const rows = appliedRows(plan, 60)
+    rows[59] = { ...rows[59], created_at: plan[58].createdAt }
+    expect(() => verifyPreMigrationState(plan, rows))
+      .toThrow('production_migration_blocked=unexpected_pending_set')
   })
 
-  it('blocks the wrong pending filename', () => {
-    const plan = repositoryPlan({ 60: { filename: '0061_wrong.sql' } })
+  it('blocks the wrong canonical 0061 identity', () => {
+    const plan = repositoryPlan({ 60: { tag: '0061_wrong', filename: '0061_wrong.sql' } })
     expect(() => verifyPreMigrationState(plan, appliedRows(plan, 60)))
       .toThrow('production_migration_blocked=unexpected_pending_set')
   })
@@ -80,12 +122,19 @@ describe('production migration count guard', () => {
     })).rejects.toThrow('production_migration_blocked=post_migration_count_mismatch')
   })
 
-  it('blocks a journal that is not the exact applied repository prefix', () => {
+  it('blocks repository journal divergence at the latest applied boundary', () => {
     const plan = repositoryPlan()
     const rows = appliedRows(plan, 60)
-    rows[22] = { ...rows[22], hash: 'unexpected-hash' }
+    rows[59] = { ...rows[59], created_at: '1700000009999' }
     expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_pending_set')
+  })
+
+  it('uses Drizzle timestamp semantics instead of unstable historical file hashes', () => {
+    const plan = repositoryPlan()
+    const rows = appliedRows(plan, 60).map((row, index) => ({ ...row, hash: `historical-${index}` }))
+    expect(verifyPreMigrationState(plan, rows).pendingMigration)
+      .toBe('0061_financial_reconciliation_center.sql')
   })
 
   it('redacts arbitrary errors and secret-bearing diagnostics', () => {
