@@ -1604,8 +1604,30 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query(`set role admin_actions; select result_code||'|'||resulting_status from admin_actions_api.review_order_financial_reconciliation_conflict(1,'resolve_external','finance-subject-1','finance@example.invalid','finance','review-request-2','review-key-00000002','Reviewed externally; no app adjustment');`).output).toBe('resolved_external|resolved_external')
     expect(query(reconcileOrderCall('Invalid','2026-09-20T14:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012'})).output.startsWith('needs_review|')).toBe(true)
     expect(query("select review_status from order_reconciliation_api.order_financial_reconciliation_conflicts where id=1;").output).toBe('open')
-    expect(query("select count(*) from order_reconciliation_api.order_financial_reconciliation_reviews;").output).toBe('2')
+    expect(query("select count(*) from order_reconciliation_api.order_financial_reconciliation_reviews;").output).toBe('3')
+    expect(query("select count(*) from order_reconciliation_api.order_financial_reconciliation_reviews where review_action='reopened' and previous_status='resolved' and resulting_status='open';").output).toBe('1')
     expect(query("select cashback_amount::text||'|'||state from cashback_items;").output).toBe('3|available')
+  })
+
+  it('deduplicates canonical scans, reopens recurring findings, and system-clears only healthy invariants', async () => {
+    resetManualOrderFixture('available')
+    query("insert into funding_batches(id,status,currency,net_received_amount,received_at,eligibility_cutoff_at) values(1,'confirmed','USD',3,now(),now()); insert into funding_batch_items(funding_batch_id,cashback_item_id,cashback_amount,currency) values(1,1,3,'USD');")
+    query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z',{parentOrderId:manualOrderId,subOrderId:'123456789012'}))
+    const before=query("select state||'|'||cashback_amount::text||'|'||source_commission::text from cashback_items;").output
+    expect(query(`set role admin_actions; select result_code||'|'||resulting_status||'|'||resolution_kind from admin_actions_api.review_financial_reconciliation_finding(1,'false_positive','finance-subject-1','finance@example.invalid','finance','false-positive-request','false-positive-key-0001','Externally verified false positive');`).output).toBe('false_positive|resolved|false_positive')
+
+    await Promise.all([
+      concurrentQuery("set role cashly_runtime; select reopened_count from order_reconciliation_api.scan_financial_reconciliation_findings('scheduled_invalid');"),
+      concurrentQuery("set role cashly_runtime; select reopened_count from order_reconciliation_api.scan_financial_reconciliation_findings('scheduled_invalid');"),
+    ])
+    expect(query("select count(*)||'|'||min(status) from order_reconciliation_api.order_financial_reconciliation_conflicts where fingerprint='provider:1:provider_invalid_after_funding';").output).toBe('1|open')
+    expect(query("select count(*) from order_reconciliation_api.order_financial_reconciliation_reviews where review_action='reopened';").output).toBe('1')
+
+    query("update affiliate_orders set order_status='Payment Completed' where sub_order_id='123456789012';")
+    expect(query("set role cashly_runtime; select system_cleared_count from order_reconciliation_api.scan_financial_reconciliation_findings('scheduled_invalid');").output).toBe('1')
+    expect(query("select status||'|'||resolution_kind from order_reconciliation_api.order_financial_reconciliation_conflicts where fingerprint='provider:1:provider_invalid_after_funding';").output).toBe('resolved|system_cleared')
+    expect(query("select count(*) from order_reconciliation_api.order_financial_reconciliation_reviews where review_action='system_cleared';").output).toBe('1')
+    expect(query("select state||'|'||cashback_amount::text||'|'||source_commission::text from cashback_items;").output).toBe(before)
   })
 
   it('rolls back reconciliation and conflict when the detection audit insert fails', () => {

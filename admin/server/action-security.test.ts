@@ -22,9 +22,11 @@ describe('admin action security foundation', () => {
     const actor = actorFromAccessIdentity({ subject: 'sub', email: null, groups: ['finance'], issuedAt: null })
     expect(hasCapability(actor, 'withdrawal_pay')).toBe(true)
     expect(hasCapability(actor, 'order_resync')).toBe(true)
+    expect(hasCapability(actor, 'financial_reconciliation_view')).toBe(true)
     expect(hasCapability(actor, 'financial_reconciliation_review')).toBe(true)
     const operations = actorFromAccessIdentity({ subject: 'sub', email: null, groups: ['operations'], issuedAt: null })
     expect(hasCapability(operations, 'order_resync')).toBe(false)
+    expect(hasCapability(operations, 'financial_reconciliation_view')).toBe(false)
     expect(hasCapability(operations, 'financial_reconciliation_review')).toBe(false)
     expect(hasCapability(operations, 'business_analytics_view')).toBe(false)
     expect(hasCapability(operations, 'expense_manage')).toBe(false)
@@ -39,7 +41,7 @@ describe('admin action security foundation', () => {
   })
   it('preserves the reviewed non-Owner separation-of-duties matrix', () => {
     const expected = {
-      finance: ['order_resync','provider_sync','system_controls_manage','financial_reconciliation_review','withdrawal_process','withdrawal_reject','withdrawal_fail','withdrawal_pay','withdrawal_destination_reveal','withdrawal_method_manage','business_settings_manage','business_analytics_view','expense_manage','funding_create','funding_cancel','funding_confirm'],
+      finance: ['order_resync','provider_sync','system_controls_manage','financial_reconciliation_view','financial_reconciliation_review','withdrawal_process','withdrawal_reject','withdrawal_fail','withdrawal_pay','withdrawal_destination_reveal','withdrawal_method_manage','business_settings_manage','business_analytics_view','expense_manage','funding_create','funding_cancel','funding_confirm'],
       operations: ['provider_sync','system_controls_manage','support_manage','withdrawal_process','notification_retry','notification_acknowledge','notification_suppress'],
       support: ['support_manage','notification_retry','notification_acknowledge'],
       read_only: [],

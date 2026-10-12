@@ -52,9 +52,10 @@ describe('unified Admin design system',()=>{
       '/financial-reconciliation','/users','/team','/support','/notifications','/settings',
     ])
     const html=renderToStaticMarkup(<MemoryRouter initialEntries={['/funding']}><AdminApp/></MemoryRouter>)
-    for(const label of ['Dashboard','Analytics','Operations','Orders','Funding','Withdrawals','Financial Reconciliation','Users','Notifications','Settings'])expect(html).toContain(`data-tooltip="${label}"`)
+    for(const label of ['Dashboard','Analytics','Operations','Orders','Funding','Withdrawals','Users','Notifications','Settings'])expect(html).toContain(`data-tooltip="${label}"`)
     expect(html).not.toContain('data-tooltip="Team &amp; Roles"')
     expect(html).not.toContain('data-tooltip="Treasury &amp; Liabilities"')
+    expect(html).not.toContain('data-tooltip="Financial Reconciliation"')
     expect(html).toContain('aria-current="page"')
     expect(html).toContain('aria-label="Collapse sidebar"')
     expect(html).toContain('aria-controls="admin-sidebar"')

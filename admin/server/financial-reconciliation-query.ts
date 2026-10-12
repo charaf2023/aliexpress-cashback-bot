@@ -1,27 +1,19 @@
-export const FINANCIAL_RECONCILIATION_STATUSES = ['open','acknowledged','resolved_external'] as const
-export const FINANCIAL_RECONCILIATION_TYPES = [
-  'provider_invalid_after_funding',
-  'provider_reversal_after_reservation',
-  'provider_reversal_after_payment',
-  'commission_reduced_after_funding',
-  'settlement_amount_changed_after_funding',
-  'settlement_currency_changed_after_funding',
-] as const
-export const COMMITTED_CASHBACK_STATES = ['available','reserved_for_withdrawal','paid'] as const
-export const RECONCILIATION_DETECTION_SOURCES = ['scheduled','manual_future'] as const
-const PROVIDER_STATUSES = ['Payment Completed','Buyer Confirmed Receipt','Completed Settlement','Invalid'] as const
+export const FINANCIAL_RECONCILIATION_STATUSES = ['open','acknowledged','resolved'] as const
+export const FINANCIAL_RECONCILIATION_RESOLUTIONS = ['system_cleared','external_verified','false_positive'] as const
+export const FINANCIAL_RECONCILIATION_SEVERITIES = ['critical','warning','info'] as const
+export const FINANCIAL_RECONCILIATION_CATEGORIES = ['provider_order','cashback_math','funding','withdrawal','split_payout','terminal_immutability'] as const
+export const FINANCIAL_RECONCILIATION_ENTITY_TYPES = ['parent_order','claim','cashback_item','funding_batch','funding_mapping','withdrawal','payout_allocation'] as const
 
 export interface FinancialReconciliationPageInput {
   page: number
   limit: number
-  reviewStatus?: typeof FINANCIAL_RECONCILIATION_STATUSES[number]
-  conflictType?: typeof FINANCIAL_RECONCILIATION_TYPES[number]
-  cashbackState?: typeof COMMITTED_CASHBACK_STATES[number]
-  providerStatus?: typeof PROVIDER_STATUSES[number]
-  detectionSource?: typeof RECONCILIATION_DETECTION_SOURCES[number]
-  ageHours?: number
-  userId?: number
-  orderId?: string
+  status?: typeof FINANCIAL_RECONCILIATION_STATUSES[number]
+  resolutionKind?: typeof FINANCIAL_RECONCILIATION_RESOLUTIONS[number]
+  severity?: typeof FINANCIAL_RECONCILIATION_SEVERITIES[number]
+  category?: typeof FINANCIAL_RECONCILIATION_CATEGORIES[number]
+  entityType?: typeof FINANCIAL_RECONCILIATION_ENTITY_TYPES[number]
+  currency?: string
+  detectedHours?: number
 }
 
 function oneOf<T extends readonly string[]>(value: string | null, values: T): T[number] | undefined | null {
@@ -39,25 +31,18 @@ export function parseFinancialReconciliationPageInput(url: URL): FinancialReconc
   const page = positiveInteger(url.searchParams.get('page') ?? '1', 1_000_000)
   const limit = positiveInteger(url.searchParams.get('limit') ?? '25', 100)
   if (page === null || limit === null) return null
-  const rawStatus = url.searchParams.get('reviewStatus') ?? 'open'
-  const reviewStatus = rawStatus === 'all' ? undefined : oneOf(rawStatus, FINANCIAL_RECONCILIATION_STATUSES)
-  const conflictType = oneOf(url.searchParams.get('conflictType'), FINANCIAL_RECONCILIATION_TYPES)
-  const cashbackState = oneOf(url.searchParams.get('cashbackState'), COMMITTED_CASHBACK_STATES)
-  const providerStatus = oneOf(url.searchParams.get('providerStatus'), PROVIDER_STATUSES)
-  const detectionSource = oneOf(url.searchParams.get('detectionSource'), RECONCILIATION_DETECTION_SOURCES)
-  if (reviewStatus === null || conflictType === null || cashbackState === null
-    || providerStatus === null || detectionSource === null) return null
-  const ageText = url.searchParams.get('ageHours')
-  const ageHours = ageText === null || ageText === '' ? undefined : positiveInteger(ageText, 24 * 3650)
-  const userText = url.searchParams.get('user')
-  const userId = userText === null || userText === '' ? undefined : positiveInteger(userText, 2_147_483_647)
-  const orderId = url.searchParams.get('order')?.trim() || undefined
-  if (ageHours === null || userId === null
-    || (orderId !== undefined && (orderId.length > 128 || /[\u0000-\u001f\u007f]/.test(orderId)))) return null
-  return {
-    page, limit, reviewStatus: reviewStatus ?? undefined,
-    conflictType: conflictType ?? undefined, cashbackState: cashbackState ?? undefined,
-    providerStatus: providerStatus ?? undefined, detectionSource: detectionSource ?? undefined,
-    ageHours, userId, orderId,
-  }
+  const rawStatus=url.searchParams.get('status')??url.searchParams.get('reviewStatus')??'open'
+  const status=rawStatus==='all'?undefined:oneOf(rawStatus,FINANCIAL_RECONCILIATION_STATUSES)
+  const resolutionKind=oneOf(url.searchParams.get('resolutionKind'),FINANCIAL_RECONCILIATION_RESOLUTIONS)
+  const severity=oneOf(url.searchParams.get('severity'),FINANCIAL_RECONCILIATION_SEVERITIES)
+  const category=oneOf(url.searchParams.get('category'),FINANCIAL_RECONCILIATION_CATEGORIES)
+  const entityType=oneOf(url.searchParams.get('entityType'),FINANCIAL_RECONCILIATION_ENTITY_TYPES)
+  if(status===null||resolutionKind===null||severity===null||category===null||entityType===null)return null
+  const currency=url.searchParams.get('currency')?.trim().toUpperCase()||undefined
+  if(currency!==undefined&&!/^[A-Z]{3,12}$/.test(currency))return null
+  const detectedText=url.searchParams.get('detectedHours')
+  const detectedHours=detectedText===null||detectedText===''?undefined:positiveInteger(detectedText,24*3650)
+  if(detectedHours===null)return null
+  return {page,limit,status:status??undefined,resolutionKind:resolutionKind??undefined,severity:severity??undefined,
+    category:category??undefined,entityType:entityType??undefined,currency,detectedHours}
 }

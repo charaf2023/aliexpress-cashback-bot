@@ -2,7 +2,6 @@ import { sql } from 'drizzle-orm'
 import { createDatabase } from '../../src/db/client'
 import { normalizeExactDecimalResult } from '../../src/cashback/balance'
 import type { AdminReadEnv } from './read-service'
-import { maskIdentifier } from './read-service'
 import type { FinancialReconciliationPageInput } from './financial-reconciliation-query'
 
 export interface FinancialReconciliationReadEnv extends AdminReadEnv {
@@ -13,11 +12,6 @@ function count(value: unknown): number {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return value
   if (typeof value === 'string' && /^\d+$/.test(value)) return Number(value)
   throw new Error('Database count result is invalid.')
-}
-
-function bool(value: unknown): boolean {
-  if (typeof value !== 'boolean') throw new Error('Database boolean result is invalid.')
-  return value
 }
 
 function iso(value: unknown): string | null {
@@ -37,43 +31,25 @@ function staleHours(env: FinancialReconciliationReadEnv): number {
     ? Number(value) : 72
 }
 
-function mapConflict(row: Record<string, unknown>, thresholdHours: number) {
-  const firstDetectedAt = iso(row.first_detected_at)
-  return {
-    id: count(row.id),
-    claimId: count(row.claim_id),
-    parentOrderId: String(row.parent_order_id),
-    subOrderId: String(row.sub_order_id),
-    cashbackItemId: count(row.cashback_item_id),
-    customerId: count(row.customer_id),
-    customer: maskIdentifier(String(row.telegram_user_id)),
-    conflictType: String(row.conflict_type),
-    providerStatus: String(row.provider_status),
-    cashbackState: String(row.cashback_state),
-    committedCashbackAmount: decimal(row.committed_cashback_amount),
-    committedCurrency: row.committed_currency === null ? null : String(row.committed_currency),
-    committedSourceCommission: decimal(row.committed_source_commission),
-    providerSourceCommission: decimal(row.provider_source_commission),
-    providerCashbackEquivalent: decimal(row.provider_cashback_equivalent),
-    providerCurrency: row.provider_currency === null ? null : String(row.provider_currency),
-    cashbackDifference: decimal(row.cashback_difference),
-    amountsComparable: bool(row.amounts_comparable),
-    firstDetectionSource: String(row.first_detection_source),
-    lastDetectionSource: String(row.last_detection_source),
-    reviewStatus: String(row.review_status),
-    firstDetectedAt,
-    lastObservedAt: iso(row.last_observed_at),
-    acknowledgedAt: iso(row.acknowledged_at),
-    acknowledgedBy: row.acknowledged_by_email === null ? null : String(row.acknowledged_by_email),
-    acknowledgementNote: row.acknowledgement_note === null ? null : String(row.acknowledgement_note),
-    resolvedExternalAt: iso(row.resolved_external_at),
-    resolvedExternalBy: row.resolved_external_by_email === null ? null : String(row.resolved_external_by_email),
-    resolutionNote: row.resolution_note === null ? null : String(row.resolution_note),
-    stale: row.review_status !== 'resolved_external' && firstDetectedAt !== null
-      && Date.now() - new Date(firstDetectedAt).getTime() >= thresholdHours * 3_600_000,
-    staleThresholdHours: thresholdHours,
-    noCustomerBalanceChange: true,
-  }
+function optionalId(value:unknown):number|null{return value==null?null:count(value)}
+function optionalText(value:unknown):string|null{return value==null?null:String(value)}
+function mapConflict(row:Record<string,unknown>,thresholdHours:number,includeOperationalReferences=false){
+  const firstDetectedAt=iso(row.first_detected_at),status=String(row.status)
+  return {id:count(row.id),findingCode:String(row.finding_code),category:String(row.category),severity:String(row.severity),
+    entityType:String(row.entity_type),maskedReference:String(row.masked_reference),status,
+    resolutionKind:optionalText(row.resolution_kind),firstDetectedAt,lastObservedAt:iso(row.last_observed_at),resolvedAt:iso(row.resolved_at),
+    expectedAmount:decimal(row.expected_amount),observedAmount:decimal(row.observed_amount),differenceAmount:decimal(row.difference_amount),
+    currency:optionalText(row.currency),detectionSource:String(row.detection_source),explanation:String(row.explanation),
+    expectedInvariant:String(row.expected_invariant),observedState:String(row.observed_state),recommendedAction:String(row.recommended_action),
+    parentOrderId:includeOperationalReferences?optionalText(row.parent_order_id):null,
+    subOrderId:includeOperationalReferences?optionalText(row.sub_order_id):null,
+    cashbackItemId:includeOperationalReferences?optionalId(row.cashback_item_id):null,
+    fundingBatchId:includeOperationalReferences?optionalId(row.funding_batch_id):null,
+    fundingMappingId:includeOperationalReferences?optionalId(row.funding_mapping_id):null,
+    withdrawalRequestId:includeOperationalReferences?optionalId(row.withdrawal_request_id):null,
+    payoutAllocationId:includeOperationalReferences?optionalId(row.payout_allocation_id):null,
+    stale:status!=='resolved'&&firstDetectedAt!==null&&Date.now()-new Date(firstDetectedAt).getTime()>=thresholdHours*3_600_000,
+    staleThresholdHours:thresholdHours,noCustomerBalanceChange:true}
 }
 
 export async function listFinancialReconciliationConflicts(
@@ -81,43 +57,33 @@ export async function listFinancialReconciliationConflicts(
   env: FinancialReconciliationReadEnv,
 ) {
   const db = createDatabase(env)
-  const status = input.reviewStatus ?? ''
-  const type = input.conflictType ?? ''
-  const cashbackState = input.cashbackState ?? ''
-  const providerStatus = input.providerStatus ?? ''
-  const source = input.detectionSource ?? ''
-  const ageHours = input.ageHours ?? 0
-  const userId = input.userId ?? 0
-  const orderId = input.orderId ?? ''
+  const status=input.status??'',resolution=input.resolutionKind??'',severity=input.severity??'',category=input.category??''
+  const entityType=input.entityType??'',currency=input.currency??'',detectedHours=input.detectedHours??0
   const where = sql`
-    (${status === ''} or c.review_status=${status})
-    and (${type === ''} or c.conflict_type=${type})
-    and (${cashbackState === ''} or c.cashback_state=${cashbackState})
-    and (${providerStatus === ''} or c.provider_status=${providerStatus})
-    and (${source === ''} or c.last_detection_source=${source})
-    and (${input.ageHours === undefined} or c.first_detected_at <= now() - (${ageHours}::text || ' hours')::interval)
-    and (${input.userId === undefined} or c.customer_id=${userId})
-    and (${orderId === ''} or c.parent_order_id=${orderId} or c.sub_order_id=${orderId})
+    (${status===''} or c.status=${status}) and (${resolution===''} or c.resolution_kind=${resolution})
+    and (${severity===''} or c.severity=${severity}) and (${category===''} or c.category=${category})
+    and (${entityType===''} or c.entity_type=${entityType}) and (${currency===''} or c.currency=${currency})
+    and (${input.detectedHours===undefined} or c.first_detected_at>=now()-(${detectedHours}::text||' hours')::interval)
   `
   const totalResult = await db.execute<Record<string, unknown>>(sql`
     select count(*)::int as total
-    from order_reconciliation_api.order_financial_reconciliation_conflicts_safe c
+    from order_reconciliation_api.financial_reconciliation_findings_safe c
     where ${where}
   `)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select c.*,u.telegram_user_id
-    from order_reconciliation_api.order_financial_reconciliation_conflicts_safe c
-    inner join users u on u.id=c.customer_id
+    select c.* from order_reconciliation_api.financial_reconciliation_findings_safe c
     where ${where}
     order by c.first_detected_at asc,c.id asc
     limit ${input.limit} offset ${(input.page - 1) * input.limit}
   `)
   const metrics = await db.execute<Record<string, unknown>>(sql`
     select
-      count(*) filter(where review_status='open')::int as open_count,
-      min(first_detected_at) filter(where review_status='open') as oldest_open_at,
-      count(*) filter(where first_detected_at >= now()-interval '24 hours')::int as detected_last_24_hours
-    from order_reconciliation_api.order_financial_reconciliation_conflicts_safe
+      count(*) filter(where status in ('open','acknowledged') and severity='critical')::int open_critical,
+      count(*) filter(where status in ('open','acknowledged') and severity='warning')::int open_warnings,
+      count(*) filter(where first_detected_at>=now()-interval '24 hours')::int newly_detected,
+      count(*) filter(where status='resolved' and resolved_at>=now()-interval '7 days')::int resolved_recently,
+      min(first_detected_at) filter(where status in ('open','acknowledged') and severity='critical') oldest_unresolved_critical
+    from order_reconciliation_api.financial_reconciliation_findings_safe
   `)
   const threshold = staleHours(env)
   return {
@@ -126,9 +92,9 @@ export async function listFinancialReconciliationConflicts(
     limit: input.limit,
     total: count(totalResult.rows[0]?.total ?? 0),
     metrics: {
-      openCount: count(metrics.rows[0]?.open_count ?? 0),
-      oldestOpenAt: iso(metrics.rows[0]?.oldest_open_at),
-      detectedLast24Hours: count(metrics.rows[0]?.detected_last_24_hours ?? 0),
+      openCritical:count(metrics.rows[0]?.open_critical??0),openWarnings:count(metrics.rows[0]?.open_warnings??0),
+      newlyDetected:count(metrics.rows[0]?.newly_detected??0),resolvedRecently:count(metrics.rows[0]?.resolved_recently??0),
+      oldestUnresolvedCritical:iso(metrics.rows[0]?.oldest_unresolved_critical),
       staleThresholdHours: threshold,
     },
   }
@@ -140,9 +106,7 @@ export async function getFinancialReconciliationConflict(
 ) {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select c.*,u.telegram_user_id
-    from order_reconciliation_api.order_financial_reconciliation_conflicts_safe c
-    inner join users u on u.id=c.customer_id
+    select c.* from order_reconciliation_api.financial_reconciliation_findings_safe c
     where c.id=${conflictId} limit 1
   `)
   const row = result.rows[0]
@@ -150,31 +114,33 @@ export async function getFinancialReconciliationConflict(
   const funding = await db.execute<Record<string, unknown>>(sql`
     select fb.id,fb.status,fb.currency,fbi.cashback_amount::text,fbi.created_at
     from funding_batch_items fbi inner join funding_batches fb on fb.id=fbi.funding_batch_id
-    where fbi.cashback_item_id=${row.cashback_item_id}
+    where (${row.cashback_item_id}::integer is not null and fbi.cashback_item_id=${row.cashback_item_id}::integer)
+       or (${row.funding_batch_id}::integer is not null and fb.id=${row.funding_batch_id}::integer)
     order by fbi.id desc limit 10
   `)
   const withdrawals = await db.execute<Record<string, unknown>>(sql`
     select wr.id,wr.status,wri.cashback_amount_usd::text,wr.requested_at,wr.paid_at
     from withdrawal_request_items wri inner join withdrawal_requests wr on wr.id=wri.withdrawal_request_id
-    where wri.cashback_item_id=${row.cashback_item_id}
+    where (${row.cashback_item_id}::integer is not null and wri.cashback_item_id=${row.cashback_item_id}::integer)
+       or (${row.withdrawal_request_id}::integer is not null and wr.id=${row.withdrawal_request_id}::integer)
     order by wri.id desc limit 10
   `)
   const reviews = await db.execute<Record<string, unknown>>(sql`
-    select review_action,previous_status,resulting_status,actor_email,actor_role,
+    select review_action,previous_status,resulting_status,resolution_kind,actor_email,actor_role,
       request_id,reason,reviewed_at
-    from order_reconciliation_api.order_financial_reconciliation_reviews_safe
-    where conflict_id=${conflictId}
+    from order_reconciliation_api.financial_reconciliation_reviews_safe
+    where finding_id=${conflictId}
     order by reviewed_at desc,request_id desc limit 50
   `)
   const audit = await db.execute<Record<string, unknown>>(sql`
     select actor_email,actor_role,action_type,request_id,reason,outcome,
       before_state,after_state,error_category,occurred_at
-    from order_reconciliation_api.order_financial_reconciliation_audit_safe
-    where conflict_reference=${String(conflictId)}
+    from order_reconciliation_api.financial_reconciliation_audit_safe
+    where finding_reference=${String(conflictId)}
     order by occurred_at desc,request_id desc limit 100
   `)
   return {
-    ...mapConflict(row, staleHours(env)),
+    ...mapConflict(row, staleHours(env), true),
     funding: funding.rows.map((entry) => ({
       batchId: count(entry.id), status: String(entry.status), currency: String(entry.currency),
       amount: decimal(entry.cashback_amount), includedAt: iso(entry.created_at),
@@ -184,7 +150,7 @@ export async function getFinancialReconciliationConflict(
       amountUsd: decimal(entry.cashback_amount_usd), requestedAt: iso(entry.requested_at), paidAt: iso(entry.paid_at),
     })),
     reviews: reviews.rows.map((entry) => ({
-      action: String(entry.review_action), previousStatus: String(entry.previous_status),
+      action:String(entry.review_action),previousStatus:String(entry.previous_status),resolutionKind:optionalText(entry.resolution_kind),
       resultingStatus: String(entry.resulting_status),
       actor: entry.actor_email === null ? 'Authenticated finance admin' : String(entry.actor_email),
       actorRole: String(entry.actor_role), requestId: String(entry.request_id),
@@ -208,13 +174,13 @@ export async function listActiveFinancialReconciliationConflictsForOrder(
 ) {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select id,conflict_type,review_status,first_detected_at,last_observed_at
-    from order_reconciliation_api.order_financial_reconciliation_conflicts_safe
-    where parent_order_id=${parentOrderId} and review_status in ('open','acknowledged')
+    select id,finding_code,status,first_detected_at,last_observed_at
+    from order_reconciliation_api.financial_reconciliation_findings_safe
+    where parent_order_id=${parentOrderId} and status in ('open','acknowledged')
     order by first_detected_at asc,id asc
   `)
   return result.rows.map((row) => ({
-    id: count(row.id), conflictType: String(row.conflict_type), reviewStatus: String(row.review_status),
+    id:count(row.id),conflictType:String(row.finding_code),reviewStatus:String(row.status),
     firstDetectedAt: iso(row.first_detected_at), lastObservedAt: iso(row.last_observed_at),
   }))
 }

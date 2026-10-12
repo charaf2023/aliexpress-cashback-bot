@@ -174,16 +174,21 @@ describe('admin Worker hardening', () => {
     await expect(response.json()).resolves.toMatchObject({ status: 'retry_scheduled', notificationId: 1 })
   })
 
-  it('allows recognized staff to read reconciliation while finance alone receives review capability',async()=>{
-    const finance=async()=>({email:'finance@example.test',subject:'finance-subject',groups:['finance'],issuedAt:null})
+  it('allows only Owner and Finance to view and review reconciliation',async()=>{
+    const owner=async()=>({email:'owner@example.test',subject:'owner-subject',groups:['owner'],issuedAt:null})
+    const operations=async()=>({email:'operations@example.test',subject:'operations-subject',groups:['operations'],issuedAt:null})
     const headers={'Cf-Access-Jwt-Assertion':'test-token'}
-    expect((await createAdminApp(verified).request('https://admin.test/api/admin/financial-reconciliation',{headers},env)).status).toBe(200)
     expect((await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation?reviewStatus=all',{headers},env)).status).toBe(200)
+    expect((await createAdminApp(owner).request('https://admin.test/api/admin/financial-reconciliation',{headers},env)).status).toBe(200)
     const financeDetail=await createAdminApp(finance).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)
     expect(financeDetail.status).toBe(200)
     await expect(financeDetail.json()).resolves.toMatchObject({canReview:true})
-    const readonlyDetail=await createAdminApp(verified).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)
-    await expect(readonlyDetail.json()).resolves.toMatchObject({canReview:false})
+    const ownerDetail=await createAdminApp(owner).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)
+    await expect(ownerDetail.json()).resolves.toMatchObject({canReview:true})
+    for(const identity of [verified,support,operations]) {
+      expect((await createAdminApp(identity).request('https://admin.test/api/admin/financial-reconciliation',{headers},env)).status).toBe(403)
+      expect((await createAdminApp(identity).request('https://admin.test/api/admin/financial-reconciliation/8',{headers},env)).status).toBe(403)
+    }
   })
 
   it.each(['read_only','support','operations','finance'] as const)('%s reads Settings and Funding with capability-specific controls', async (role) => {

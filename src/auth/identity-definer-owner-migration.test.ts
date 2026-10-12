@@ -27,10 +27,10 @@ describe('identity SECURITY DEFINER ownership repair migration', () => {
     expect(statements).not.toMatch(/^\s*(CREATE|REPLACE|GRANT|REVOKE|INSERT|UPDATE|DELETE)\b|^\s*ALTER\s+TABLE\b/im)
   })
 
-  it('keeps migration 0055 journaled once after the D2 migration is added', () => {
-    expect(journal.entries).toHaveLength(60)
+  it('keeps migration 0055 journaled once after the reconciliation migration is added', () => {
+    expect(journal.entries).toHaveLength(61)
     expect(journal.entries.filter((entry) => entry.tag === '0055_identity_security_definer_ownership'))
       .toEqual([expect.objectContaining({ idx: 55, tag: '0055_identity_security_definer_ownership' })])
-    expect(journal.entries.at(-1)).toEqual(expect.objectContaining({ idx: 59, tag: '0060_control_center_d2' }))
+    expect(journal.entries.at(-1)).toEqual(expect.objectContaining({ idx: 60, tag: '0061_financial_reconciliation_center' }))
   })
 })

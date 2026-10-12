@@ -332,3 +332,8 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 @media(max-width:1180px){.treasury-card-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.treasury-flow-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:900px){.treasury-page{padding-top:24px}.treasury-hero{flex-direction:column}.treasury-basis{width:100%}.treasury-controls{align-items:stretch;flex-direction:column}.treasury-controls p{margin:4px 0 0}.treasury-operation-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.treasury-card-grid,.treasury-flow-grid,.treasury-operation-grid,.treasury-operations dl{grid-template-columns:1fr}.treasury-currency>header,.treasury-history>header{flex-direction:column;gap:8px}.treasury-controls select{width:100%}}
+
+/* Financial reconciliation uses shared dark surfaces with explicit unresolved states. */
+.status-pill{display:inline-flex;align-items:center;padding:4px 8px;border:1px solid currentColor;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:.035em;text-transform:uppercase;white-space:nowrap}
+.reconciliation-critical{color:var(--admin-red);background:#ff5c7210}.reconciliation-warning{color:var(--admin-amber);background:#ffb54710}.reconciliation-info{color:var(--admin-cyan);background:#4de2f510}
+.reconciliation-open{color:var(--admin-red);background:#ff5c7210}.reconciliation-acknowledged{color:var(--admin-amber);background:#ffb54710}.reconciliation-resolved{color:var(--admin-green);background:#39e58c10}

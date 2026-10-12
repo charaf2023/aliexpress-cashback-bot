@@ -992,7 +992,7 @@ export function createAdminApp(
       return c.json({ error:'unavailable' },503)
     }
   })
-  for (const action of ['acknowledge', 'resolve-external'] as const) {
+  for (const action of ['acknowledge','resolve-external','false-positive'] as const) {
     app.post(`/api/admin/actions/financial-reconciliation/:conflictId/${action}`, async (c) => {
       c.header('Cache-Control', 'no-store, private')
       const actor = c.get('actionActor')
@@ -1017,16 +1017,16 @@ export function createAdminApp(
       }
       try {
         const result=await reviewFinancialReconciliationConflict({
-          conflictId,action:action === 'acknowledge' ? 'acknowledge' : 'resolve_external',
-          actorSubject:actor.subject,actorEmail:actor.email,requestId,...parsed,
+          conflictId,action:action==='acknowledge'?'acknowledge':action==='resolve-external'?'external_verified':'false_positive',
+          actorSubject:actor.subject,actorEmail:actor.email,actorRole:actor.roles.includes('owner')?'owner':'finance',requestId,...parsed,
         },c.env)
         const outcome=result.resultCode === 'duplicate' ? 'duplicate'
-          : result.resultCode === 'acknowledged' || result.resultCode === 'resolved_external' ? 'success'
+          : ['acknowledge','external_verified','false_positive'].includes(result.resultCode) ? 'success'
             : result.resultCode === 'not_found' ? 'not_found' : 'conflict'
         logAdminOperationalEvent({ event:'financial_reconciliation.review', requestId, conflictId, outcome, durationMs:Date.now()-startedAt, actorCapability })
         if (result.resultCode === 'not_found') return c.json({ error:'not_found' },404)
         if (['conflict','already_acknowledged','already_resolved'].includes(result.resultCode)) return c.json({ error:'conflict',status:result.resultCode },409)
-        return c.json({ status:result.resultCode,conflictId,resultingStatus:result.resultingStatus,reviewedAt:result.reviewedAt })
+        return c.json({status:result.resultCode,conflictId,resultingStatus:result.resultingStatus,resolutionKind:result.resolutionKind,reviewedAt:result.reviewedAt})
       } catch {
         logAdminOperationalEvent({ event:'financial_reconciliation.review', requestId, conflictId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability })
         return c.json({ error:'unavailable' },503)
@@ -1293,7 +1293,7 @@ export function createAdminApp(
   })
   app.get('/api/admin/financial-reconciliation', async (c) => {
     const actor=c.get('actionActor')
-    if (!isKnownAdminReader(actor)) return c.json({ error:'forbidden' },403)
+    if (!hasCapability(actor,'financial_reconciliation_view')) return c.json({ error:'forbidden' },403)
     const input=parseFinancialReconciliationPageInput(new URL(c.req.url))
     if (!input) return c.json({ error:'invalid_request' },400)
     try { return c.json(await listFinancialReconciliationConflicts(input,c.env)) }
@@ -1301,7 +1301,7 @@ export function createAdminApp(
   })
   app.get('/api/admin/financial-reconciliation/:id', async (c) => {
     const actor=c.get('actionActor')
-    if (!isKnownAdminReader(actor)) return c.json({ error:'forbidden' },403)
+    if (!hasCapability(actor,'financial_reconciliation_view')) return c.json({ error:'forbidden' },403)
     const id=positiveId(c.req.param('id'))
     if (!id) return c.json({ error:'invalid_request' },400)
     try {

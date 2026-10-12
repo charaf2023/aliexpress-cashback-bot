@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { adminGet, adminSensitivePost, AdminApiError } from './api'
 
-type ReviewAction = 'acknowledge' | 'resolve-external'
+type ReviewAction = 'acknowledge' | 'resolve-external' | 'false-positive'
 
 const descriptions: Record<ReviewAction,{title:string;button:string;confirmation:string}> = {
   acknowledge: {
@@ -12,6 +12,7 @@ const descriptions: Record<ReviewAction,{title:string;button:string;confirmation
     title:'Resolve as external / no app adjustment',button:'Resolve externally',
     confirmation:'I confirm no in-app financial adjustment is required and no customer balance will change.',
   },
+  'false-positive':{title:'Mark false positive',button:'False positive',confirmation:'I confirm the evidence was reviewed and this finding is not a real financial inconsistency.'},
 }
 
 function ReviewButton({ conflictId, action, disabled, onComplete }: {
@@ -34,7 +35,7 @@ function ReviewButton({ conflictId, action, disabled, onComplete }: {
       await adminSensitivePost(`/api/admin/actions/financial-reconciliation/${conflictId}/${action}`,
         {idempotencyKey:key.current,reason:note,confirmReview:true},csrf.csrfToken)
       dialog.current?.close();key.current=null;setReason('');setConfirmed(false)
-      onComplete(action==='acknowledge'?'Conflict acknowledged.':'Conflict resolved as external with no app adjustment.')
+      onComplete(action==='acknowledge'?'Finding acknowledged.':action==='resolve-external'?'Finding resolved after external verification.':'Finding marked false positive with durable history.')
     }catch(caught){
       setError(caught instanceof AdminApiError&&caught.code==='recent_auth_required'
         ?'A fresh Cloudflare Access login is required.'
@@ -61,6 +62,7 @@ export function FinancialReconciliationActions({ conflictId, reviewStatus, canRe
   if(!canReview) return null
   return <section className="status-panel block"><h2>Finance review</h2><p>Review status does not alter cashback, funding, reservations, withdrawals, or paid history.</p><div className="detail-actions">
     <ReviewButton conflictId={conflictId} action="acknowledge" disabled={reviewStatus!=='open'} onComplete={onComplete}/>
-    <ReviewButton conflictId={conflictId} action="resolve-external" disabled={reviewStatus==='resolved_external'} onComplete={onComplete}/>
+    <ReviewButton conflictId={conflictId} action="resolve-external" disabled={reviewStatus==='resolved'} onComplete={onComplete}/>
+    <ReviewButton conflictId={conflictId} action="false-positive" disabled={reviewStatus==='resolved'} onComplete={onComplete}/>
   </div></section>
 }

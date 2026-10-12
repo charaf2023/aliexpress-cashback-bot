@@ -12,6 +12,7 @@ import { SupportConversationPage, SupportInboxPage } from './SupportPage'
 import { TeamRolesPage } from './TeamRolesPage'
 import { AnalyticsPage } from './AnalyticsPage'
 import { TreasuryPage } from './TreasuryPage'
+import { ReconciliationCenterPage as FinancialReconciliationPage, ReconciliationFindingDetailPage as FinancialReconciliationDetailPage } from './ReconciliationCenterPage'
 import { AdminIcon, type AdminIconName } from './icons'
 import {
   Banner,
@@ -240,10 +241,6 @@ function OrderDetailPage(){
   </>
 }
 
-const CONFLICT_TYPES = [
-  'provider_invalid_after_funding','provider_reversal_after_reservation','provider_reversal_after_payment',
-  'commission_reduced_after_funding','settlement_amount_changed_after_funding','settlement_currency_changed_after_funding',
-] as const
 function conflictLabel(value:string){return value.replaceAll('_',' ').replace(/^./,(character)=>character.toUpperCase())}
 function formatExactDifference(value:string|null,currency:string|null){
   if(value===null)return 'Not directly comparable'
@@ -257,8 +254,9 @@ interface FinancialConflictRow {
   firstDetectedAt:string|null;lastObservedAt:string|null;acknowledgedAt:string|null;acknowledgedBy:string|null;acknowledgementNote:string|null
   resolvedExternalAt:string|null;resolvedExternalBy:string|null;resolutionNote:string|null;stale:boolean;staleThresholdHours:number;noCustomerBalanceChange:boolean
 }
+const CONFLICT_TYPES=['provider_invalid_after_funding','provider_reversal_after_reservation','provider_reversal_after_payment','commission_reduced_after_funding','settlement_amount_changed_after_funding','settlement_currency_changed_after_funding'] as const
 interface FinancialConflictPage extends PageResult<FinancialConflictRow>{metrics:{openCount:number;oldestOpenAt:string|null;detectedLast24Hours:number;staleThresholdHours:number}}
-function FinancialReconciliationPage(){
+function LegacyFinancialReconciliationPage(){
   const [params,setParams]=useSearchParams();const page=readListPage(params)
   const state=useApi<FinancialConflictPage>(buildAdminListPath('/api/admin/financial-reconciliation',params,['reviewStatus','conflictType','cashbackState','providerStatus','detectionSource','ageHours','user','order']))
   const field=(key:ListQueryKey)=>params.get(key)??''
@@ -287,7 +285,7 @@ interface FinancialConflictDetail extends FinancialConflictRow{
   reviews:Array<{action:string;previousStatus:string;resultingStatus:string;actor:string;actorRole:string;requestId:string;reason:string;reviewedAt:string|null}>
   audit:Array<{actor:string;actorRole:string;actionType:string;requestId:string;reason:string;outcome:string;beforeState:string|null;afterState:string|null;errorCategory:string|null;occurredAt:string|null}>
 }
-function FinancialReconciliationDetailPage(){
+function LegacyFinancialReconciliationDetailPage(){
   const {id=''}=useParams();const [refreshKey,setRefreshKey]=useState(0);const [message,setMessage]=useState('')
   const state=useApi<FinancialConflictDetail>(`/api/admin/financial-reconciliation/${encodeURIComponent(id)}`,refreshKey)
   return <><Breadcrumb to="/financial-reconciliation" label="Back to Financial Reconciliation"/><PageHeading title="Reconciliation conflict" description="Finance review of provider observations versus an immutable committed cashback snapshot."/>{message&&<section className="notice" role="status">{message}</section>}<AsyncState state={state}>{(data)=><>
@@ -721,7 +719,8 @@ export function AdminApp(){
   const sidebarRef=useRef<HTMLElement>(null)
    const canManageTeam=identity.data?.capabilities.includes('team_roles_manage')===true
    const canViewTreasury=identity.data?.capabilities.includes('business_analytics_view')===true
-   const visibleNavigation=ADMIN_NAVIGATION_GROUPS.map(group=>({...group,items:group.items.filter(item=>(item.path!=='/team'||canManageTeam)&&(item.path!=='/treasury'||canViewTreasury))}))
+   const canViewReconciliation=identity.data?.capabilities.includes('financial_reconciliation_view')===true
+   const visibleNavigation=ADMIN_NAVIGATION_GROUPS.map(group=>({...group,items:group.items.filter(item=>(item.path!=='/team'||canManageTeam)&&(item.path!=='/treasury'||canViewTreasury)&&(item.path!=='/financial-reconciliation'||canViewReconciliation))}))
    const navigation=visibleNavigation.flatMap(group=>group.items)
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
   useEffect(()=>writeSidebarPreference(collapsed,browserSidebarStorage()),[collapsed])

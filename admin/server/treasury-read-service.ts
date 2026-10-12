@@ -144,39 +144,17 @@ export async function getTreasury(query: TreasuryQuery, env: AdminReadEnv) {
     db.execute<Record<string, unknown>>(sql`
       with invariant_counts as (
         select
-          (select count(*)::int from cashback_items ci where ci.state in ('settled_waiting_withdrawal','available','reserved_for_withdrawal','paid') and
-            (ci.source_currency is null or ci.source_commission is null or ci.cashback_amount is null or ci.settled_at is null
-             or ci.source_commission<0 or ci.cashback_amount<0
-             or ci.source_commission='NaN'::numeric or ci.cashback_amount='NaN'::numeric
-             or ci.source_commission>='Infinity'::numeric or ci.cashback_amount>='Infinity'::numeric
-             or ci.cashback_amount is distinct from ci.source_commission*ci.customer_share_bps/10000)) committed_formula_mismatch,
-          (select count(*)::int from cashback_items ci where ci.state='available' and not exists(
-            select 1 from funding_batch_items fbi join funding_batches fb on fb.id=fbi.funding_batch_id
-            where fbi.cashback_item_id=ci.id and fbi.reservation_state='funded' and fb.status='confirmed')) available_missing_funding,
-          (select count(*)::int from cashback_items ci where ci.state='reserved_for_withdrawal' and
-            (select count(*) from withdrawal_request_items wri join withdrawal_requests wr on wr.id=wri.withdrawal_request_id
-             where wri.cashback_item_id=ci.id and wr.status in ('requested','processing'))<>1) reserved_mapping_mismatch,
-          (select count(*)::int from withdrawal_requests wr where wr.status in ('requested','processing') and
-            coalesce((select sum(wri.cashback_amount_usd) from withdrawal_request_items wri where wri.withdrawal_request_id=wr.id),0) is distinct from wr.requested_amount_usd) active_withdrawal_sum_mismatch,
-          (select count(*)::int from withdrawal_requests wr where wr.status in ('requested','processing') and wr.allocation_model='split' and
-            coalesce((select sum(a.amount_usd) from withdrawal_payout_allocations a where a.withdrawal_request_id=wr.id and not exists(
-              select 1 from admin_actions_api.withdrawal_allocation_supersession_safe s where s.original_allocation_id=a.id)),0) is distinct from wr.requested_amount_usd) split_allocation_sum_mismatch,
-          (select count(*)::int from withdrawal_requests wr where wr.status='paid' and exists(
-            select 1 from withdrawal_request_items wri join cashback_items ci on ci.id=wri.cashback_item_id
-            where wri.withdrawal_request_id=wr.id and ci.state='reserved_for_withdrawal')) paid_parent_reserved_item,
-          (select count(*)::int from withdrawal_requests wr where wr.status in ('rejected','cancelled','failed') and exists(
-            select 1 from withdrawal_request_items wri join cashback_items ci on ci.id=wri.cashback_item_id
-            where wri.withdrawal_request_id=wr.id and ci.state='reserved_for_withdrawal')) released_parent_reserved_item,
-          (select count(*)::int from funding_batches fb where fb.status='confirmed' and (
-            coalesce((select sum(fbi.cashback_amount) from funding_batch_items fbi where fbi.funding_batch_id=fb.id and fbi.reservation_state='funded'),0) is distinct from fb.funded_cashback_total
-            or fb.net_received_amount is distinct from fb.funded_cashback_total)) funding_batch_total_mismatch,
-          (select count(*)::int from (select cashback_item_id from funding_batch_items where reservation_state in ('active','funded') group by cashback_item_id having count(*)>1) duplicates) duplicate_funding_mapping,
-          (select count(*)::int from cashback_items ci where ci.customer_share_bps<0 or ci.customer_share_bps>10000
-            or (ci.state='pending' and (ci.cashback_amount is not null or ci.settled_at is not null))
-            or (ci.state='available' and ci.funded_at is null)
-            or (ci.state='paid' and ci.paid_at is null)
-            or (ci.state='cancelled' and ci.cancelled_at is null)
-            or (ci.state='reversed' and ci.reversed_at is null)) invalid_lifecycle_fields
+          count(*) filter(where finding_code in ('missing_committed_snapshot_fields','invalid_customer_share_snapshot','committed_cashback_formula_mismatch','invalid_committed_financial_value'))::int committed_formula_mismatch,
+          count(*) filter(where finding_code='available_without_confirmed_funding')::int available_missing_funding,
+          count(*) filter(where finding_code='reserved_without_single_active_withdrawal')::int reserved_mapping_mismatch,
+          count(*) filter(where finding_code='active_withdrawal_mapped_total_mismatch')::int active_withdrawal_sum_mismatch,
+          count(*) filter(where finding_code='effective_allocation_total_mismatch')::int split_allocation_sum_mismatch,
+          count(*) filter(where finding_code='terminal_withdrawal_cashback_state_mismatch' and safe_metadata->>'withdrawal_status'='paid')::int paid_parent_reserved_item,
+          count(*) filter(where finding_code='terminal_withdrawal_cashback_state_mismatch' and safe_metadata->>'withdrawal_status' in ('rejected','cancelled','failed'))::int released_parent_reserved_item,
+          count(*) filter(where finding_code='funding_batch_total_mismatch')::int funding_batch_total_mismatch,
+          count(*) filter(where finding_code='duplicate_active_funding_mapping')::int duplicate_funding_mapping,
+          count(*) filter(where finding_code='impossible_terminal_lifecycle_fields')::int invalid_lifecycle_fields
+        from order_reconciliation_api.financial_reconciliation_current_findings
       ) select *,
         committed_formula_mismatch+available_missing_funding+reserved_mapping_mismatch+active_withdrawal_sum_mismatch+
         split_allocation_sum_mismatch+paid_parent_reserved_item+released_parent_reserved_item+funding_batch_total_mismatch+
@@ -188,7 +166,7 @@ export async function getTreasury(query: TreasuryQuery, env: AdminReadEnv) {
           where a.state='paid' and wr.status<>'paid' and not exists(select 1 from admin_actions_api.withdrawal_allocation_supersession_safe s where s.original_allocation_id=a.id)) paid_legs_awaiting_parent,
         (select count(*)::int from withdrawal_payout_allocations a join withdrawal_requests wr on wr.id=a.withdrawal_request_id
           where a.state='failed' and wr.status='processing' and not exists(select 1 from admin_actions_api.withdrawal_allocation_supersession_safe s where s.original_allocation_id=a.id)) failed_effective_allocations,
-        (select count(*)::int from order_reconciliation_api.order_financial_reconciliation_conflicts_safe where review_status in ('open','acknowledged')) reconciliation_conflicts
+        (select count(*)::int from order_reconciliation_api.financial_reconciliation_findings_safe where status in ('open','acknowledged')) reconciliation_conflicts
       from invariant_counts
     `),
   ])

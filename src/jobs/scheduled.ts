@@ -4,6 +4,8 @@ import {
   runOrderSyncJob,
   type OrderSyncJobEnv,
 } from './order-sync'
+import { sql } from 'drizzle-orm'
+import { createDatabase } from '../db/client'
 
 export const PAYMENT_DISCOVERY_CRON = '*/10 * * * *'
 export const LIFECYCLE_SYNC_CRON = '7 * * * *'
@@ -76,6 +78,11 @@ export async function runScheduledOrderJob(
 
   if (!result) {
     throw new Error('Unsupported scheduled job.')
+  }
+
+  if (cron === INVALID_RECONCILIATION_CRON) {
+    const database=createDatabase(env)
+    await database.execute(sql`select * from order_reconciliation_api.scan_financial_reconciliation_findings('scheduled_invalid')`)
   }
 
   return {

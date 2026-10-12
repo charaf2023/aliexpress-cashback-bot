@@ -13,9 +13,9 @@ describe('financial reconciliation review contract',()=>{
     expect(parseFinancialReconciliationReviewBody({...valid,reason:'x'})).toBeNull()
   })
   it('calls only the guarded SECURITY DEFINER review function and maps safe output',async()=>{
-    execute.mockResolvedValueOnce({rows:[{result_code:'acknowledged',resulting_status:'acknowledged',reviewed_at:'2026-09-30T10:00:00Z'}]})
-    await expect(reviewFinancialReconciliationConflict({conflictId:8,action:'acknowledge',actorSubject:'verified-subject',actorEmail:'finance@example.test',requestId:'request-1',idempotencyKey:'reconciliation-review-0001',reason:'Reviewed discrepancy'},{ADMIN_ACTIONS_DATABASE_URL:'unused'}))
-      .resolves.toMatchObject({resultCode:'acknowledged',resultingStatus:'acknowledged',reviewedAt:'2026-09-30T10:00:00.000Z'})
+    execute.mockResolvedValueOnce({rows:[{result_code:'acknowledge',resulting_status:'acknowledged',resolution_kind:null,reviewed_at:'2026-09-30T10:00:00Z'}]})
+    await expect(reviewFinancialReconciliationConflict({conflictId:8,action:'acknowledge',actorSubject:'verified-subject',actorEmail:'finance@example.test',actorRole:'finance',requestId:'request-1',idempotencyKey:'reconciliation-review-0001',reason:'Reviewed discrepancy'},{ADMIN_ACTIONS_DATABASE_URL:'unused'}))
+      .resolves.toMatchObject({resultCode:'acknowledge',resultingStatus:'acknowledged',resolutionKind:null,reviewedAt:'2026-09-30T10:00:00.000Z'})
     expect(execute).toHaveBeenCalledTimes(1)
   })
 })
