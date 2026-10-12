@@ -87,30 +87,40 @@ export async function getTreasury(query: TreasuryQuery, env: AdminReadEnv) {
           join affiliate_orders ao on ao.sub_order_id=ci.sub_order_id
           where ci.state='pending' and ao.settled_currency is not null
         union select coalesce(${currency}::text,'USD')
+      ), provisional_economics as (
+        select ao.settled_currency currency,
+          sum(ao.estimated_paid_commission)::text estimated_aliexpress_commission,
+          sum(ao.estimated_paid_commission*ci.customer_share_bps/10000)::text estimated_customer_cashback,
+          sum(ao.estimated_paid_commission-(ao.estimated_paid_commission*ci.customer_share_bps/10000))::text estimated_cashly_gross_share,
+          count(*)::int pending_item_count
+        from cashback_items ci join affiliate_orders ao on ao.sub_order_id=ci.sub_order_id
+        where ci.state='pending' and ci.cashback_amount is null
+          and ao.order_status in ('Payment Completed','Buyer Confirmed Receipt')
+          and ao.estimated_paid_commission is not null and ao.estimated_paid_commission>=0
+          and ao.estimated_paid_commission<>'NaN'::numeric and ao.estimated_paid_commission<'Infinity'::numeric
+          and ao.settled_currency is not null
+        group by ao.settled_currency
       )
       select c.currency,
-        coalesce((select sum(ao.estimated_paid_commission*ci.customer_share_bps/10000)
-          from cashback_items ci join affiliate_orders ao on ao.sub_order_id=ci.sub_order_id
-          where ci.state='pending' and ci.cashback_amount is null
-            and ao.order_status in ('Payment Completed','Buyer Confirmed Receipt')
-            and ao.estimated_paid_commission is not null and ao.estimated_paid_commission>=0
-            and ao.estimated_paid_commission<>'NaN'::numeric and ao.estimated_paid_commission<'Infinity'::numeric
-            and ao.settled_currency=c.currency),0)::text provisional_cashback,
+        coalesce(pe.estimated_aliexpress_commission,'0')::text estimated_aliexpress_commission,
+        coalesce(pe.estimated_customer_cashback,'0')::text estimated_customer_cashback,
+        coalesce(pe.estimated_cashly_gross_share,'0')::text estimated_cashly_gross_share,
         coalesce(sum(ci.cashback_amount) filter(where ci.state='settled_waiting_withdrawal'),0)::text settled_waiting_funding,
         coalesce(sum(ci.cashback_amount) filter(where ci.state='available'),0)::text available_liability,
         coalesce(sum(ci.cashback_amount) filter(where ci.state='reserved_for_withdrawal'),0)::text reserved_liability,
         coalesce(sum(ci.cashback_amount) filter(where ci.state in ('available','reserved_for_withdrawal')),0)::text funded_payable_liability,
         coalesce(sum(ci.cashback_amount) filter(where ci.state in ('settled_waiting_withdrawal','available','reserved_for_withdrawal')),0)::text total_earned_outstanding_liability,
         coalesce(sum(ci.cashback_amount) filter(where ci.state='paid'),0)::text paid_historical,
-        (select count(*)::int from cashback_items p join affiliate_orders ao on ao.sub_order_id=p.sub_order_id
-          where p.state='pending' and ao.settled_currency=c.currency)::int pending_item_count,
+        coalesce(pe.pending_item_count,0)::int pending_item_count,
         count(ci.id) filter(where ci.state='settled_waiting_withdrawal')::int settled_waiting_count,
         count(ci.id) filter(where ci.state='available')::int available_item_count,
         count(ci.id) filter(where ci.state='reserved_for_withdrawal')::int reserved_item_count,
         case when c.currency='USD' then (select count(*)::int from withdrawal_requests where status in ('requested','processing')) else 0 end active_withdrawal_count
       from currencies c left join cashback_items ci on ci.source_currency=c.currency
+      left join provisional_economics pe on pe.currency=c.currency
       where (${currency}::text is null or c.currency=${currency})
-      group by c.currency order by c.currency
+      group by c.currency,pe.estimated_aliexpress_commission,pe.estimated_customer_cashback,pe.estimated_cashly_gross_share,pe.pending_item_count
+      order by c.currency
     `),
     getCanonicalTreasuryPeriodEconomics(start,end,env,currency),
     db.execute<Record<string, unknown>>(sql`
@@ -190,7 +200,9 @@ export async function getTreasury(query: TreasuryQuery, env: AdminReadEnv) {
     period:query.period,
     currencyFilter:currency,
     snapshot:snapshot.rows.map(row => ({
-      currency:String(row.currency), provisionalCashback:exactDecimal(row.provisional_cashback),
+      currency:String(row.currency), estimatedAliExpressCommission:exactDecimal(row.estimated_aliexpress_commission),
+      estimatedCustomerCashback:exactDecimal(row.estimated_customer_cashback),
+      estimatedCashlyGrossShare:exactDecimal(row.estimated_cashly_gross_share),
       settledWaitingFunding:exactDecimal(row.settled_waiting_funding), availableLiability:exactDecimal(row.available_liability),
       reservedLiability:exactDecimal(row.reserved_liability), fundedPayableLiability:exactDecimal(row.funded_payable_liability),
       totalEarnedOutstandingLiability:exactDecimal(row.total_earned_outstanding_liability), paidHistorical:exactDecimal(row.paid_historical),

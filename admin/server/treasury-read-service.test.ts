@@ -29,6 +29,13 @@ describe('canonical Treasury read model',()=>{
     expect(source).not.toContain('customer_share_bps = 3000')
     expect(source).not.toMatch(/parseFloat|toFixed|Math\.round/)
   })
+  it('calculates provisional economics from eligible pending estimates without hard-coded share rates',()=>{
+    expect(source).toContain('sum(ao.estimated_paid_commission)::text estimated_aliexpress_commission')
+    expect(source).toContain('sum(ao.estimated_paid_commission*ci.customer_share_bps/10000)::text estimated_customer_cashback')
+    expect(source).toContain('sum(ao.estimated_paid_commission-(ao.estimated_paid_commission*ci.customer_share_bps/10000))::text estimated_cashly_gross_share')
+    expect(source).toContain("ci.state='pending' and ci.cashback_amount is null")
+    expect(source).not.toContain('customer_share_bps = 3000')
+  })
   it('keeps current snapshot outside all reporting-period predicates',()=>{
     const snapshotBlock=source.slice(source.indexOf('with currencies as ('),source.indexOf('getCanonicalTreasuryPeriodEconomics(start,end'))
     expect(snapshotBlock).not.toContain('settled_at>=${start}')

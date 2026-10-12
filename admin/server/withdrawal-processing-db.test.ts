@@ -2059,7 +2059,9 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     const period={preset:'30d' as const,start:'2026-09-01T00:00:00.000Z',end:'2026-10-01T00:00:00.000Z',previousStart:'2026-08-02T00:00:00.000Z',previousEnd:'2026-09-01T00:00:00.000Z',granularity:'day' as const,timezone:'UTC' as const}
     const treasury=await getTreasury({period,currency:'USD'},{DATABASE_URL:'local-fixture'})
     expect(treasury.snapshot[0]).toMatchObject({settledWaitingFunding:'3',availableLiability:'6',reservedLiability:'9',fundedPayableLiability:'15',totalEarnedOutstandingLiability:'18',paidHistorical:'12'})
-    expect(treasury.snapshot[0].provisionalCashback).toMatch(/^2\.5(?:0+)?$/)
+    expect(treasury.snapshot[0].estimatedAliExpressCommission).toMatch(/^10(?:\.0+)?$/)
+    expect(treasury.snapshot[0].estimatedCustomerCashback).toMatch(/^2\.5(?:0+)?$/)
+    expect(treasury.snapshot[0].estimatedCashlyGrossShare).toMatch(/^7\.5(?:0+)?$/)
     expect(treasury.operations.paidLegsAwaitingParent).toBe(1)
     expect(treasury.periodFlows[0]).toMatchObject({grossProviderCommission:'100',customerCashbackCost:'30',cashlyGrossShare:'70'})
     const analytics=await getBusinessAnalytics(period,{DATABASE_URL:'local-fixture'})

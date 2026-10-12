@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { adminGet } from './api'
 
 export interface TreasurySnapshot {
-  currency:string;provisionalCashback:string;settledWaitingFunding:string;availableLiability:string;reservedLiability:string
+  currency:string;estimatedAliExpressCommission:string;estimatedCustomerCashback:string;estimatedCashlyGrossShare:string
+  settledWaitingFunding:string;availableLiability:string;reservedLiability:string
   fundedPayableLiability:string;totalEarnedOutstandingLiability:string;paidHistorical:string
   pendingItemCount:number;settledWaitingCount:number;availableItemCount:number;reservedItemCount:number;activeWithdrawalCount:number
 }
@@ -33,7 +34,9 @@ export function CurrencyTreasurySection({row}:{row:TreasurySnapshot}){
     <MoneyCard label="Funded / payable liability" value={row.fundedPayableLiability} currency={row.currency} note="Available plus reserved" tone="pink"/>
     <MoneyCard label="Settled, waiting for funding" value={row.settledWaitingFunding} currency={row.currency} note={`${row.settledWaitingCount} earned items`} tone="purple"/>
     <MoneyCard label="Total earned outstanding" value={row.totalEarnedOutstandingLiability} currency={row.currency} note="Settled-unfunded plus available plus reserved" tone="red"/>
-    <MoneyCard label="Provisional cashback" value={row.provisionalCashback} currency={row.currency} note={`Not yet owed · ${row.pendingItemCount} pending items`} tone="gray"/>
+    <MoneyCard label="Estimated AliExpress Commission" value={row.estimatedAliExpressCommission} currency={row.currency} note={`${row.pendingItemCount} eligible pending items · estimate only`} tone="cyan"/>
+    <MoneyCard label="Estimated Customer Cashback — Not yet owed" value={row.estimatedCustomerCashback} currency={row.currency} note="Uses each item's snapshotted customer share · estimate only" tone="gray"/>
+    <MoneyCard label="Estimated Cashly Gross Share" value={row.estimatedCashlyGrossShare} currency={row.currency} note="Estimated provider commission minus estimated customer cashback · not profit" tone="blue"/>
   </div></section>
 }
 

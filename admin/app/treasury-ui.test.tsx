@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { CurrencyTreasurySection, formatTreasuryMoney } from './TreasuryPage'
 
-const row={currency:'USD',provisionalCashback:'1.250000',settledWaitingFunding:'2.5',availableLiability:'3.75',reservedLiability:'4.125',fundedPayableLiability:'7.875',totalEarnedOutstandingLiability:'10.375',paidHistorical:'9',pendingItemCount:1,settledWaitingCount:2,availableItemCount:3,reservedItemCount:4,activeWithdrawalCount:1}
+const row={currency:'USD',estimatedAliExpressCommission:'5',estimatedCustomerCashback:'1.25',estimatedCashlyGrossShare:'3.75',settledWaitingFunding:'2.5',availableLiability:'3.75',reservedLiability:'4.125',fundedPayableLiability:'7.875',totalEarnedOutstandingLiability:'10.375',paidHistorical:'9',pendingItemCount:1,settledWaitingCount:2,availableItemCount:3,reservedItemCount:4,activeWithdrawalCount:1}
 
 describe('Treasury and Liabilities UI',()=>{
   it('formats decimal strings without numeric conversion or rounding',()=>{
@@ -15,7 +15,11 @@ describe('Treasury and Liabilities UI',()=>{
     expect(html).toContain('Reserved for withdrawals')
     expect(html).toContain('Funded / payable liability')
     expect(html).toContain('Total earned outstanding')
-    expect(html).toContain('Not yet owed')
+    expect(html).toContain('Estimated AliExpress Commission')
+    expect(html).toContain('Estimated Customer Cashback — Not yet owed')
+    expect(html).toContain('Estimated Cashly Gross Share')
+    expect(html).toContain('estimate only')
+    expect(html).toContain('not profit')
     expect(html).toContain('partial legs remain reserved')
   })
   it('does not claim Cashly has a cash-on-hand ledger or convert currencies',()=>{
