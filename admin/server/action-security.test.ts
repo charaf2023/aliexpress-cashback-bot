@@ -41,9 +41,9 @@ describe('admin action security foundation', () => {
   })
   it('preserves the reviewed non-Owner separation-of-duties matrix', () => {
     const expected = {
-      finance: ['order_resync','provider_sync','system_controls_manage','financial_reconciliation_view','financial_reconciliation_review','withdrawal_process','withdrawal_reject','withdrawal_fail','withdrawal_pay','withdrawal_destination_reveal','withdrawal_method_manage','business_settings_manage','business_analytics_view','expense_manage','funding_create','funding_cancel','funding_confirm'],
-      operations: ['provider_sync','system_controls_manage','support_manage','withdrawal_process','notification_retry','notification_acknowledge','notification_suppress'],
-      support: ['support_manage','notification_retry','notification_acknowledge'],
+      finance: ['order_resync','provider_sync','system_controls_manage','financial_reconciliation_view','financial_reconciliation_review','exceptions_financial_view','withdrawal_process','withdrawal_reject','withdrawal_fail','withdrawal_pay','withdrawal_destination_reveal','withdrawal_method_manage','business_settings_manage','business_analytics_view','expense_manage','funding_create','funding_cancel','funding_confirm'],
+      operations: ['provider_sync','system_controls_manage','support_manage','exceptions_operations_view','exceptions_support_view','withdrawal_process','notification_retry','notification_acknowledge','notification_suppress'],
+      support: ['support_manage','exceptions_support_view','notification_retry','notification_acknowledge'],
       read_only: [],
     } as const
     for (const [role, capabilities] of Object.entries(expected)) {

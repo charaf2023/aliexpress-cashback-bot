@@ -1,4 +1,5 @@
 import { operationalAgeHours, type OperationsFacts } from './operations-health'
+import { EXCEPTION_THRESHOLDS } from './exception-thresholds'
 
 export type SystemHealthStatus = 'operational' | 'degraded' | 'incident' | 'disabled' | 'unknown'
 export type SystemHealthGroup = 'Core' | 'Integrations' | 'Operations'
@@ -29,8 +30,8 @@ function scheduledStatus(job:OperationsFacts['jobs'][number]|undefined,recentFai
   if(!job)return 'unknown'
   if(job.status==='skipped_disabled')return 'disabled'
   const age=operationalAgeHours(job.lastSuccessAt,now)
-  const maximumHours=job.jobType==='payment_discovery'?0.25:job.jobType==='lifecycle'?2:26
-  if(recentFailures>=3)return 'incident'
+  const maximumHours=(EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds[job.jobType as keyof typeof EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds]??0)/3_600
+  if(recentFailures>=EXCEPTION_THRESHOLDS.repeatedJobFailureCount)return 'incident'
   if(job.status==='failed')return age===null||age>maximumHours?'incident':'degraded'
   if(job.status==='lease_busy')return age===null||age>maximumHours?'degraded':'operational'
   if(age===null)return 'unknown'
@@ -76,8 +77,8 @@ export function deriveSystemHealth(
   const processingAge=operationalAgeHours(facts.withdrawals.oldestProcessingAt,now)
   const requestedAge=operationalAgeHours(facts.withdrawals.oldestRequestedAt,now)
   const withdrawalStatus:SystemHealthStatus=withdrawalEmergency?.enabled?'disabled'
-    :(processingAge??0)>168?'incident'
-      :facts.withdrawals.failedEffectiveAllocations>0||(processingAge??0)>24||(requestedAge??0)>24?'degraded':'operational'
+    :(processingAge??0)>EXCEPTION_THRESHOLDS.withdrawalProcessingUrgentSeconds/3_600?'incident'
+      :facts.withdrawals.failedEffectiveAllocations>0||(processingAge??0)>EXCEPTION_THRESHOLDS.withdrawalProcessingAttentionSeconds/3_600||(requestedAge??0)>EXCEPTION_THRESHOLDS.withdrawalRequestedAttentionSeconds/3_600?'degraded':'operational'
   const invalidOverrides=runtime?.emergencyOverrides.filter((item)=>!item.valid)??[]
 
   const components:SystemHealthComponent[]=[

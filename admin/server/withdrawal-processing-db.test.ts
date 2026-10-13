@@ -37,6 +37,7 @@ import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupport
 import { getOperationsOverview } from './operations-read-service'
 import { getBusinessAnalytics, listExpenseCategories, listExpenses } from './analytics-read-service'
 import { getTreasury } from './treasury-read-service'
+import { getExceptions } from './exceptions-read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
 // loopback-only PostgreSQL cluster and applies the real forward migrations.
@@ -2054,6 +2055,16 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(overview.jobs.find(job=>job.jobType==='payment_discovery')?.resultCounts).toEqual({
       ordersFetched:3,ordersUpserted:2,cashbackCreated:1,cashbackSettled:1,cashbackCancelled:0,cashbackReversed:0,
     })
+  })
+  it('reads the Phase 18 live exception queue without mutating domain state',async()=>{
+    const before=query("select count(*)::text||'|'||(select count(*) from public.cashback_items)::text||'|'||(select count(*) from public.withdrawal_requests)::text from order_reconciliation_api.order_financial_reconciliation_conflicts;").output
+    const result=await getExceptions({page:1,limit:100},{financial:true,operations:true,support:true},{
+      DATABASE_URL:'local-fixture',FINANCIAL_RECONCILIATION_STALE_HOURS:'72',
+      MAIN_WORKER:{getSupportExceptionEvidence:async()=>[]},
+    })
+    expect(result.items.every(item=>['urgent','attention','info'].includes(item.severity))).toBe(true)
+    expect(result.items.every(item=>item.amount===null||typeof item.amount==='string')).toBe(true)
+    expect(query("select count(*)::text||'|'||(select count(*) from public.cashback_items)::text||'|'||(select count(*) from public.withdrawal_requests)::text from order_reconciliation_api.order_financial_reconciliation_conflicts;").output).toBe(before)
   })
   it('loads the Funding list with all optional filters absent',async()=>{
     const result=await listFunding({page:1,limit:25},{DATABASE_URL:'local-fixture'})

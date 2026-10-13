@@ -48,7 +48,7 @@ describe('unified Admin design system',()=>{
 
   it('renders grouped navigation with a named icon, tooltip, and current-page state for every primary route',()=>{
     expect(ADMIN_NAVIGATION_PATHS).toEqual([
-      '/','/analytics','/treasury','/operations','/orders','/funding','/withdrawals',
+      '/','/analytics','/treasury','/operations','/exceptions','/orders','/funding','/withdrawals',
       '/financial-reconciliation','/users','/team','/support','/notifications','/settings',
     ])
     const html=renderToStaticMarkup(<MemoryRouter initialEntries={['/funding']}><AdminApp/></MemoryRouter>)

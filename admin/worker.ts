@@ -7,6 +7,8 @@ import { acknowledgeFailedNotification, retryFailedNotification } from './server
 import { getNotificationDetail, listNotificationActionAudit } from './server/notification-read-service'
 import { getNotificationMetrics, listOperationalNotifications } from './server/notification-operations-service'
 import { getOperationsOverview } from './server/operations-read-service'
+import { getExceptions } from './server/exceptions-read-service'
+import { parseExceptionsPageInput } from './server/exceptions-query'
 import { operationsErrorDiagnostic } from './server/operations-error'
 import { deriveSystemHealth } from './server/system-health'
 import { parseNotificationPageInput } from './server/notification-query'
@@ -70,6 +72,7 @@ interface MainWorkerSyncBinding {
   refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }>
   getFeatureControlDecision(featureId: string): Promise<{ featureId: FeatureControlId; enabled: boolean }>
   kickSupportDelivery(): Promise<{ sent: number; manualReview: number }>
+  getSupportExceptionEvidence(limit:number): Promise<import('../src/support/exception-read').SafeSupportExceptionEvidence[]>
   getRuntimeHealthSnapshot(): Promise<{
     generatedAt:string
     featureControls:{source:string;unavailable:boolean;disabledCount:number;pendingExpiryCount:number}
@@ -297,6 +300,19 @@ export function createAdminApp(
       console.error(JSON.stringify(operationsErrorDiagnostic(error)))
       return c.json({error:'unavailable',database:{status:'critical'}},503)
     }
+  })
+  app.get('/api/admin/exceptions', async (c) => {
+    const actor=c.get('actionActor')
+    const visibility={
+      financial:hasCapability(actor,'exceptions_financial_view'),
+      operations:hasCapability(actor,'exceptions_operations_view'),
+      support:hasCapability(actor,'exceptions_support_view'),
+    }
+    if(!visibility.financial&&!visibility.operations&&!visibility.support)return c.json({error:'forbidden'},403)
+    const input=parseExceptionsPageInput(new URL(c.req.url))
+    if(!input)return c.json({error:'invalid_request'},400)
+    try{return c.json(await getExceptions(input,visibility,c.env))}
+    catch{console.error(JSON.stringify({event:'admin.exceptions_read_failed'}));return c.json({error:'unavailable'},503)}
   })
   app.get('/api/admin/feature-controls', async (c) => {
     try {

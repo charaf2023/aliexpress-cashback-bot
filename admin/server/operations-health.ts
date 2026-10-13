@@ -1,3 +1,5 @@
+import { EXCEPTION_THRESHOLDS } from './exception-thresholds'
+
 export type HealthLevel = 'healthy' | 'warning' | 'critical' | 'unknown'
 
 export interface OperationsFacts {
@@ -20,11 +22,11 @@ export function operationalAgeHours(timestamp: string | null, now: number): numb
 }
 
 function jobHealth(jobType: string, completedAt: string | null | undefined, lastStatus:string, durationMs:number, recentFailures: number, now: number): HealthLevel {
-  if (recentFailures >= 3) return 'critical'
+  if (recentFailures >= EXCEPTION_THRESHOLDS.repeatedJobFailureCount) return 'critical'
   if (lastStatus === 'skipped_disabled' || lastStatus === 'lease_busy') return 'healthy'
   if (!completedAt) return 'critical'
   const age = operationalAgeHours(completedAt, now)
-  const maximumHours = jobType === 'payment_discovery' ? 0.25 : jobType === 'lifecycle' ? 2 : 26
+  const maximumHours = (EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds[jobType as keyof typeof EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds]??0) / 3_600
   if (age === null || age > maximumHours) return 'critical'
   const expectedDurationMs=jobType==='payment_discovery'?8*60_000:jobType==='lifecycle'?45*60_000:18*60*60_000
   if (age > maximumHours * 0.75 || recentFailures > 0 || lastStatus==='failed' || durationMs>expectedDurationMs) return 'warning'
@@ -51,7 +53,7 @@ export function deriveOperationsHealth(facts: OperationsFacts, now = Date.now())
   const processingAge = operationalAgeHours(facts.withdrawals.oldestProcessingAt, now)
   const requestedAge=operationalAgeHours(facts.withdrawals.oldestRequestedAt,now)
   const conflictAge = operationalAgeHours(facts.conflicts.oldestOpenAt, now)
-  const providerBurst = facts.recentJobFailures >= 3
+  const providerBurst = facts.recentJobFailures >= EXCEPTION_THRESHOLDS.repeatedJobFailureCount
   const health: Record<string, HealthLevel> = {
     orders: providerBurst || facts.ordersNeedingReview > 0 ? 'warning' : facts.providerStaleOrders > 0 ? 'warning' : 'healthy',
     notifications: facts.notifications.unacknowledgedFailed > 0 || facts.notifications.pending + facts.notifications.sending > 25 || (notificationAge ?? 0) > 1 ? 'warning' : 'healthy',
@@ -69,12 +71,16 @@ export function deriveOperationsHealth(facts: OperationsFacts, now = Date.now())
   return {
     generatedAt: new Date(now).toISOString(),
     thresholds: {
-      discoveryMaxMinutes: 15, lifecycleMaxHours: 2, invalidMaxHours: 26,
-      repeatedJobFailuresCritical: 3, notificationBacklogWarning: 25,
+      discoveryMaxMinutes: EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds.payment_discovery/60,
+      lifecycleMaxHours: EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds.lifecycle/3_600,
+      invalidMaxHours: EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds.invalid/3_600,
+      repeatedJobFailuresCritical: EXCEPTION_THRESHOLDS.repeatedJobFailureCount, notificationBacklogWarning: 25,
       repeatedSameJobOverlapsWarning: 3,
-      notificationOldestWarningHours: 1, fundingStaleDraftDays: 7,
-      fundingOldestWaitingWarningDays: 30, withdrawalWarningHours: 24,
-      withdrawalCriticalHours: 168, conflictWarningHours: 72,
+      notificationOldestWarningHours: EXCEPTION_THRESHOLDS.deliveryPendingAttentionSeconds/3_600,
+      fundingStaleDraftDays: EXCEPTION_THRESHOLDS.fundingDraftAttentionSeconds/86_400,
+      fundingOldestWaitingWarningDays: EXCEPTION_THRESHOLDS.settledWaitingFundingUrgentSeconds/86_400,
+      withdrawalWarningHours: EXCEPTION_THRESHOLDS.withdrawalProcessingAttentionSeconds/3_600,
+      withdrawalCriticalHours: EXCEPTION_THRESHOLDS.withdrawalProcessingUrgentSeconds/3_600, conflictWarningHours: 72,
     },
     health,
     jobs,

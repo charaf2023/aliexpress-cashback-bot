@@ -337,3 +337,17 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .status-pill{display:inline-flex;align-items:center;padding:4px 8px;border:1px solid currentColor;border-radius:999px;font-size:10px;font-weight:800;letter-spacing:.035em;text-transform:uppercase;white-space:nowrap}
 .reconciliation-critical{color:var(--admin-red);background:#ff5c7210}.reconciliation-warning{color:var(--admin-amber);background:#ffb54710}.reconciliation-info{color:var(--admin-cyan);background:#4de2f510}
 .reconciliation-open{color:var(--admin-red);background:#ff5c7210}.reconciliation-acknowledged{color:var(--admin-amber);background:#ffb54710}.reconciliation-resolved{color:var(--admin-green);background:#39e58c10}
+.read-only-badge{align-self:flex-start;border:1px solid var(--border);border-radius:999px;padding:.5rem .75rem;color:var(--muted);font-size:.78rem;font-weight:700;letter-spacing:.04em;text-transform:uppercase}
+.exceptions-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.75rem}
+.exception-detail-button{border:0;background:none;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.exception-detail{margin-top:1.25rem;border:1px solid var(--border);border-radius:18px;background:var(--panel);padding:1.25rem;box-shadow:var(--shadow)}
+.exception-detail>header{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem}
+.exception-detail h2{margin:.25rem 0 0}
+.exception-detail dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:1rem;margin:1.25rem 0}
+.exception-detail dl>div{border-top:1px solid var(--border);padding-top:.75rem}
+.exception-detail dt{color:var(--muted);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+.exception-detail dd{margin:.35rem 0 0}
+.status-pill.exception-urgent,.metric-card.exception-urgent{border-color:#ef4444;color:#b91c1c}
+.status-pill.exception-attention,.metric-card.exception-attention{border-color:#f59e0b;color:#a16207}
+.status-pill.exception-info{border-color:#60a5fa;color:#1d4ed8}
+@media (prefers-color-scheme:dark){.status-pill.exception-urgent,.metric-card.exception-urgent{color:#fca5a5}.status-pill.exception-attention,.metric-card.exception-attention{color:#fcd34d}.status-pill.exception-info{color:#93c5fd}}

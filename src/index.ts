@@ -1,5 +1,6 @@
 import { Hono, type MiddlewareHandler } from 'hono'
 import { WorkerEntrypoint } from 'cloudflare:workers'
+import { readSupportExceptionEvidence, type SafeSupportExceptionEvidence } from './support/exception-read'
 import { getAffiliateOrdersByIds, type AffiliateOrderGetResponse } from './aliexpress/affiliate-orders'
 import {
   type OrderSyncJobEnv,
@@ -461,6 +462,10 @@ export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
       provider,
       supportDelivery,
     }
+  }
+
+  async getSupportExceptionEvidence(limit: number): Promise<SafeSupportExceptionEvidence[]> {
+    return readSupportExceptionEvidence(this.env, limit)
   }
 
   async refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }> {
