@@ -44,6 +44,7 @@ import {
   getCustomerAccount,
   getCustomerCashback,
   getCustomerDashboard,
+  getCustomerNotifications,
   getCustomerOrders,
   getCustomerWithdrawals,
 } from './customer-web/http'
@@ -204,6 +205,7 @@ app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
 app.post('/api/customer/orders', (c) => postCustomerOrderClaim(c.req.raw, c.env))
 app.post('/api/customer/orders/', (c) => postCustomerOrderClaim(c.req.raw, c.env))
 app.get('/api/customer/cashback', (c) => getCustomerCashback(c.req.raw, c.env))
+app.get('/api/customer/notifications', (c) => getCustomerNotifications(c.req.raw, c.env))
 app.get('/api/customer/withdrawals', (c) => getCustomerWithdrawals(c.req.raw, c.env))
 app.get('/api/customer/account', (c) => getCustomerAccount(c.req.raw, c.env))
 app.post('/api/customer/shop', (c) => postCustomerShop(c.req.raw, c.env))
@@ -475,6 +477,10 @@ export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
 
   async kickSupportDelivery(): Promise<{ sent: number; manualReview: number }> {
     return deliverSupportOutbox(this.env, 5)
+  }
+
+  async kickCustomerNotificationDelivery(): Promise<{ sent: number; pending: number }> {
+    return deliverCustomerNotifications(this.env, 5)
   }
 }
 

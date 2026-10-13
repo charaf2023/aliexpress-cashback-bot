@@ -5,6 +5,7 @@ import {
   getCustomerAccount,
   getCustomerCashback,
   getCustomerDashboard,
+  getCustomerNotifications,
   getCustomerOrders,
   getCustomerWithdrawals,
   type CustomerWebHttpDependencies,
@@ -55,6 +56,7 @@ describe('authenticated customer web HTTP reads', () => {
         return { page, totalPages: 1, total: 0, items: [], limit } as never
       },
       getWithdrawals: async (userId) => { observedUserIds.push(userId); return [] },
+      getNotifications: async (userId, _locale, page) => { observedUserIds.push(userId); return { items: [], page, totalPages: 1, total: 0 } },
     }
     deps = {
       resolveSession: async () => ({ ok: true, session: { userId: 71, locale: 'fr', destinationCountryCode: 'DZ', destinationCountryConfirmed: true } }),
@@ -111,6 +113,13 @@ describe('authenticated customer web HTTP reads', () => {
     const serialized = JSON.stringify(await response.json())
     expect(serialized).not.toContain('userId')
     expect(serialized).not.toContain('telegram')
+  })
+
+  it('uses only the canonical session user for the notification inbox', async () => {
+    const response = await getCustomerNotifications(new Request(`${origin}/api/customer/notifications?page=1&limit=10`), env, deps)
+    expect(response.status).toBe(200)
+    expect(observedUserIds).toEqual([71])
+    expect(JSON.stringify(await response.json())).not.toMatch(/telegram|attempt|dedupe|lastError|userId/i)
   })
 
   it('serves every C1 read endpoint without creating a mutation surface', async () => {

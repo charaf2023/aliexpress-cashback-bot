@@ -22,7 +22,7 @@ import { markUsdtAllocationPaid, parseMarkUsdtAllocationPaidBody } from './serve
 import { markMobileAllocationPaid, parseMarkMobileAllocationPaidBody } from './server/allocation-paid-mobile'
 import { markAllocationFailed, parseMarkAllocationFailedBody } from './server/allocation-failed'
 import { parseRetryFailedAllocationBody, retryFailedAllocation } from './server/allocation-retry'
-import { enqueueReplacementNotification, parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
+import { parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
 import { finalizeWithdrawalPaid, parseFinalizeWithdrawalBody } from './server/withdrawal-finalization'
 import { parseOrderResyncBody, resyncKnownOrder } from './server/order-resync'
 import { parseManualProviderSyncBody } from './server/manual-provider-sync'
@@ -72,6 +72,7 @@ interface MainWorkerSyncBinding {
   refreshFeatureControls(): Promise<{ refreshed: true; loadedAt: number }>
   getFeatureControlDecision(featureId: string): Promise<{ featureId: FeatureControlId; enabled: boolean }>
   kickSupportDelivery(): Promise<{ sent: number; manualReview: number }>
+  kickCustomerNotificationDelivery?(): Promise<{ sent: number; pending: number }>
   getSupportExceptionEvidence(limit:number): Promise<import('../src/support/exception-read').SafeSupportExceptionEvidence[]>
   getRuntimeHealthSnapshot(): Promise<{
     generatedAt:string
@@ -95,6 +96,19 @@ type AdminApp = Hono<{ Bindings: AdminBindings; Variables: AdminVariables }>
 async function adminProviderFeatureEnabled(env: AdminBindings, featureId: 'SINGLE_ORDER_RECHECK'|'MANUAL_FULL_SYNC'): Promise<boolean> {
   try { return (await env.MAIN_WORKER.getFeatureControlDecision(featureId)).enabled }
   catch { return false }
+}
+
+function kickCustomerNotificationDelivery(c:{env:AdminBindings;executionCtx:{waitUntil(promise:Promise<unknown>):void}}):void {
+  const worker=c.env.MAIN_WORKER
+  if (!worker?.kickCustomerNotificationDelivery) return
+  try {
+    const requested=worker.kickCustomerNotificationDelivery()
+    if (!requested || typeof requested.then !== 'function') return
+    const delivery=requested.catch(()=>console.error('Customer notification delivery deferred.'))
+    try { c.executionCtx.waitUntil(delivery) } catch { /* test adapter */ }
+  } catch {
+    console.error('Customer notification delivery deferred.')
+  }
 }
 
 interface PageOptions {
@@ -521,6 +535,7 @@ export function createAdminApp(
       logAdminOperationalEvent({ event: 'withdrawal.start_processing', requestId, withdrawalId, outcome, durationMs: Date.now() - startedAt, actorCapability })
       if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
       if (result.result_code === 'conflict') return c.json({ error: 'conflict' }, 409)
+      if (result.result_code === 'processing_started') kickCustomerNotificationDelivery(c)
       return c.json({ status: result.result_code, withdrawalId, resultingStatus: result.resulting_status, processingAt: result.processing_at })
     } catch {
       logAdminOperationalEvent({ event: 'withdrawal.start_processing', requestId, withdrawalId, outcome: 'unavailable', durationMs: Date.now() - startedAt, actorCapability })
@@ -550,6 +565,7 @@ export function createAdminApp(
       logAdminOperationalEvent({ event: 'withdrawal.reject', requestId, withdrawalId, outcome, durationMs: Date.now() - startedAt, actorCapability })
       if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
       if (result.result_code === 'conflict') return c.json({ error: 'conflict' }, 409)
+      if (result.result_code === 'withdrawal_rejected') kickCustomerNotificationDelivery(c)
       return c.json({
         status: result.result_code,
         withdrawalId,
@@ -867,9 +883,7 @@ export function createAdminApp(
       logAdminOperationalEvent({ event:'withdrawal.allocation.replacement_requested', requestId, withdrawalId, allocationId, outcome, durationMs:Date.now()-startedAt, actorCapability })
       if (result.resultCode === 'not_found') return c.json({ error:'not_found' },404)
       if (result.resultCode === 'conflict') return c.json({ error:'conflict' },409)
-      if (result.resultCode === 'replacement_requested' && result.requestId) {
-        try { await enqueueReplacementNotification(result.requestId, c.env) } catch { /* request remains durable; bot can surface it through support */ }
-      }
+      if (result.resultCode === 'replacement_requested') kickCustomerNotificationDelivery(c)
       return c.json({ status: result.resultCode, withdrawalId, allocationId, replacementRequestId: result.requestId, amountUsd: result.amountUsd, expiresAt: result.expiresAt })
     } catch { logAdminOperationalEvent({ event:'withdrawal.allocation.replacement_requested', requestId, withdrawalId, allocationId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability }); return c.json({ error:'unavailable' },503) }
   })
@@ -895,6 +909,7 @@ export function createAdminApp(
       logAdminOperationalEvent({ event:'withdrawal.finalize_paid', requestId, withdrawalId, outcome, durationMs:Date.now()-startedAt, actorCapability })
       if (result.resultCode === 'not_found') return c.json({ error:'not_found' },404)
       if (result.resultCode === 'conflict') return c.json({ error:'conflict' },409)
+      if (result.resultCode === 'finalized') kickCustomerNotificationDelivery(c)
       return c.json({ status: result.resultCode, withdrawalId, resultingStatus: result.resultingStatus, paidAt: result.paidAt, effectiveAllocationCount: result.effectiveAllocationCount, paidTotalUsd: result.paidTotalUsd, cashbackItemCount: result.cashbackItemCount })
     } catch {
       logAdminOperationalEvent({ event:'withdrawal.finalize_paid', requestId, withdrawalId, outcome:'unavailable', durationMs:Date.now()-startedAt, actorCapability })
@@ -1244,6 +1259,7 @@ export function createAdminApp(
       logAdminOperationalEvent({event:'funding.confirm',requestId,batchId,outcome:result.resultCode==='confirmed'?'confirmed':result.resultCode==='duplicate'?'duplicate':result.resultCode==='not_found'?'not_found':'conflict',durationMs:Date.now()-startedAt,actorCapability})
       if(result.resultCode==='not_found') return c.json({error:'not_found'},404)
       if(result.resultCode==='conflict') return c.json({error:'conflict'},409)
+      if(result.resultCode==='confirmed') kickCustomerNotificationDelivery(c)
       return c.json({status:result.resultCode,batchId,statusAfter:result.status,currency:result.currency,total:result.fundedTotal,itemCount:result.itemCount,confirmedAt:result.confirmedAt})
     }catch{
       logAdminOperationalEvent({event:'funding.confirm',requestId,batchId,outcome:'unavailable',durationMs:Date.now()-startedAt,actorCapability})

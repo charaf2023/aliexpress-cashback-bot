@@ -1,4 +1,5 @@
 import { describe,expect,it } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { normalizeLiveExceptions } from './exceptions-read-service'
 
 const now=Date.parse('2026-10-13T12:00:00.000Z')
@@ -7,6 +8,11 @@ const row=(overrides:Record<string,unknown>={})=>({key:'1',category:'funding',fi
   recommendedAction:'Open funding.',destinationPath:'/funding/1',currency:'USD',amount:'123.450000',sourceSystem:'funding',relatedReconciliationFindingId:null,...overrides})
 
 describe('normalized live exception queue',()=>{
+  it('keeps manual-review delivery urgent while not-applicable delivery is absent from SQL evidence',()=>{
+    const source=readFileSync(new URL('./exceptions-read-service.ts',import.meta.url),'utf8')
+    expect(source).toContain("when n.status='manual_review' then 'notification_manual_review'")
+    expect(source).not.toMatch(/n\.status\s*=\s*'not_applicable'/)
+  })
   it('keeps exact decimal strings and calculates only integer age seconds',()=>{
     const result=normalizeLiveExceptions([row()] as never,{page:1,limit:25},now)
     expect(result.items[0]).toMatchObject({amount:'123.450000',currency:'USD',ageSeconds:604800})

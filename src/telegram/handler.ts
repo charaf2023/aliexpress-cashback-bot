@@ -129,7 +129,6 @@ import { renderCustomerOrderDetail } from './history'
 import { renderNotification, type CustomerNotification } from '../notifications/render'
 import {
   deliverCustomerNotifications,
-  enqueueNotificationForTelegramUser,
 } from '../notifications/service'
 import {
   normalizeCustomerLocale,
@@ -1046,24 +1045,6 @@ function createAdminWithdrawalDetailsText(
   return common
 }
 
-async function notifyCustomerSafely(
-  action: AdminWithdrawalActionResult,
-  transport: TelegramMessageTransport,
-  text: string,
-): Promise<boolean> {
-  if (!action.customerTelegramUserId) {
-    return false
-  }
-
-  try {
-    await transport.sendMessage(action.customerTelegramUserId, text)
-    return true
-  } catch {
-    console.warn('Telegram withdrawal notification failed.')
-    return false
-  }
-}
-
 function adminActionConflictText(
   action: AdminWithdrawalActionResult,
 ): string {
@@ -1142,29 +1123,7 @@ async function handleAdminCommand(
       }
 
       if (action.outcome === 'updated' && action.requestedAmountUsd) {
-        const amount = formatUsdForDisplay(action.requestedAmountUsd)
-        if (command === '/admin_process') {
-          await notifyCustomerSafely(
-            action,
-            transport,
-            `\u23F3 Your $${amount} withdrawal is being processed.`,
-          )
-        } else {
-          const kind: CustomerNotification['kind'] =
-            command === '/admin_reject' ? 'withdrawal_rejected' : 'withdrawal_failed'
-          if (action.customerTelegramUserId) {
-            await enqueueNotificationForTelegramUser(
-              action.customerTelegramUserId,
-              {
-                eventType: kind,
-                dedupeKey: `withdrawal_${command === '/admin_reject' ? 'rejected' : 'failed'}:${action.requestId}`,
-                payload: { kind, amount: action.requestedAmountUsd },
-              },
-              env,
-            )
-            await deliverCustomerNotifications(env, 1)
-          }
-        }
+        await deliverCustomerNotifications(env, 1)
       }
 
       const actionLabel =
@@ -1233,22 +1192,7 @@ async function handleAdminCommand(
       }
 
       if (action.outcome === 'updated' && action.requestedAmountUsd) {
-        if (action.customerTelegramUserId) {
-          await enqueueNotificationForTelegramUser(
-            action.customerTelegramUserId,
-            {
-              eventType: 'withdrawal_paid',
-              dedupeKey: `withdrawal_paid:${action.requestId}`,
-              payload: {
-                kind: 'withdrawal_paid',
-                amount: action.requestedAmountUsd,
-                method: command === '/admin_paid_usdt' ? 'USDT' : 'Mobile Top-up',
-              },
-            },
-            env,
-          )
-          await deliverCustomerNotifications(env, 1)
-        }
+        await deliverCustomerNotifications(env, 1)
       }
 
       await transport.sendMessage(

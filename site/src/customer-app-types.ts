@@ -132,3 +132,11 @@ export interface CustomerSupportDetailResponse {
   ticket: CustomerSupportTicket
   messages: Array<{ sequence: number; direction: 'customer' | 'staff'; body: string; createdAt: string }>
 }
+
+export interface CustomerNotificationInboxResponse {
+  items: Array<{
+    eventType: string; title: string; body: string; createdAt: string; ctaPath: string
+    amount: string | null; currency: string | null
+  }>
+  page: number; totalPages: number; total: number
+}

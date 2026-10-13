@@ -12,6 +12,7 @@ import {
   getCustomerWebAccount,
   getCustomerWebCashback,
   getCustomerWebDashboard,
+  getCustomerWebNotifications,
   getCustomerWebOrders,
   getCustomerWebWithdrawals,
   type CustomerWebEnv,
@@ -29,7 +30,7 @@ const defaultDependencies: CustomerWebHttpDependencies = {
   resolveSession: resolveCustomerSession,
 }
 
-type EndpointName = 'dashboard' | 'orders' | 'cashback' | 'withdrawals' | 'account'
+type EndpointName = 'dashboard' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'notifications'
 
 function response(body: object, status: number): Response {
   return Response.json(body, {
@@ -85,9 +86,13 @@ async function handleCustomerRead(
   })
   if (limited !== 'allowed') return applicationRateLimitResponse(limited)
   try {
-    if (endpoint === 'orders') {
+    if (endpoint === 'orders' || endpoint === 'notifications') {
       const requested = pagination(request)
       if (!requested) return response({ error: 'invalid_request' }, 400)
+      if (endpoint === 'notifications') {
+        const service = overrides.services?.getNotifications ?? getCustomerWebNotifications
+        return response(await service(userId, locale, requested.page, env, requested.limit), 200)
+      }
       return response(await getCustomerWebOrders(
         userId,
         locale,
@@ -155,4 +160,12 @@ export function getCustomerAccount(
   dependencies?: CustomerWebHttpDependencies,
 ): Promise<Response> {
   return handleCustomerRead('account', request, env, dependencies)
+}
+
+export function getCustomerNotifications(
+  request: Request,
+  env: CustomerWebHttpEnv,
+  dependencies?: CustomerWebHttpDependencies,
+): Promise<Response> {
+  return handleCustomerRead('notifications', request, env, dependencies)
 }

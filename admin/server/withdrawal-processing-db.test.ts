@@ -58,6 +58,8 @@ let crossProviderIdentityUpgradeApplied = false
 let identityDefinerOwnershipRepairApplied = false
 let reconciliationCenterUpgradeApplied = false
 let reconciliationCenterRollbackVerified = false
+let lifecycleNotificationsUpgradeApplied = false
+let lifecycleNotificationsRollbackVerified = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -278,6 +280,16 @@ suite('isolated PostgreSQL withdrawal processing', () => {
           && query("select cashback_amount::text||'|'||source_commission::text||'|'||state from public.cashback_items where id=910061;").output
             ==='3|10|available'
           && query("select (to_regclass('order_reconciliation_api.financial_reconciliation_current_findings') is not null)::text;").output==='true'
+      }else if(entry.tag==='0062_lifecycle_notifications'){
+        const migration=readFileSync(resolve('drizzle', entry.tag + '.sql'),'utf8')
+        const forced=query(`begin; ${migration}\nselect 1/0; commit;`,true)
+        lifecycleNotificationsRollbackVerified=forced.status!==0
+          && query("select count(*) from pg_constraint where conname='customer_notification_outbox_status_valid';").output==='0'
+          && query("select count(*) from pg_trigger where tgname='cashback_item_lifecycle_notifications';").output==='0'
+        query(migration)
+        lifecycleNotificationsUpgradeApplied=
+          query("select count(*) from pg_trigger where tgname in ('cashback_claim_expiry_notification','cashback_item_lifecycle_notifications','withdrawal_lifecycle_notification','allocation_replacement_required_notification','support_reply_lifecycle_notification','support_resolved_lifecycle_notification');").output==='6'
+          && Number(query("select count(*) from pg_proc p where p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public'] and p.proname like 'enqueue_%_notification';").output)>=4
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -304,6 +316,11 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   it('upgrades legacy reconciliation history atomically without rewriting financial source rows',()=>{
     expect(reconciliationCenterRollbackVerified).toBe(true)
     expect(reconciliationCenterUpgradeApplied).toBe(true)
+  })
+  it('applies lifecycle notification triggers atomically with fixed-path definer security',()=>{
+    expect(lifecycleNotificationsRollbackVerified).toBe(true)
+    expect(lifecycleNotificationsUpgradeApplied).toBe(true)
+    expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where p.proname like 'enqueue_%_notification' and has_function_privilege('public',p.oid,'EXECUTE');").output).toBe('0')
   })
   it('applies 0054 with narrow, fixed-path identity authority and no direct runtime identity DML',()=>{
     expect(crossProviderIdentityUpgradeApplied).toBe(true)
@@ -476,12 +493,27 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select status || '|' || requested_amount_usd::text || '|' || (processing_at is not null)::text from public.withdrawal_requests;").output).toBe('processing|5.1250003|true')
     expect(query("select md5(string_agg(row_to_json(ci)::text,'|' order by id)) from public.cashback_items ci;").output).toBe(before)
     expect(query('select count(*) from public.withdrawal_payouts;').output).toBe('0')
-    expect(query('select count(*) from public.customer_notification_outbox;').output).toBe('0')
+    expect(query("select count(*) from public.customer_notification_outbox where event_type='withdrawal_processing';").output).toBe('1')
     expect(query("select count(*) from admin_actions_api.admin_action_audit where outcome='completed';").output).toBe('1')
     expect(query("select status from admin_actions_api.admin_action_idempotency;").output).toBe('completed')
     const audit = query("select before_state || '|' || after_state from admin_actions_api.admin_action_audit;").output
     expect(audit).toBe('status=requested;amount_usd=5.1250003|status=processing;amount_usd=5.1250003')
     expect(audit).not.toContain('SYNTHETIC-NOT-A-WALLET')
+  })
+  it('rolls back withdrawal processing when its required lifecycle notification cannot enqueue',()=>{
+    query("alter table public.customer_notification_outbox add constraint test_processing_notification_failure check(event_type <> 'withdrawal_processing');")
+    expect(query(call(),true).status).not.toBe(0)
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('requested')
+    expect(query("select count(*) from admin_actions_api.admin_action_idempotency where action_type='withdrawal.start_processing';").output).toBe('0')
+    query('alter table public.customer_notification_outbox drop constraint test_processing_notification_failure;')
+  })
+  it('rolls back claim expiry with no outbox row when enqueue fails',()=>{
+    query("delete from public.customer_notification_outbox; update public.cashback_claims set status='awaiting_order' where id=1;")
+    query("alter table public.customer_notification_outbox add constraint test_expiry_notification_failure check(event_type <> 'order_verification_expired');")
+    expect(query("update public.cashback_claims set status='expired_unverified' where id=1;",true).status).not.toBe(0)
+    expect(query("select status from public.cashback_claims where id=1;").output).toBe('awaiting_order')
+    expect(query('select count(*) from public.customer_notification_outbox;').output).toBe('0')
+    query('alter table public.customer_notification_outbox drop constraint test_expiry_notification_failure;')
   })
   it('executes the actual detail SELECTs against the migrated schema before and after processing', async () => {
     const before = await getWithdrawalDetail(1, { DATABASE_URL: 'never-used' })
@@ -674,7 +706,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select string_agg(id::text || ':' || state,',' order by id) from public.cashback_items;").output).toBe('1:available,2:available,3:reserved_for_withdrawal')
     expect(query('select sum(cashback_amount)::text from public.cashback_items where id in (1,2);').output).toBe('5.1250003')
     expect(query('select count(*) from public.withdrawal_payouts;').output).toBe('0')
-    expect(query("select event_type || '|' || dedupe_key || '|' || payload from public.customer_notification_outbox;").output).toBe('withdrawal_rejected|withdrawal_rejected:1|{"kind" : "withdrawal_rejected", "amount" : "5.1250003"}')
+    expect(query("select event_type || '|' || dedupe_key || '|' || (payload::jsonb->>'amount') || '|' || (payload::jsonb->>'currency') from public.customer_notification_outbox;").output).toBe('withdrawal_rejected|withdrawal_rejected:1|5.1250003|USD')
     expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.reject' and outcome='completed';").output).toBe('1')
     expect(query("select status from admin_actions_api.admin_action_idempotency where action_type='withdrawal.reject';").output).toBe('completed')
     const audit = query("select before_state || '|' || after_state from admin_actions_api.admin_action_audit where action_type='withdrawal.reject';").output
@@ -705,7 +737,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     query(`update public.withdrawal_requests set status='${status}';`)
     expect(query(rejectCall()).output).toBe('conflict')
     expect(query("select count(*) from public.cashback_items where state='available';").output).toBe('0')
-    expect(query('select count(*) from public.customer_notification_outbox;').output).toBe('0')
+    expect(query("select count(*) from public.customer_notification_outbox where event_type='withdrawal_rejected';").output).toBe('0')
   })
   it.each([
     'delete from public.withdrawal_request_items;',
@@ -1056,6 +1088,17 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     })
     expect(JSON.stringify(detail)).not.toMatch(/SYNTHETIC-NOT-A-WALLET|0000000000/)
   })
+  it('creates replacement-required history atomically and rolls the request back if enqueue fails',()=>{
+    makeSplitProcessingFixture('usdt_wallet')
+    expect(query(markFailedCall()).output).toBe('failed_recorded')
+    const request=`set role admin_actions; select result_code from admin_actions_api.request_allocation_replacement(1,1,'finance-actor','finance@example.invalid','finance','replacement-request','replacement-key-000001','Customer must choose a new payout destination',true);`
+    query("alter table public.customer_notification_outbox add constraint test_replacement_notification_failure check(event_type <> 'payout_destination_replacement_required');")
+    expect(query(request,true).status).not.toBe(0)
+    expect(query('select count(*) from admin_actions_api.withdrawal_allocation_replacement_requests;').output).toBe('0')
+    query('alter table public.customer_notification_outbox drop constraint test_replacement_notification_failure;')
+    expect(query(request).output).toBe('replacement_requested')
+    expect(query("select count(*) from public.customer_notification_outbox where event_type='payout_destination_replacement_required' and status in ('pending','not_applicable');").output).toBe('1')
+  })
   it.each(['pending','paid','failed','cancelled'])('denies confirmed-unpaid transition from %s', state => {
     makeSplitProcessingFixture()
     query(`update public.withdrawal_payout_allocations set state='${state}', paid_at=${state === 'paid' ? 'now()' : 'null'}, failed_at=${state === 'failed' ? 'now()' : 'null'}, cancelled_at=${state === 'cancelled' ? 'now()' : 'null'};`)
@@ -1348,17 +1391,17 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')).output).toBe('reconciled|1|1|0|0|0|0')
     expect(query("select status from cashback_claims where id=1;").output).toBe('pending')
     expect(query("select state from cashback_items where claim_id=1;").output).toBe('pending')
-    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:1';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:claim:1';").output).toBe('1')
     expect(query("select count(*) from public.public_activity_outbox;").output).toBe('0')
     expect(query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')).output).toBe('stale|0|0|0|0|0|0')
-    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:1';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:claim:1';").output).toBe('1')
     expect(query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z')).output).toBe('reconciled|1|0|1|0|0|0')
     expect(query("select state || '|' || (cashback_amount=3)::text || '|' || (source_commission=10)::text from cashback_items where claim_id=1;").output).toBe('settled_waiting_withdrawal|true|true')
-    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_settled:1';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='cashback_settled:claim:1:currency:USD';").output).toBe('1')
     expect(query("select event_type || '|' || amount_usd::text || '|' || country_code from public.public_activity_outbox where source_reference='cashback_item:1';").output).toBe('cashback|3.000000|DZ')
     expect(query(reconcileOrderCall('Invalid','2026-09-20T12:00:00Z')).output).toBe('reconciled|1|0|0|0|1|0')
     expect(query("select state from cashback_items where claim_id=1;").output).toBe('reversed')
-    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_invalid:1';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='cashback_reversed:claim:1:currency:USD';").output).toBe('1')
     expect(query("select count(*) from public.public_activity_outbox where source_reference='cashback_item:1';").output).toBe('1')
   })
 
@@ -1500,7 +1543,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       concurrentQuery(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z')),
     ])
     expect(query("select count(*) from cashback_items where sub_order_id='SUB-RECON-1';").output).toBe('1')
-    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:1';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where dedupe_key='order_detected:claim:1';").output).toBe('1')
     resetOrderReconciliationFixture()
     const calls = await Promise.all([
       concurrentQuery(reconcileOrderCall('Completed Settlement','2026-09-20T12:00:00Z',{source:'manual_future'})),
@@ -1509,13 +1552,13 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(calls).toHaveLength(2)
     expect(query("select order_status from affiliate_orders where sub_order_id='SUB-RECON-1';").output).toBe('Invalid')
     expect(Number(query("select count(*) from cashback_items where sub_order_id='SUB-RECON-1';").output)).toBeLessThanOrEqual(1)
-    expect(Number(query("select count(*) from customer_notification_outbox where dedupe_key='order_invalid:1';").output)).toBeLessThanOrEqual(1)
+    expect(Number(query("select count(*) from customer_notification_outbox where event_type in ('cashback_cancelled','cashback_reversed');").output)).toBeLessThanOrEqual(1)
   })
 
   it('rolls back provider and cashback changes when notification enqueue fails', () => {
     resetOrderReconciliationFixture()
     query(reconcileOrderCall('Payment Completed','2026-09-20T10:00:00Z'))
-    query("alter table customer_notification_outbox add constraint test_order_notification_failure check (event_type <> 'order_settled');")
+    query("alter table customer_notification_outbox add constraint test_order_notification_failure check (event_type <> 'cashback_settled');")
     expect(query(reconcileOrderCall('Completed Settlement','2026-09-20T11:00:00Z'),true).status).not.toBe(0)
     expect(query("select order_status from affiliate_orders;").output).toBe('Payment Completed')
     expect(query("select state from cashback_items;").output).toBe('pending')
@@ -1588,13 +1631,13 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     let prepared = prepareManualResync('manual-resync-key-0002')
     expect(query(completeManualResync(prepared.attemptId,'Completed Settlement','2026-09-20T10:00:00Z')).output).toBe('UPDATED')
     expect(query('select state from cashback_items;').output).toBe('settled_waiting_withdrawal')
-    expect(query("select count(*) from customer_notification_outbox where event_type='order_settled';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where event_type='cashback_settled';").output).toBe('1')
 
     query("update admin_actions_api.order_resync_attempts set started_at=started_at-interval '2 minutes';")
     prepared = prepareManualResync('manual-resync-key-0003')
     expect(query(completeManualResync(prepared.attemptId,'Invalid','2026-09-20T11:00:00Z')).output).toBe('UPDATED')
     expect(query('select state from cashback_items;').output).toBe('reversed')
-    expect(query("select count(*) from customer_notification_outbox where event_type='order_invalid';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where event_type='cashback_reversed';").output).toBe('1')
   })
 
   it.each(['available','reserved_for_withdrawal','paid'])('protects %s cashback from provider reversal', state => {
@@ -1715,7 +1758,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(results.sort()).toEqual(['UPDATED','UPDATED'])
     expect(query("select count(*) from order_reconciliation_api.order_reconciliation_events where source='manual_future';").output).toBe('1')
     expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='order.resync';").output).toBe('1')
-    expect(query("select count(*) from customer_notification_outbox where event_type='order_settled';").output).toBe('1')
+    expect(query("select count(*) from customer_notification_outbox where event_type='cashback_settled';").output).toBe('1')
   })
 
   it('rejects a stale manual observation after a newer scheduled reconciliation', () => {
@@ -2231,6 +2274,26 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role admin_actions; select result_code from admin_actions_api.close_support_ticket('10000000-0000-4000-8000-000000000058','support-subject','support@example.invalid','support','support-close-request','support-close-key-0058','Resolved with customer',true); reset role;").output.split(/\r?\n/)[0]).toBe('closed')
     expect(query("set role admin_actions; select result_code||'|'||resulting_status from admin_actions_api.reopen_support_ticket('10000000-0000-4000-8000-000000000058','support-subject','support@example.invalid','support','support-reopen-request','support-reopen-key-0058','Customer requested follow-up',true); reset role;").output.split(/\r?\n/)[0]).toBe('reopened|waiting_customer')
     expect(query("select count(*) from admin_actions_api.admin_action_audit where target_reference='10000000-0000-4000-8000-000000000058' and action_type in('support_admin_reply','support_ticket_closed','support_ticket_reopened');").output).toBe('4')
+  })
+  it('commits support lifecycle history atomically and keeps Telegram delivery single-sourced',()=>{
+    query("delete from public.customer_notification_outbox; delete from public.support_delivery_outbox; delete from public.support_ticket_messages; delete from public.support_tickets; insert into public.users(id,telegram_user_id,locale) values(2062,'9206201','en') on conflict(id) do update set telegram_user_id=excluded.telegram_user_id,locale=excluded.locale;")
+    query("insert into public.support_tickets(id,user_id,web_reference,category,status,locale,topic_thread_id,topic_state) values(1062,2062,'10000000-0000-4000-8000-000000000062','order','waiting_staff','en',562,'ready');")
+
+    query("alter table public.customer_notification_outbox add constraint test_support_reply_notification_failure check(event_type <> 'support_reply_received');")
+    expect(query("insert into public.support_ticket_messages(ticket_id,direction,source_reference,body) values(1062,'staff_to_customer','web:phase19rollback01','Synthetic rollback fixture');",true).status).not.toBe(0)
+    expect(query("select count(*) from public.support_ticket_messages where source_reference='web:phase19rollback01';").output).toBe('0')
+    query("alter table public.customer_notification_outbox drop constraint test_support_reply_notification_failure;")
+
+    query("insert into public.support_ticket_messages(ticket_id,direction,source_reference,body) values(1062,'staff_to_customer','web:phase19success001','Synthetic success fixture');")
+    expect(query("select event_type||'|'||status from public.customer_notification_outbox where dedupe_key=(select 'support_message:staff:'||id::text from public.support_ticket_messages where source_reference='web:phase19success001');").output).toBe('support_reply_received|not_applicable')
+
+    query("alter table public.customer_notification_outbox add constraint test_support_resolved_notification_failure check(event_type <> 'support_ticket_resolved');")
+    expect(query("update public.support_tickets set status='closed',closed_at=now() where id=1062;",true).status).not.toBe(0)
+    expect(query("select status from public.support_tickets where id=1062;").output).toBe('waiting_staff')
+    query("alter table public.customer_notification_outbox drop constraint test_support_resolved_notification_failure;")
+
+    query("update public.support_tickets set status='closed',closed_at=now() where id=1062;")
+    expect(query("select event_type||'|'||status from public.customer_notification_outbox where event_type='support_ticket_resolved' and payload::jsonb->>'ticketReference'='10000000-0000-4000-8000-000000000062';").output).toBe('support_ticket_resolved|not_applicable')
   })
   it('applies 0059 as a narrow, versioned Team & Roles authorization boundary',()=>{
     query("delete from admin_actions_api.admin_principal_history; delete from admin_actions_api.admin_principals; delete from admin_actions_api.admin_action_audit where action_type like 'admin_%';")

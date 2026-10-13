@@ -44,6 +44,9 @@ export function deriveNotificationRetryEligibility(facts: NotificationRetryFacts
 export function safeNotificationFailureCategory(lastError: unknown): string | null {
   if (lastError === null || lastError === undefined || lastError === '') return null
   if (lastError === 'delivery_failed') return 'Delivery failed'
+  if (lastError === 'delivery_retryable') return 'Retryable Telegram failure'
+  if (lastError === 'delivery_terminal') return 'Terminal Telegram failure'
+  if (lastError === 'delivery_ambiguous') return 'Ambiguous delivery — manual review required'
   return 'Unknown'
 }
 

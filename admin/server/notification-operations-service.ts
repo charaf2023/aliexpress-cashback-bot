@@ -9,10 +9,10 @@ import {
   safeNotificationFailureCategory,
 } from './notification-read-model'
 
-export const ADMIN_NOTIFICATION_STATUSES = ['pending', 'sending', 'sent', 'failed'] as const
+export const ADMIN_NOTIFICATION_STATUSES = ['pending', 'sending', 'sent', 'failed', 'manual_review', 'not_applicable'] as const
 export const ADMIN_NOTIFICATION_RETRY_FILTERS = ['eligible', 'ineligible'] as const
 export const ADMIN_NOTIFICATION_MANUAL_FILTERS = ['used', 'unused'] as const
-export const ADMIN_NOTIFICATION_FAILURE_FILTERS = ['delivery_failed', 'unknown'] as const
+export const ADMIN_NOTIFICATION_FAILURE_FILTERS = ['delivery_failed', 'delivery_retryable', 'delivery_terminal', 'delivery_ambiguous', 'unknown'] as const
 export const ADMIN_NOTIFICATION_STALE_FILTERS = ['true', 'false'] as const
 export const ADMIN_NOTIFICATION_ACKNOWLEDGEMENT_FILTERS = ['acknowledged', 'unacknowledged'] as const
 
@@ -171,7 +171,10 @@ export async function listOperationalNotifications(
           or (${manualRetry === 'unused'} and not coalesce(a.manual_retry_used, false)))
         and (${failureCategory === ''}
           or (${failureCategory === 'delivery_failed'} and n.last_error = 'delivery_failed')
-          or (${failureCategory === 'unknown'} and n.last_error is not null and n.last_error <> 'delivery_failed'))
+          or (${failureCategory === 'delivery_retryable'} and n.last_error = 'delivery_retryable')
+          or (${failureCategory === 'delivery_terminal'} and n.last_error = 'delivery_terminal')
+          or (${failureCategory === 'delivery_ambiguous'} and n.last_error = 'delivery_ambiguous')
+          or (${failureCategory === 'unknown'} and n.last_error is not null and n.last_error not in ('delivery_failed','delivery_retryable','delivery_terminal','delivery_ambiguous')))
         and (${stale === ''}
           or (${stale === 'true'} and n.status = 'sending' and n.locked_at < now() - interval '10 minutes')
           or (${stale === 'false'} and not (n.status = 'sending' and n.locked_at < now() - interval '10 minutes')))

@@ -1,8 +1,13 @@
 import { t, type CustomerLocale } from '../i18n/customer'
 import { formatUsdForDisplay } from '../cashback/balance'
 import type { TelegramInlineKeyboardMarkup } from '../telegram/types'
+import {
+  parseCustomerNotification,
+  renderCustomerNotification,
+  type CustomerNotificationPayload,
+} from './catalog'
 
-export type CustomerNotification =
+export type CustomerNotification = CustomerNotificationPayload
   | { kind: 'order_detected'; orderSuffix: string; amount?: string }
   | { kind: 'settled'; orderSuffix: string; amount: string }
   | { kind: 'available'; orderSuffix: string; amount: string; partial?: boolean }
@@ -41,6 +46,18 @@ function withdrawalKeyboard(locale: CustomerLocale): TelegramInlineKeyboardMarku
 }
 
 export function renderNotification(payload: CustomerNotification, locale: CustomerLocale = 'ar'): { text: string; replyMarkup: TelegramInlineKeyboardMarkup } {
+  if (!['settled', 'available', 'expired', 'invalid', 'withdrawal_replacement_requested'].includes(payload.kind)) {
+    const parsed = parseCustomerNotification(payload.kind, payload)
+    if (!parsed) throw new Error('notification_payload_invalid')
+    const rendered = renderCustomerNotification(parsed, locale)
+    const replacementRequestId = 'replacementRequestId' in parsed.payload ? parsed.payload.replacementRequestId : undefined
+    const replyMarkup = parsed.eventType === 'payout_destination_replacement_required' && replacementRequestId
+      ? { inline_keyboard: [[{ text: t(locale, 'notification.choose_replacement'), callback_data: `replace:start:${replacementRequestId}` }], [{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementRequestId}` }]] }
+      : parsed.eventType === 'cashback_available' ? availableKeyboard(locale)
+        : parsed.eventType.startsWith('order_') || parsed.eventType.startsWith('cashback_') ? ordersKeyboard(locale)
+          : withdrawalKeyboard(locale)
+    return { text: `${rendered.title}\n\n${rendered.body}`, replyMarkup }
+  }
   if (payload.kind === 'order_detected') {
     const amount = payload.amount ? t(locale, 'notification.amount_pending', { amount: usd(payload.amount) }) : ''
     return { text: t(locale, 'notification.order_detected', { order: payload.orderSuffix, amount }), replyMarkup: ordersKeyboard(locale) }
@@ -50,6 +67,7 @@ export function renderNotification(payload: CustomerNotification, locale: Custom
   if (payload.kind === 'expired') return { text: t(locale, 'notification.expired', { order: payload.orderSuffix }), replyMarkup: ordersKeyboard(locale) }
   if (payload.kind === 'invalid') return { text: t(locale, 'notification.invalid', { order: payload.orderSuffix }), replyMarkup: ordersKeyboard(locale) }
   if (payload.kind === 'withdrawal_replacement_requested') return { text: t(locale, 'notification.replacement', { amount: usd(payload.amount) }), replyMarkup: { inline_keyboard: [[{ text: t(locale, 'notification.choose_replacement'), callback_data: `replace:start:${payload.replacementRequestId}` }], [{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${payload.replacementRequestId}` }]] } }
+  if (payload.kind !== 'withdrawal_paid' && payload.kind !== 'withdrawal_failed' && payload.kind !== 'withdrawal_rejected') throw new Error('notification_payload_invalid')
   const key = payload.kind === 'withdrawal_paid' ? 'notification.withdrawal_paid' : payload.kind === 'withdrawal_failed' ? 'notification.withdrawal_failed' : 'notification.withdrawal_rejected'
   return { text: t(locale, key, { amount: usd(payload.amount), method: payload.method ? `\n${payload.method}` : '' }), replyMarkup: withdrawalKeyboard(locale) }
   /* Legacy renderer retained temporarily below while Phase 3J.1A snapshots are updated.

@@ -24,6 +24,13 @@
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
+.customer-notification-list { display: grid; gap: 1rem; }
+.customer-notification { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: start; gap: 1rem; padding: 1.1rem; }
+.customer-notification > .app-icon { width: 1.5rem; color: var(--cashly-green, #52f29a); }
+.customer-notification h2 { margin: 0 0 .35rem; font-size: 1rem; }
+.customer-notification p { margin: 0 0 .45rem; }
+.customer-notification time { color: var(--muted, #9ca3af); font-size: .82rem; }
+@media (max-width: 700px) { .customer-notification { grid-template-columns: auto minmax(0,1fr); } .customer-notification > a { grid-column: 2; justify-self: start; } }
 
 [dir="rtl"] { font-family: "Alexandria", "Noto Sans Arabic", Tahoma, sans-serif; }
 * { box-sizing: border-box; }

@@ -243,9 +243,10 @@ async function readNotificationEvidence(env:AdminReadEnv):Promise<LiveEvidence[]
   const result=await db.execute<Record<string,unknown>>(sql`
     select n.id::text key,'notifications' category,
       case when n.status='sending' and n.locked_at<=clock_timestamp()-interval '10 minutes' then 'notification_stale_lock'
+        when n.status='manual_review' then 'notification_manual_review'
         when n.status='failed' and n.attempt_count>=${EXCEPTION_THRESHOLDS.notificationRetryCeiling} then 'notification_retry_exhausted'
         when n.status='failed' then 'notification_failed_unacknowledged' else 'notification_pending_overdue' end finding_code,
-      case when n.status='failed' then 'urgent' else 'attention' end severity,'notification' entity_type,n.id::text reference,
+      case when n.status in ('failed','manual_review') then 'urgent' else 'attention' end severity,'notification' entity_type,n.id::text reference,
       'Notification' reference_label,n.status current_state,
       case when n.status='sending' then coalesce(n.locked_at,n.created_at) else n.created_at end stuck_since,
       coalesce(n.locked_at,n.available_at,n.created_at) last_activity_at,'support' assigned_domain,
@@ -256,6 +257,7 @@ async function readNotificationEvidence(env:AdminReadEnv):Promise<LiveEvidence[]
     left join admin_actions_api.notification_acknowledgements_safe ack on ack.notification_id=n.id
     where (n.status='pending' and n.created_at<=clock_timestamp()-interval '1 hour')
       or (n.status='sending' and n.locked_at<=clock_timestamp()-interval '10 minutes')
+      or n.status='manual_review'
       or (n.status='failed' and ack.notification_id is null)
     order by stuck_since asc,n.id asc limit ${SOURCE_LIMIT}
   `)

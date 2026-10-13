@@ -8,6 +8,7 @@ import type {
   CustomerOrderResponseItem,
   CustomerOrdersResponse,
   CustomerOrderStatus,
+  CustomerNotificationInboxResponse,
   CustomerSupportDetailResponse,
   CustomerSupportListResponse,
   CustomerWithdrawalsResponse,
@@ -20,7 +21,7 @@ import {
   destinationCountryName,
 } from '../../src/countries/catalog'
 
-export const customerAppRoutes = ['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'] as const
+export const customerAppRoutes = ['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account'] as const
 export type CustomerAppRoute = typeof customerAppRoutes[number] | `/app/orders/${string}` | `/app/support/${string}`
 export const countryOnboardingRoute = '/auth/onboarding/country'
 
@@ -64,7 +65,7 @@ export function formatCustomerUsd(value: string): string {
   return `$${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`
 }
 
-const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'shop' | 'support' | 'logout' | 'menu' | 'google' | 'telegram') => {
+const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'shop' | 'support' | 'notifications' | 'logout' | 'menu' | 'google' | 'telegram') => {
   const paths = {
     home: '<path d="M3 11.5 12 4l9 7.5v8a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
     orders: '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2z"/><path d="M8 8h8M8 12h8"/>',
@@ -73,6 +74,7 @@ const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' |
     account: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
     shop: '<path d="M4 8h16l-1 13H5zM8 8a4 4 0 0 1 8 0"/>',
     support: '<path d="M4 5h16v12H8l-4 4z"/><path d="M8 9h8M8 13h5"/>',
+    notifications: '<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/>',
     logout: '<path d="M10 5H5v14h5M14 8l4 4-4 4m4-4H9"/>',
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
     google: '<path d="M21 12.2c0-.7-.1-1.4-.2-2H12v3.7h5.1a4.4 4.4 0 0 1-1.9 2.9v2.4h3.1c1.8-1.7 2.7-4.1 2.7-7Z"/><path d="M12 21c2.5 0 4.7-.8 6.3-2.2l-3.1-2.4c-.9.6-2 .9-3.2.9-2.4 0-4.5-1.6-5.2-3.8H3.6v2.5A9.5 9.5 0 0 0 12 21Z"/><path d="M6.8 13.5a5.7 5.7 0 0 1 0-3V8H3.6a9.5 9.5 0 0 0 0 8l3.2-2.5Z"/><path d="M12 6.7c1.4 0 2.6.5 3.6 1.4l2.7-2.7A9 9 0 0 0 3.6 8l3.2 2.5A5.5 5.5 0 0 1 12 6.7Z"/>',
@@ -84,7 +86,7 @@ const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' |
 function navigation(locale: PublicLocale, active: CustomerAppRoute): string {
   const links: Array<[CustomerAppRoute, CustomerAppTextKey, Parameters<typeof icon>[0]]> = [
     ['/app', 'dashboard', 'home'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders/add', 'addOrder', 'orders'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
-    ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
+    ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/notifications', 'notifications', 'notifications'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
   ]
   return links.map(([href, key, iconName]) => {
     const selected = active === href
@@ -297,6 +299,12 @@ function renderSupportDetail(locale: PublicLocale, data: CustomerSupportDetailRe
   return `${heading}<section class="customer-conversation customer-neon-card" data-support-live data-reference="${escapeHtml(data.ticket.reference)}"><div class="customer-messages">${messages}</div><button class="customer-button customer-button--ghost customer-new-messages" data-support-new hidden>${appText(locale, 'newMessages')}</button>${reply}<div data-support-result aria-live="polite"></div></section>`
 }
 
+function renderNotifications(locale: PublicLocale, data: CustomerNotificationInboxResponse): string {
+  const items = data.items.length ? `<div class="customer-notification-list">${data.items.map((item) => `<article class="customer-notification customer-neon-card customer-notification--${escapeHtml(item.eventType)}">${icon('notifications')}<div><h2>${escapeHtml(item.title)}</h2><p>${escapeHtml(item.body).replace(/\n/g, '<br>')}</p><time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(new Date(item.createdAt).toLocaleString(locale))}</time></div><a class="customer-button customer-button--ghost" href="${escapeHtml(item.ctaPath)}">${appText(locale, 'view')}</a></article>`).join('')}</div>` : `<div class="customer-empty customer-neon-card">${icon('notifications')}<h2>${appText(locale, 'emptyNotifications')}</h2></div>`
+  const pagination = data.totalPages > 1 ? `<nav class="customer-pagination" aria-label="${appText(locale, 'notifications')}"><a class="customer-button customer-button--ghost${data.page <= 1 ? ' is-disabled' : ''}" href="/app/notifications?page=${data.page - 1}"${data.page <= 1 ? ' aria-disabled="true"' : ''}>${appText(locale, 'previous')}</a><span>${appText(locale, 'page')} ${data.page} ${appText(locale, 'of')} ${data.totalPages}</span><a class="customer-button customer-button--ghost${data.page >= data.totalPages ? ' is-disabled' : ''}" href="/app/notifications?page=${data.page + 1}"${data.page >= data.totalPages ? ' aria-disabled="true"' : ''}>${appText(locale, 'next')}</a></nav>` : ''
+  return `${pageHeading(appText(locale, 'notificationsTitle'), appText(locale, 'notificationsIntro'))}${items}${pagination}`
+}
+
 function renderError(locale: PublicLocale, route: CustomerAppRoute, message: CustomerAppTextKey = 'loadError'): string {
   return shell(locale, route, `<div class="customer-error customer-neon-card" role="alert"><h1>${appText(locale, message)}</h1><button class="customer-button customer-button--primary" type="button" data-customer-retry>${appText(locale, 'retry')}</button></div>`)
 }
@@ -324,6 +332,7 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
   }
   if (route === '/app/withdrawals') return { locale, items: [], options: { availableUsd: '0', minimumUsd: '5.00', canRequest: false, remainingUsd: '5.00', methods: [] }, replacements: { requests: [], methods: [] } }
   if (route === '/app/support') return { items: [] }
+  if (route === '/app/notifications') return { items: [], page: 1, totalPages: 1, total: 0 }
   if (route.startsWith('/app/support/')) return { ticket: { reference: route.split('/').at(-1)!, category: 'order', status: 'waiting_staff', createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() }, messages: [] }
   if (route.startsWith('/app/orders/')) return { merchant: 'AliExpress', reference: '••••0000', date: '—', status: 'processing', items: [], summary: {} }
   return { locale, counts: { trackedOrderCount: 0, withdrawalCount: 0 }, cashback: zeroBalance(), destination: { code: 'DZ', confirmed: true } }
@@ -338,6 +347,7 @@ function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown
   if (route === '/app/cashback') return renderCashback(locale, data as CustomerCashbackResponse)
   if (route === '/app/withdrawals') return renderWithdrawals(locale, data as CustomerWithdrawalsResponse)
   if (route === '/app/support') return renderSupport(locale, data as CustomerSupportListResponse)
+  if (route === '/app/notifications') return renderNotifications(locale, data as CustomerNotificationInboxResponse)
   if (route.startsWith('/app/support/')) return renderSupportDetail(locale, data as CustomerSupportDetailResponse)
   return renderAccount(locale, data as CustomerAccountResponse)
 }
@@ -357,7 +367,7 @@ function endpointFor(route: CustomerAppRoute): string {
   if (route === '/app/orders/add') return '/api/customer/account'
   if (route.startsWith('/app/orders/')) return `/api/customer/orders/${encodeURIComponent(route.slice('/app/orders/'.length))}`
   if (route.startsWith('/app/support/')) return `/api/customer/support/${encodeURIComponent(route.slice('/app/support/'.length))}`
-  const page = route === '/app/orders' ? new URLSearchParams(location.search).get('page') : null
+  const page = route === '/app/orders' || route === '/app/notifications' ? new URLSearchParams(location.search).get('page') : null
   return `/api/customer/${route.slice('/app/'.length)}${page ? `?page=${encodeURIComponent(page)}` : ''}`
 }
 

@@ -3,9 +3,9 @@ import { renderNotification } from './render'
 
 describe('localized customer notifications', () => {
   it.each([
-    ['ar', 'تم العثور على الطلب'],
-    ['en', 'Order found'],
-    ['fr', 'Commande trouvée'],
+    ['ar', 'تم اكتشاف الطلب'],
+    ['en', 'Order detected'],
+    ['fr', 'Commande détectée'],
   ] as const)('renders order notifications in %s', (locale, phrase) => {
     const rendered = renderNotification({ kind: 'order_detected', orderSuffix: '1234', amount: '2.41' }, locale)
     expect(rendered.text).toContain(phrase)

@@ -14,6 +14,10 @@ import {
   type CustomerHistoryEnv,
 } from '../history/service'
 import type { CustomerLocale } from '../i18n/customer'
+import { createDatabase } from '../db/client'
+import { customerNotificationOutbox } from '../db/schema'
+import { desc, eq, sql } from 'drizzle-orm'
+import { parseCustomerNotification, renderCustomerNotification } from '../notifications/catalog'
 import { getCustomerDestination } from '../countries/service'
 import type {
   CustomerOrderHistoryItem,
@@ -98,6 +102,13 @@ export interface CustomerWebServiceDependencies {
     env: CustomerWebEnv,
     locale: CustomerLocale,
   ): Promise<CustomerWithdrawalHistoryItem[]>
+  getNotifications?(
+    userId: number,
+    locale: CustomerLocale,
+    page: number,
+    env: CustomerWebEnv,
+    limit: number,
+  ): ReturnType<typeof getCustomerWebNotifications>
 }
 
 const defaultDependencies: CustomerWebServiceDependencies = {
@@ -107,6 +118,47 @@ const defaultDependencies: CustomerWebServiceDependencies = {
   getEstimatedEarnings: getCustomerEstimatedEarnings,
   getOrders: listCustomerOrdersPage,
   getWithdrawals: listCustomerWithdrawals,
+  getNotifications: getCustomerWebNotifications,
+}
+
+export interface CustomerWebNotification {
+  eventType: string
+  title: string
+  body: string
+  createdAt: string
+  ctaPath: string
+  amount: string | null
+  currency: string | null
+}
+
+export async function getCustomerWebNotifications(
+  userId: number,
+  locale: CustomerLocale,
+  page: number,
+  env: CustomerWebEnv,
+  limit = 20,
+): Promise<{ items: CustomerWebNotification[]; page: number; totalPages: number; total: number }> {
+  const safePage = Math.min(Math.max(page, 1), 1000)
+  const safeLimit = Math.min(Math.max(limit, 1), 25)
+  const db = createDatabase(env)
+  const [rows, totals] = await Promise.all([
+    db.select({ eventType: customerNotificationOutbox.eventType, payload: customerNotificationOutbox.payload, createdAt: customerNotificationOutbox.createdAt })
+      .from(customerNotificationOutbox).where(eq(customerNotificationOutbox.userId, userId))
+      .orderBy(desc(customerNotificationOutbox.createdAt), desc(customerNotificationOutbox.id))
+      .limit(safeLimit).offset((safePage - 1) * safeLimit),
+    db.select({ count: sql<number>`count(*)::int` }).from(customerNotificationOutbox)
+      .where(eq(customerNotificationOutbox.userId, userId)),
+  ])
+  const items = rows.flatMap((row) => {
+    const parsed = parseCustomerNotification(row.eventType, row.payload)
+    if (!parsed) return []
+    const rendered = renderCustomerNotification(parsed, locale)
+    return [{ eventType: parsed.eventType, title: rendered.title, body: rendered.body,
+      createdAt: row.createdAt.toISOString(), ctaPath: rendered.ctaPath,
+      amount: rendered.amount, currency: rendered.currency }]
+  })
+  const total = totals[0]?.count ?? 0
+  return { items, page: safePage, totalPages: Math.max(1, Math.ceil(total / safeLimit)), total }
 }
 
 function decimalParts(value: string): [bigint, number] {

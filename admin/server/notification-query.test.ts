@@ -32,4 +32,9 @@ describe('notification operational filters', () => {
     expect(parsed).not.toHaveProperty('destination')
     expect(parsed).not.toHaveProperty('telegramUserId')
   })
+
+  it('accepts manual-review and not-applicable lifecycle delivery states',()=>{
+    expect(parseNotificationPageInput(new URL('https://admin.test/?status=manual_review'))?.status).toBe('manual_review')
+    expect(parseNotificationPageInput(new URL('https://admin.test/?status=not_applicable'))?.status).toBe('not_applicable')
+  })
 })

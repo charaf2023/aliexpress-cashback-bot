@@ -11,12 +11,12 @@ describe('Phase 18 read-only safety',()=>{
     for(const code of ['support_waiting_staff_overdue','support_delivery_stuck','support_delivery_failed','support_delivery_manual_review'])expect(support).toContain(code)
     expect(service).not.toMatch(/\b(update|insert|delete|grant|revoke|alter)\s+(public\.)?(cashback_items|funding_batches|withdrawal_requests|withdrawal_payout_allocations)\b/i)
   })
-  it('exposes GET only and does not add migration 0062',()=>{
+  it('exposes GET only and does not add a Phase 18 mutation or migration 0063',()=>{
     expect(worker).toContain("app.get('/api/admin/exceptions'")
     expect(worker).not.toMatch(/app\.(post|patch|delete)\('\/api\/admin\/exceptions/)
     const migrations=readdirSync(new URL('../../drizzle/',import.meta.url)).filter(name=>/^\d{4}_.+\.sql$/.test(name))
-    expect(migrations).toHaveLength(61)
-    expect(migrations.some(name=>name.startsWith('0062_'))).toBe(false)
+    expect(migrations).toHaveLength(62)
+    expect(migrations.some(name=>name.startsWith('0063_'))).toBe(false)
   })
   it('keeps exactly the three existing cron expressions',()=>{
     const config=readFileSync(new URL('../../wrangler.jsonc',import.meta.url),'utf8')

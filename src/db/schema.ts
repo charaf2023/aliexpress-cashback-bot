@@ -788,6 +788,7 @@ export const customerNotificationOutbox = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    check('customer_notification_outbox_status_valid', sql`${table.status} in ('pending','sending','sent','failed','manual_review','not_applicable')`),
     index('customer_notification_outbox_status_available_idx').on(table.status, table.availableAt),
     index('customer_notification_outbox_user_id_idx').on(table.userId),
   ],

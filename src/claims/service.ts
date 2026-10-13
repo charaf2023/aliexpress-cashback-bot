@@ -2,9 +2,6 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { affiliateOrders, cashbackClaims } from '../db/schema'
 import {
-  enqueueOrderExpiredNotification,
-} from '../notifications/service'
-import {
   reconcileStoredParentOrder,
   type OrderReconciliationEnv,
 } from '../orders/reconciliation'
@@ -407,7 +404,6 @@ export async function resolveAwaitingClaims(
         .returning({ id: cashbackClaims.id })
       if (!updatedClaim) continue
       result.movedToExpiredUnverified += 1
-      await enqueueOrderExpiredNotification(claim.id, env)
     } else {
       result.remainedAwaitingOrder += 1
     }

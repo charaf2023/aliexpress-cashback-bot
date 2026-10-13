@@ -25,7 +25,7 @@ const zeroBalance = {
 
 describe('Cashly authenticated customer web app', () => {
   it('covers every authenticated route and preserves Arabic RTL by default', () => {
-    expect(customerAppRoutes).toEqual(['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/support', '/app/account'])
+    expect(customerAppRoutes).toEqual(['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account'])
     expect(normalizeCustomerAppRoute('/app/unknown')).toBe('/app')
     const html = renderCustomerAppPage('/app', 'ar', {
       locale: 'ar', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
@@ -46,6 +46,14 @@ describe('Cashly authenticated customer web app', () => {
     expect(renderCustomerLogin('fr', true)).toContain('Continuer avec Google')
     expect(renderCustomerLogin('fr', true)).toContain('Continuer avec Telegram')
     expect(renderCustomerLogin('en')).toContain('aria-disabled="true"')
+  })
+
+  it('renders passive RTL notification history without delivery internals', () => {
+    const html=renderCustomerAppPage('/app/notifications','ar',{items:[{eventType:'cashback_available',title:'الكاش باك متاح',body:'أصبح الكاش باك متاحًا للسحب الآن.\n0.075 USD',createdAt:'2026-10-13T12:00:00.000Z',ctaPath:'/app/cashback',amount:'0.075',currency:'USD'}],page:1,totalPages:1,total:1})
+    expect(html).toContain('lang="ar" dir="rtl"')
+    expect(html).toContain('0.075 USD')
+    expect(html).toContain('href="/app/cashback"')
+    expect(html).not.toMatch(/telegram|attempt_count|dedupe_key|last_error|payout_destination/i)
   })
 
   it('makes the existing-account versus new-account decision unmistakable in every locale', () => {
