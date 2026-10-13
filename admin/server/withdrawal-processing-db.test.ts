@@ -55,6 +55,8 @@ let runtimeRoleBootstrapRequired = false
 let runtimeRoleUpgradeApplied = false
 let crossProviderIdentityUpgradeApplied = false
 let identityDefinerOwnershipRepairApplied = false
+let reconciliationCenterUpgradeApplied = false
+let reconciliationCenterRollbackVerified = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -242,6 +244,39 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
         const after=query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api' and pg_get_userbyid(p.proowner)='admin_action_executor';").output
         identityDefinerOwnershipRepairApplied=before==='7'&&after==='7'
+      }else if(entry.tag==='0061_financial_reconciliation_center'){
+        query(`insert into public.users(id,telegram_user_id) values(910061,'SYNTHETIC-PHASE17-UPGRADE');
+          insert into public.cashback_claims(id,order_id,user_id,status) values(910061,'SYNTHETIC-PHASE17-ORDER',910061,'pending');
+          insert into public.affiliate_orders(sub_order_id,order_id,order_status,settled_currency,estimated_finished_commission)
+            values('SYNTHETIC-PHASE17-SUB','SYNTHETIC-PHASE17-ORDER','Completed Settlement','USD',10);
+          insert into public.cashback_items(id,claim_id,sub_order_id,state,customer_share_bps,source_currency,source_commission,cashback_amount)
+            values(910061,910061,'SYNTHETIC-PHASE17-SUB','available',3000,'USD',10,3);
+          insert into order_reconciliation_api.order_financial_reconciliation_conflicts(
+            claim_id,parent_order_id,sub_order_id,cashback_item_id,customer_id,conflict_type,provider_status,cashback_state,
+            committed_cashback_amount,committed_currency,committed_source_commission,provider_source_commission,
+            provider_cashback_equivalent,provider_currency,first_detection_source,last_detection_source,review_status,
+            first_detected_at,last_observed_at)
+          values(910061,'SYNTHETIC-PHASE17-ORDER','SYNTHETIC-PHASE17-SUB',910061,910061,
+            'provider_invalid_after_funding','Invalid','available',3,'USD',10,0,0,'USD','scheduled','manual_future','open',
+            now()-interval '2 hours',now()-interval '1 hour');
+          select result_code from admin_actions_api.review_order_financial_reconciliation_conflict(
+            1,'resolve_external','synthetic-phase17-actor','synthetic@example.invalid','finance','synthetic-phase17-request',
+            'synthetic-phase17-key-0001','Synthetic migration backfill verification');`)
+        const migration=readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8')
+        const forced=query(`begin; ${migration}\nselect 1/0; commit;`,true)
+        reconciliationCenterRollbackVerified=forced.status!==0
+          && query("select (to_regclass('order_reconciliation_api.financial_reconciliation_current_findings') is null)::text;").output==='true'
+          && query("select count(*) from information_schema.columns where table_schema='order_reconciliation_api' and table_name='order_financial_reconciliation_conflicts' and column_name='finding_code';").output==='0'
+          && query("select count(*) from order_reconciliation_api.order_financial_reconciliation_conflicts;").output==='1'
+        query(migration)
+        reconciliationCenterUpgradeApplied=
+          query("select finding_code||'|'||category||'|'||status||'|'||resolution_kind from order_reconciliation_api.order_financial_reconciliation_conflicts where cashback_item_id=910061;").output
+            ==='provider_invalid_after_funding|provider_order|resolved|external_verified'
+          && query("select review_action||'|'||resulting_status||'|'||resolution_kind from order_reconciliation_api.order_financial_reconciliation_reviews where finding_id=1;").output
+            ==='external_verified|resolved|external_verified'
+          && query("select cashback_amount::text||'|'||source_commission::text||'|'||state from public.cashback_items where id=910061;").output
+            ==='3|10|available'
+          && query("select (to_regclass('order_reconciliation_api.financial_reconciliation_current_findings') is not null)::text;").output==='true'
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -264,6 +299,10 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select pg_get_userbyid(proowner)||'|'||prosecdef::text||'|'||array_to_string(proconfig,',') from pg_proc where oid='cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)'::regprocedure;").output).toBe('admin_action_executor|true|search_path=pg_catalog, public, admin_actions_api')
     expect(query("select has_function_privilege('public','cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)','EXECUTE')::text;").output).toBe('false')
     expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.create_withdrawal_request(integer,jsonb,jsonb,numeric,text,bigint)','EXECUTE')::text;").output).toBe('true')
+  })
+  it('upgrades legacy reconciliation history atomically without rewriting financial source rows',()=>{
+    expect(reconciliationCenterRollbackVerified).toBe(true)
+    expect(reconciliationCenterUpgradeApplied).toBe(true)
   })
   it('applies 0054 with narrow, fixed-path identity authority and no direct runtime identity DML',()=>{
     expect(crossProviderIdentityUpgradeApplied).toBe(true)

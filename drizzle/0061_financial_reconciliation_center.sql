@@ -1,6 +1,10 @@
 -- Phase 17: one canonical, metadata-only financial reconciliation queue.
 -- Financial source rows are read but are never updated by this migration's functions.
 
+-- Migration 0039 transferred the durable reconciliation tables to this
+-- non-login owner. Reacquire its authority only for this transaction.
+GRANT order_reconciliation_data_owner TO neondb_owner;
+
 DROP VIEW IF EXISTS order_reconciliation_api.order_financial_reconciliation_audit_safe;
 DROP VIEW IF EXISTS order_reconciliation_api.order_financial_reconciliation_reviews_safe;
 DROP VIEW IF EXISTS order_reconciliation_api.order_financial_reconciliation_conflicts_safe;
@@ -720,3 +724,5 @@ REVOKE ALL ON order_reconciliation_api.order_financial_reconciliation_conflicts,
   FROM PUBLIC,admin_actions,admin_readonly,bot_replacement_actions,cashly_runtime;
 GRANT SELECT,INSERT,UPDATE ON order_reconciliation_api.order_financial_reconciliation_conflicts TO admin_action_executor;
 GRANT SELECT,INSERT ON order_reconciliation_api.order_financial_reconciliation_reviews TO admin_action_executor;
+
+REVOKE order_reconciliation_data_owner FROM neondb_owner;

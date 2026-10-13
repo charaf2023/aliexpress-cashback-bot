@@ -57,6 +57,14 @@ describe('financial reconciliation queue safety boundary',()=>{
     expect(center).toMatch(/REVOKE ALL ON FUNCTION admin_actions_api\.review_financial_reconciliation_finding[\s\S]+FROM PUBLIC,admin_readonly,bot_replacement_actions/)
     expect(worker).toContain("hasCapability(actor,'financial_reconciliation_view')")
   })
+  it('temporarily reacquires and then revokes the dedicated reconciliation owner role',()=>{
+    const grant='GRANT order_reconciliation_data_owner TO neondb_owner;'
+    const revoke='REVOKE order_reconciliation_data_owner FROM neondb_owner;'
+    expect(center).toContain(grant)
+    expect(center).toContain(revoke)
+    expect(center.indexOf(grant)).toBeLessThan(center.indexOf('ALTER TABLE order_reconciliation_api.order_financial_reconciliation_conflicts'))
+    expect(center.lastIndexOf(revoke)).toBeGreaterThan(center.lastIndexOf('GRANT SELECT,INSERT ON order_reconciliation_api.order_financial_reconciliation_reviews'))
+  })
   it('covers the approved finding families from one canonical read model',()=>{
     for(const code of [
       'provider_invalid_after_funding','commission_reduced_after_funding','settlement_currency_changed_after_funding',
