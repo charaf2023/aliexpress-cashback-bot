@@ -16,6 +16,12 @@ export type CustomerNotification = CustomerNotificationPayload
   | { kind: 'withdrawal_replacement_requested'; amount: string; replacementRequestId: number }
   | { kind: 'withdrawal_paid' | 'withdrawal_failed' | 'withdrawal_rejected'; amount: string; method?: string }
 
+export function renderLifecycleNotification(eventType: string, payload: unknown, locale: CustomerLocale = 'ar') {
+  const parsed = parseCustomerNotification(eventType, payload)
+  if (!parsed) return null
+  return { eventType: parsed.eventType, ...renderCustomerNotification(parsed, locale) }
+}
+
 const nav = {
   orders: 'nav:orders', balance: 'nav:balance', withdraw: 'nav:withdraw',
 } as const

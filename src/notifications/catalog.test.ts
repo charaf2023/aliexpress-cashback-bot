@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   assertCompleteNotificationCatalog,
+  CUSTOMER_NOTIFICATION_CATALOG,
   CUSTOMER_NOTIFICATION_EVENT_TYPES,
   parseCustomerNotification,
   renderCustomerNotification,
@@ -10,6 +11,17 @@ describe('customer lifecycle notification catalog', () => {
   it('has Arabic, English, and French semantics for every canonical event', () => {
     expect(assertCompleteNotificationCatalog()).toBe(true)
     expect(CUSTOMER_NOTIFICATION_EVENT_TYPES).toHaveLength(13)
+  })
+
+  it('defines payload, money, CTA, Telegram, and alias policy for every event', () => {
+    expect(Object.keys(CUSTOMER_NOTIFICATION_CATALOG)).toEqual([...CUSTOMER_NOTIFICATION_EVENT_TYPES])
+    expect(CUSTOMER_NOTIFICATION_CATALOG.cashback_settled).toMatchObject({
+      amount: 'required', currency: 'required', ctaDestination: 'cashback', telegramEligible: true,
+      compatibilityAliases: ['order_settled'],
+    })
+    expect(CUSTOMER_NOTIFICATION_CATALOG.support_reply_received.amount).toBe('prohibited')
+    expect(CUSTOMER_NOTIFICATION_CATALOG.support_reply_received.telegramEligible).toBe(false)
+    expect(CUSTOMER_NOTIFICATION_CATALOG.support_ticket_resolved.telegramEligible).toBe(true)
   })
 
   it('accepts exact decimal strings and preserves currency without arithmetic', () => {

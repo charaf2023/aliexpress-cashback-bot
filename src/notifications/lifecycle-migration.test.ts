@@ -13,8 +13,11 @@ describe('Phase 19 lifecycle notification migration safety',()=>{
 
   it('supports safe delivery states and routes missing Telegram identities without failure',()=>{
     expect(migration).toContain("'manual_review','not_applicable'")
+    expect(migration).toContain('GRANT CREATE ON SCHEMA public TO admin_action_executor')
+    expect(migration).toContain('REVOKE CREATE ON SCHEMA public FROM admin_action_executor')
+    expect(migration).toContain("'cashback_cancelled:claim:'||c.id::text")
     expect(migration).toMatch(/telegram_user_id IS NULL[\s\S]+status IN \('pending','sending'\)/)
-    expect(migration).toMatch(/NEW\.event_type IN \('support_reply_received','support_ticket_resolved'\)/)
+    expect(migration).toContain("NEW.event_type='support_reply_received'")
   })
 
   it('attaches required enqueueing to authoritative transactional state boundaries',()=>{

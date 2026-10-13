@@ -1,10 +1,7 @@
 import { eq, or, sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import {
-  cashbackClaims,
-  cashbackItems,
   customerNotificationOutbox,
-  fundingBatchItems,
   users,
 } from '../db/schema'
 import { createTelegramClient, TelegramClientError, type TelegramEnv } from '../telegram/client'
@@ -40,131 +37,6 @@ export async function enqueueNotificationForTelegramUser(
   const db = createDatabase(env)
   const [user] = await db.select({ id: users.id }).from(users).where(eq(users.telegramUserId, telegramUserId)).limit(1)
   return user ? enqueueCustomerNotification({ ...input, userId: user.id }, env) : false
-}
-
-function orderSuffix(orderId: string): string {
-  return orderId.slice(-4)
-}
-
-async function claimNotificationContext(claimId: number, env: DatabaseEnv) {
-  const db = createDatabase(env)
-  const [claim] = await db
-    .select({
-      claimId: cashbackClaims.id,
-      userId: cashbackClaims.userId,
-      orderId: cashbackClaims.orderId,
-    })
-    .from(cashbackClaims)
-    .where(eq(cashbackClaims.id, claimId))
-    .limit(1)
-  return claim ?? null
-}
-
-export async function enqueueOrderDetectedNotification(
-  claimId: number,
-  env: DatabaseEnv,
-): Promise<boolean> {
-  const claim = await claimNotificationContext(claimId, env)
-  if (!claim) return false
-  const db = createDatabase(env)
-  const [pending] = await db
-    .select({ amount: sql<string>`coalesce(sum(${cashbackItems.cashbackAmount}), 0)::text` })
-    .from(cashbackItems)
-    .where(eq(cashbackItems.claimId, claimId))
-  const amount = pending?.amount && pending.amount !== '0' ? pending.amount : undefined
-  return enqueueCustomerNotification({
-    userId: claim.userId,
-    eventType: 'order_detected',
-    dedupeKey: `order_detected:${claimId}`,
-    payload: { kind: 'order_detected', orderSuffix: orderSuffix(claim.orderId), ...(amount ? { amount } : {}) },
-  }, env)
-}
-
-export async function enqueueOrderSettlementNotification(
-  claimId: number,
-  env: DatabaseEnv,
-): Promise<boolean> {
-  const claim = await claimNotificationContext(claimId, env)
-  if (!claim) return false
-  const db = createDatabase(env)
-  const [row] = await db
-    .select({
-      amount: sql<string>`coalesce(sum(${cashbackItems.cashbackAmount}) filter (where ${cashbackItems.state} = 'settled_waiting_withdrawal'), 0)::text`,
-      count: sql<number>`count(*)::int`,
-      pending: sql<number>`count(*) filter (where ${cashbackItems.state} = 'pending')::int`,
-    })
-    .from(cashbackItems)
-    .where(eq(cashbackItems.claimId, claimId))
-  if (!row || row.count < 1 || row.amount === '0' || row.pending > 0) return false
-  return enqueueCustomerNotification({
-    userId: claim.userId,
-    eventType: 'order_settled',
-    dedupeKey: `order_settled:${claimId}`,
-    payload: { kind: 'settled', orderSuffix: orderSuffix(claim.orderId), amount: row.amount },
-  }, env)
-}
-
-export async function enqueueOrderAvailableNotification(
-  claimId: number,
-  fundingBatchId: number,
-  env: DatabaseEnv,
-): Promise<boolean> {
-  const claim = await claimNotificationContext(claimId, env)
-  if (!claim) return false
-  const db = createDatabase(env)
-  const [row] = await db
-    .select({
-      amount: sql<string>`coalesce(sum(${cashbackItems.cashbackAmount}), 0)::text`,
-      count: sql<number>`count(*)::int`,
-    })
-    .from(cashbackItems)
-    .innerJoin(fundingBatchItems, eq(fundingBatchItems.cashbackItemId, cashbackItems.id))
-    .where(sql`${cashbackItems.claimId} = ${claimId} and ${fundingBatchItems.fundingBatchId} = ${fundingBatchId}`)
-  if (!row || row.count < 1 || row.amount === '0') return false
-  const [remaining] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(cashbackItems)
-    .where(sql`${cashbackItems.claimId} = ${claimId} and ${cashbackItems.state} in ('pending','settled_waiting_withdrawal')`)
-  return enqueueCustomerNotification({
-    userId: claim.userId,
-    eventType: 'cashback_available',
-    dedupeKey: `cashback_available:${claimId}:${fundingBatchId}`,
-    payload: { kind: 'available', orderSuffix: orderSuffix(claim.orderId), amount: row.amount, partial: (remaining?.count ?? 0) > 0 },
-  }, env)
-}
-
-export async function enqueueOrderExpiredNotification(
-  claimId: number,
-  env: DatabaseEnv,
-): Promise<boolean> {
-  const claim = await claimNotificationContext(claimId, env)
-  if (!claim) return false
-  return enqueueCustomerNotification({
-    userId: claim.userId,
-    eventType: 'order_expired',
-    dedupeKey: `order_expired:${claimId}`,
-    payload: { kind: 'expired', orderSuffix: orderSuffix(claim.orderId) },
-  }, env)
-}
-
-export async function enqueueOrderInvalidNotification(
-  claimId: number,
-  env: DatabaseEnv,
-): Promise<boolean> {
-  const claim = await claimNotificationContext(claimId, env)
-  if (!claim) return false
-  const db = createDatabase(env)
-  const [row] = await db.select({
-    total: sql<number>`count(*)::int`,
-    invalid: sql<number>`count(*) filter (where ${cashbackItems.state} in ('cancelled','reversed'))::int`,
-  }).from(cashbackItems).where(eq(cashbackItems.claimId, claimId))
-  if (!row || row.total === 0 || row.total !== row.invalid) return false
-  return enqueueCustomerNotification({
-    userId: claim.userId,
-    eventType: 'order_invalid',
-    dedupeKey: `order_invalid:${claimId}`,
-    payload: { kind: 'invalid', orderSuffix: orderSuffix(claim.orderId) },
-  }, env)
 }
 
 export async function deliverCustomerNotifications(

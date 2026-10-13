@@ -17,7 +17,7 @@ import type { CustomerLocale } from '../i18n/customer'
 import { createDatabase } from '../db/client'
 import { customerNotificationOutbox } from '../db/schema'
 import { desc, eq, sql } from 'drizzle-orm'
-import { parseCustomerNotification, renderCustomerNotification } from '../notifications/catalog'
+import { renderLifecycleNotification } from '../notifications/render'
 import { getCustomerDestination } from '../countries/service'
 import type {
   CustomerOrderHistoryItem,
@@ -131,6 +131,25 @@ export interface CustomerWebNotification {
   currency: string | null
 }
 
+export function renderCustomerWebNotification(
+  eventType: string,
+  payload: unknown,
+  createdAt: Date,
+  locale: CustomerLocale,
+): CustomerWebNotification | null {
+  const rendered = renderLifecycleNotification(eventType, payload, locale)
+  if (!rendered) return null
+  return {
+    eventType: rendered.eventType,
+    title: rendered.title,
+    body: rendered.body,
+    createdAt: createdAt.toISOString(),
+    ctaPath: rendered.ctaPath,
+    amount: rendered.amount,
+    currency: rendered.currency,
+  }
+}
+
 export async function getCustomerWebNotifications(
   userId: number,
   locale: CustomerLocale,
@@ -150,12 +169,8 @@ export async function getCustomerWebNotifications(
       .where(eq(customerNotificationOutbox.userId, userId)),
   ])
   const items = rows.flatMap((row) => {
-    const parsed = parseCustomerNotification(row.eventType, row.payload)
-    if (!parsed) return []
-    const rendered = renderCustomerNotification(parsed, locale)
-    return [{ eventType: parsed.eventType, title: rendered.title, body: rendered.body,
-      createdAt: row.createdAt.toISOString(), ctaPath: rendered.ctaPath,
-      amount: rendered.amount, currency: rendered.currency }]
+    const rendered = renderCustomerWebNotification(row.eventType, row.payload, row.createdAt, locale)
+    return rendered ? [rendered] : []
   })
   const total = totals[0]?.count ?? 0
   return { items, page: safePage, totalPages: Math.max(1, Math.ceil(total / safeLimit)), total }

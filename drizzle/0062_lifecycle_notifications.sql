@@ -1,4 +1,15 @@
 -- Phase 19: one canonical lifecycle event history with safe Telegram delivery states.
+-- Function ownership remains with the established non-login action owner. It
+-- receives schema CREATE only for this transaction so PostgreSQL can transfer
+-- newly-created public functions to it; the privilege is revoked below.
+DO $$
+BEGIN
+  IF has_schema_privilege('admin_action_executor','public','CREATE') THEN
+    RAISE EXCEPTION 'unexpected admin action executor schema create privilege' USING ERRCODE='42501';
+  END IF;
+END $$;
+GRANT CREATE ON SCHEMA public TO admin_action_executor;
+
 ALTER TABLE public.customer_notification_outbox
   ADD CONSTRAINT customer_notification_outbox_status_valid
   CHECK (status IN ('pending','sending','sent','failed','manual_review','not_applicable')) NOT VALID;
@@ -64,7 +75,9 @@ CREATE OR REPLACE FUNCTION public.route_customer_notification_delivery()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path=pg_catalog,public AS $$
 BEGIN
-  IF NEW.status='pending' AND (NEW.event_type IN ('support_reply_received','support_ticket_resolved') OR NOT EXISTS(
+  -- Staff replies already use the canonical support delivery outbox, so the
+  -- lifecycle-history row must not create a duplicate Telegram message.
+  IF NEW.status='pending' AND (NEW.event_type='support_reply_received' OR NOT EXISTS(
     SELECT 1 FROM public.users u WHERE u.id=NEW.user_id AND u.telegram_user_id IS NOT NULL
   )) THEN
     NEW.status := 'not_applicable';
@@ -123,14 +136,16 @@ BEGIN
 
   INSERT INTO public.customer_notification_outbox(user_id,event_type,dedupe_key,payload)
   SELECT c.user_id,'cashback_cancelled',
-    'cashback_cancelled:claim:'||c.id::text||':currency:'||n.source_currency,
-    jsonb_build_object('kind','cashback_cancelled','orderSuffix',right(c.order_id,4),
-      'currency',n.source_currency)::text
+    'cashback_cancelled:claim:'||c.id::text,
+    jsonb_build_object('kind','cashback_cancelled','orderSuffix',right(c.order_id,4))::text
   FROM new_cashback_rows n JOIN old_cashback_rows o ON o.id=n.id
   JOIN public.cashback_claims c ON c.id=n.claim_id
   WHERE o.state IS DISTINCT FROM 'cancelled' AND n.state='cancelled'
-    AND n.source_currency IS NOT NULL
-  GROUP BY c.id,c.user_id,c.order_id,n.source_currency
+    AND NOT EXISTS (
+      SELECT 1 FROM public.cashback_items remaining
+      WHERE remaining.claim_id=n.claim_id AND remaining.state<>'cancelled'
+    )
+  GROUP BY c.id,c.user_id,c.order_id
   ON CONFLICT(dedupe_key) DO NOTHING;
 
   INSERT INTO public.customer_notification_outbox(user_id,event_type,dedupe_key,payload)
@@ -313,3 +328,5 @@ REVOKE EXECUTE ON FUNCTION public.normalize_customer_lifecycle_notification(),
   public.enqueue_support_resolved_notification(),
   admin_actions_api.enqueue_replacement_required_notification()
 FROM PUBLIC,cashly_runtime,admin_actions,admin_readonly,bot_replacement_actions;
+
+REVOKE CREATE ON SCHEMA public FROM admin_action_executor;

@@ -23,6 +23,33 @@ export type HistoricalNotificationEventType =
   | 'order_invalid'
   | 'withdrawal_replacement_requested'
 
+export type NotificationCtaDestination = 'orders' | 'cashback' | 'withdrawals' | 'replacement' | 'support_ticket' | 'support'
+export interface CustomerNotificationDefinition {
+  requiredPayloadFields: readonly string[]
+  optionalPayloadFields: readonly string[]
+  amount: 'prohibited' | 'optional' | 'required'
+  currency: 'prohibited' | 'required_with_amount' | 'required'
+  ctaDestination: NotificationCtaDestination
+  telegramEligible: boolean
+  compatibilityAliases: readonly HistoricalNotificationEventType[]
+}
+
+export const CUSTOMER_NOTIFICATION_CATALOG = {
+  order_detected: { requiredPayloadFields: ['orderSuffix'], optionalPayloadFields: ['amount','currency'], amount: 'optional', currency: 'required_with_amount', ctaDestination: 'orders', telegramEligible: true, compatibilityAliases: [] },
+  order_verification_expired: { requiredPayloadFields: ['orderSuffix'], optionalPayloadFields: [], amount: 'prohibited', currency: 'prohibited', ctaDestination: 'orders', telegramEligible: true, compatibilityAliases: ['order_expired'] },
+  cashback_settled: { requiredPayloadFields: ['orderSuffix','amount','currency'], optionalPayloadFields: [], amount: 'required', currency: 'required', ctaDestination: 'cashback', telegramEligible: true, compatibilityAliases: ['order_settled'] },
+  cashback_available: { requiredPayloadFields: ['orderSuffix','amount','currency'], optionalPayloadFields: ['partial'], amount: 'required', currency: 'required', ctaDestination: 'cashback', telegramEligible: true, compatibilityAliases: [] },
+  cashback_cancelled: { requiredPayloadFields: ['orderSuffix'], optionalPayloadFields: [], amount: 'prohibited', currency: 'prohibited', ctaDestination: 'cashback', telegramEligible: true, compatibilityAliases: ['order_invalid'] },
+  cashback_reversed: { requiredPayloadFields: ['orderSuffix'], optionalPayloadFields: ['currency'], amount: 'prohibited', currency: 'prohibited', ctaDestination: 'cashback', telegramEligible: true, compatibilityAliases: [] },
+  withdrawal_processing: { requiredPayloadFields: ['amount','currency'], optionalPayloadFields: ['method'], amount: 'required', currency: 'required', ctaDestination: 'withdrawals', telegramEligible: true, compatibilityAliases: [] },
+  withdrawal_paid: { requiredPayloadFields: ['amount','currency'], optionalPayloadFields: ['method'], amount: 'required', currency: 'required', ctaDestination: 'withdrawals', telegramEligible: true, compatibilityAliases: [] },
+  withdrawal_failed: { requiredPayloadFields: ['amount','currency'], optionalPayloadFields: ['method'], amount: 'required', currency: 'required', ctaDestination: 'withdrawals', telegramEligible: true, compatibilityAliases: [] },
+  withdrawal_rejected: { requiredPayloadFields: ['amount','currency'], optionalPayloadFields: ['method'], amount: 'required', currency: 'required', ctaDestination: 'withdrawals', telegramEligible: true, compatibilityAliases: [] },
+  payout_destination_replacement_required: { requiredPayloadFields: ['amount','currency','replacementRequestId'], optionalPayloadFields: [], amount: 'required', currency: 'required', ctaDestination: 'replacement', telegramEligible: true, compatibilityAliases: ['withdrawal_replacement_requested'] },
+  support_reply_received: { requiredPayloadFields: ['ticketReference'], optionalPayloadFields: [], amount: 'prohibited', currency: 'prohibited', ctaDestination: 'support_ticket', telegramEligible: false, compatibilityAliases: [] },
+  support_ticket_resolved: { requiredPayloadFields: ['ticketReference'], optionalPayloadFields: [], amount: 'prohibited', currency: 'prohibited', ctaDestination: 'support', telegramEligible: true, compatibilityAliases: [] },
+} as const satisfies Record<CustomerNotificationEventType, CustomerNotificationDefinition>
+
 type OrderPayload = { orderSuffix: string; amount?: string; currency?: string; partial?: boolean }
 type WithdrawalPayload = { amount: string; currency: string; method?: string }
 
@@ -231,6 +258,9 @@ export function assertCompleteNotificationCatalog(): true {
         throw new Error('notification_translation_missing')
       }
     }
+  }
+  for (const eventType of CUSTOMER_NOTIFICATION_EVENT_TYPES) {
+    if (!CUSTOMER_NOTIFICATION_CATALOG[eventType]) throw new Error('notification_definition_missing')
   }
   return true
 }

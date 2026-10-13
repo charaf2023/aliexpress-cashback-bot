@@ -282,11 +282,20 @@ suite('isolated PostgreSQL withdrawal processing', () => {
           && query("select (to_regclass('order_reconciliation_api.financial_reconciliation_current_findings') is not null)::text;").output==='true'
       }else if(entry.tag==='0062_lifecycle_notifications'){
         const migration=readFileSync(resolve('drizzle', entry.tag + '.sql'),'utf8')
-        const forced=query(`begin; ${migration}\nselect 1/0; commit;`,true)
+        // Earlier migrations run as the disposable cluster bootstrap owner. Model the
+        // production migration authority explicitly for the objects 0062 must alter.
+        query(`alter schema public owner to neondb_owner;
+          alter table public.customer_notification_outbox owner to neondb_owner;
+          alter table public.cashback_claims owner to neondb_owner;
+          alter table public.cashback_items owner to neondb_owner;
+          alter table public.withdrawal_requests owner to neondb_owner;
+          alter table public.support_ticket_messages owner to neondb_owner;
+          alter table public.support_tickets owner to neondb_owner;`)
+        const forced=query(`begin; set role neondb_owner; ${migration}\nselect 1/0; commit;`,true)
         lifecycleNotificationsRollbackVerified=forced.status!==0
           && query("select count(*) from pg_constraint where conname='customer_notification_outbox_status_valid';").output==='0'
           && query("select count(*) from pg_trigger where tgname='cashback_item_lifecycle_notifications';").output==='0'
-        query(migration)
+        query(`set role neondb_owner; ${migration}\nreset role;`)
         lifecycleNotificationsUpgradeApplied=
           query("select count(*) from pg_trigger where tgname in ('cashback_claim_expiry_notification','cashback_item_lifecycle_notifications','withdrawal_lifecycle_notification','allocation_replacement_required_notification','support_reply_lifecycle_notification','support_resolved_lifecycle_notification');").output==='6'
           && Number(query("select count(*) from pg_proc p where p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public'] and p.proname like 'enqueue_%_notification';").output)>=4
@@ -321,6 +330,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(lifecycleNotificationsRollbackVerified).toBe(true)
     expect(lifecycleNotificationsUpgradeApplied).toBe(true)
     expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where p.proname like 'enqueue_%_notification' and has_function_privilege('public',p.oid,'EXECUTE');").output).toBe('0')
+    expect(query("select has_schema_privilege('admin_action_executor','public','CREATE')::text;").output).toBe('false')
   })
   it('applies 0054 with narrow, fixed-path identity authority and no direct runtime identity DML',()=>{
     expect(crossProviderIdentityUpgradeApplied).toBe(true)
@@ -2293,7 +2303,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     query("alter table public.customer_notification_outbox drop constraint test_support_resolved_notification_failure;")
 
     query("update public.support_tickets set status='closed',closed_at=now() where id=1062;")
-    expect(query("select event_type||'|'||status from public.customer_notification_outbox where event_type='support_ticket_resolved' and payload::jsonb->>'ticketReference'='10000000-0000-4000-8000-000000000062';").output).toBe('support_ticket_resolved|not_applicable')
+    expect(query("select event_type||'|'||status from public.customer_notification_outbox where event_type='support_ticket_resolved' and payload::jsonb->>'ticketReference'='10000000-0000-4000-8000-000000000062';").output).toBe('support_ticket_resolved|pending')
   })
   it('applies 0059 as a narrow, versioned Team & Roles authorization boundary',()=>{
     query("delete from admin_actions_api.admin_principal_history; delete from admin_actions_api.admin_principals; delete from admin_actions_api.admin_action_audit where action_type like 'admin_%';")

@@ -56,6 +56,14 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).not.toMatch(/telegram|attempt_count|dedupe_key|last_error|payout_destination/i)
   })
 
+  it('renders a clean notification empty state and bounded pagination links', () => {
+    const empty=renderCustomerAppPage('/app/notifications','en',{items:[],page:1,totalPages:1,total:0})
+    expect(empty).toContain('No notifications yet.')
+    const paged=renderCustomerAppPage('/app/notifications','fr',{items:[],page:2,totalPages:3,total:21})
+    expect(paged).toContain('/app/notifications?page=1')
+    expect(paged).toContain('/app/notifications?page=3')
+  })
+
   it('makes the existing-account versus new-account decision unmistakable in every locale', () => {
     const ar = renderIdentityDecision('ar')
     const en = renderIdentityDecision('en')
