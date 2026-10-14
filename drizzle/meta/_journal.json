@@ -449,6 +449,13 @@
       "when": 1793631600000,
       "tag": "0064_customer_acquisition",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1793718000000,
+      "tag": "0065_channel_funnel_analytics",
+      "breakpoints": true
     }
   ]
 }

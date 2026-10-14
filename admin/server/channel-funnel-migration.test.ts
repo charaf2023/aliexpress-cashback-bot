@@ -1,0 +1,11 @@
+import{readFileSync,readdirSync}from'node:fs'
+import{describe,expect,it}from'vitest'
+const sql=readFileSync('drizzle/0065_channel_funnel_analytics.sql','utf8')
+describe('Phase 23 migration security',()=>{
+ it('is the sole 0065 migration and is journaled as migration 65',()=>{expect(readdirSync('drizzle').filter(n=>n.startsWith('0065_'))).toEqual(['0065_channel_funnel_analytics.sql']);const journal=JSON.parse(readFileSync('drizzle/meta/_journal.json','utf8'));expect(journal.entries).toHaveLength(65);expect(journal.entries.at(-1)).toMatchObject({idx:64,tag:'0065_channel_funnel_analytics'})})
+ it('adds only read structures and indexes without historical mutation',()=>{expect(sql).toContain('customer_funnel_milestones_internal');expect(sql).toContain('channel_funnel_cohort');expect(sql).toContain('percentile_cont(.9)');expect(sql).not.toMatch(/\b(UPDATE|DELETE FROM|INSERT INTO)\s+public\./i)})
+ it('uses fixed search paths and aggregate-only readonly grants',()=>{expect(sql.match(/SECURITY DEFINER SET search_path=pg_catalog,public,admin_actions_api/g)).toHaveLength(5);expect(sql).toContain('FROM PUBLIC,cashly_runtime,admin_actions');expect(sql).toContain('TO admin_readonly');expect(sql).not.toMatch(/GRANT\s+(?:ALL|INSERT|UPDATE|DELETE)/i)})
+ it('bounds ranges and channel pagination without rejecting calendar-period future end boundaries',()=>{expect(sql).toContain('p_start IS NULL OR p_end IS NULL');expect(sql).toContain('p_start>=p_end');expect(sql).toContain("p_start<'1970-01-01'::timestamptz");expect(sql).toContain("p_end-p_start>interval '36600 days'");expect(sql).not.toContain("p_end>clock_timestamp()+interval '1 day'");expect(sql).toContain('p_limit NOT BETWEEN 1 AND 50');expect(sql).toContain('customer_acquisition_attribution_at(c.user_id,c.conversion_at)')})
+ it('counts parent withdrawals and keeps split payout tables out of analytics',()=>{expect(sql).toContain("w.status='paid' AND w.paid_at IS NOT NULL");expect(sql).not.toContain('withdrawal_allocation_payouts');expect(sql).not.toContain('withdrawal_payout_allocations')})
+ it('keeps shopper unavailable and rates exact in PostgreSQL',()=>{expect(sql).toContain("CASE WHEN p_shopping_available THEN 'available' ELSE 'unavailable' END");expect(sql).toContain('round(value::numeric/signup*100,2)::text');expect(sql).toContain('CASE WHEN is_available AND previous_value>0')})
+})

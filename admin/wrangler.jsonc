@@ -11,7 +11,8 @@
   "vars": {
     "ALIEXPRESS_TRACKING_ID": "bot",
     "ALIEXPRESS_SHIP_TO_COUNTRY": "DZ",
-    "FINANCIAL_RECONCILIATION_STALE_HOURS": "72"
+    "FINANCIAL_RECONCILIATION_STALE_HOURS": "72",
+    "ACQUISITION_TRACKING_ENABLED": "false"
   },
   "assets": {
     "directory": "dist",

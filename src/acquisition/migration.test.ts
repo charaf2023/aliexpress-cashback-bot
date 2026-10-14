@@ -6,8 +6,8 @@ const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) a
 
 describe('Phase 22 acquisition migration', () => {
   it('is migration 64 and adds only the acquisition foundation', () => {
-    expect(journal.entries).toHaveLength(64)
-    expect(journal.entries.at(-1)).toEqual(expect.objectContaining({ idx:63, tag:'0064_customer_acquisition' }))
+    expect(journal.entries).toHaveLength(65)
+    expect(journal.entries[63]).toEqual(expect.objectContaining({ idx:63, tag:'0064_customer_acquisition' }))
     for (const table of ['customer_acquisition_visitors','customer_acquisition_touches',
       'customer_acquisition_pending_telegram','customer_shopping_activity']) {
       expect(migration).toContain(`CREATE TABLE public.${table}`)

@@ -15,9 +15,10 @@ describe('Phase 18 read-only safety',()=>{
     expect(worker).toContain("app.get('/api/admin/exceptions'")
     expect(worker).not.toMatch(/app\.(post|patch|delete)\('\/api\/admin\/exceptions/)
     const migrations=readdirSync(new URL('../../drizzle/',import.meta.url)).filter(name=>/^\d{4}_.+\.sql$/.test(name))
-    expect(migrations).toHaveLength(64)
+    expect(migrations).toHaveLength(65)
     expect(migrations.filter(name=>name.startsWith('0063_'))).toEqual(['0063_notification_read_state.sql'])
     expect(migrations.filter(name=>name.startsWith('0064_'))).toEqual(['0064_customer_acquisition.sql'])
+    expect(migrations.filter(name=>name.startsWith('0065_'))).toEqual(['0065_channel_funnel_analytics.sql'])
   })
   it('keeps exactly the three existing cron expressions',()=>{
     const config=readFileSync(new URL('../../wrangler.jsonc',import.meta.url),'utf8')

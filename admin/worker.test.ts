@@ -18,6 +18,7 @@ vi.mock('./server/analytics-read-service', async (importOriginal) => ({
   listExpenses:vi.fn(async(input:{page:number;limit:number})=>({items:[],page:input.page,limit:input.limit,total:0})),
   listExpenseCategories:vi.fn(async()=>({items:[]})),
 }))
+vi.mock('./server/channel-funnel-read-service',()=>({getChannelFunnelAnalytics:vi.fn(async()=>({coverage:{acquisitionTrackingEnabled:false,acquisitionDataAvailable:false,shoppingActivityAvailable:false},funnel:[]}))}))
 vi.mock('./server/financial-reconciliation-read-service',()=>({
   listFinancialReconciliationConflicts:vi.fn(async()=>({items:[],page:1,limit:25,total:0,metrics:{openCount:0,oldestOpenAt:null,detectedLast24Hours:0,staleThresholdHours:72}})),
   getFinancialReconciliationConflict:vi.fn(async(id:number)=>id===8?({id:8,reviewStatus:'open'}):null),
@@ -46,6 +47,12 @@ const support = async () => ({ email: 'support@example.test', subject: 'support'
 const finance = async () => ({ email: 'finance@example.test', subject: 'finance', groups: ['finance'], issuedAt: null })
 
 describe('admin Worker hardening', () => {
+  it('restricts acquisition funnel analytics to Finance/Owner capability and validates input',async()=>{
+    const request={headers:{'Cf-Access-Jwt-Assertion':'test-token'}}
+    expect((await createAdminApp(verified).request('https://admin.test/api/admin/analytics/acquisition-funnel?preset=30d',request,env)).status).toBe(403)
+    expect((await createAdminApp(finance).request('https://admin.test/api/admin/analytics/acquisition-funnel?preset=30d&source=forged',request,env)).status).toBe(400)
+    expect((await createAdminApp(finance).request('https://admin.test/api/admin/analytics/acquisition-funnel?preset=30d',request,env)).status).toBe(200)
+  })
   it('validates supported filters and pagination without passing arbitrary states', () => {
     expect(parsePageInput(
       new URL('https://admin.test/?page=2&limit=25&search=1005&status=pending&user=7'),

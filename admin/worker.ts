@@ -45,6 +45,8 @@ import {
 import { cancelFundingDraft, confirmFundingReceived, createFundingDraft, parseCancelFundingBody, parseConfirmFundingBody, parseCreateFundingDraftBody } from './server/funding-actions'
 import { parseAnalyticsPeriod } from './server/analytics-query'
 import { getBusinessAnalytics, listExpenseCategories, listExpenses, type ExpenseListInput } from './server/analytics-read-service'
+import { parseChannelFunnelInput } from './server/channel-funnel-query'
+import { getChannelFunnelAnalytics } from './server/channel-funnel-read-service'
 import { getTreasury, parseTreasuryCurrency } from './server/treasury-read-service'
 import {
   correctExpense, createExpense, createExpenseCategory, parseCreateExpenseCategory,
@@ -89,6 +91,7 @@ interface AdminBindings extends AdminReadEnv, AccessConfig, AliExpressEnv, Admin
   ADMIN_ACTIONS_DATABASE_URL?: string
   ALIEXPRESS_TRACKING_ID?: string
   FINANCIAL_RECONCILIATION_STALE_HOURS?: string
+  ACQUISITION_TRACKING_ENABLED?: string
   MAIN_WORKER: MainWorkerSyncBinding
 }
 interface AdminVariables { accessIdentity: AccessIdentity; actionActor: AdminActor }
@@ -1403,6 +1406,12 @@ export function createAdminApp(
     if(!period)return c.json({error:'invalid_request'},400)
     try { return c.json({...await getBusinessAnalytics(period,c.env),canManageExpenses:hasCapability(c.get('actionActor'),'expense_manage')}) }
     catch { console.error('Admin analytics read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/analytics/acquisition-funnel',async c=>{
+    if(!hasCapability(c.get('actionActor'),'business_analytics_view'))return c.json({error:'forbidden'},403)
+    const input=parseChannelFunnelInput(new URL(c.req.url));if(!input)return c.json({error:'invalid_request'},400)
+    try{return c.json(await getChannelFunnelAnalytics(input,c.env))}
+    catch{console.error('Admin acquisition funnel read failed.');return c.json({error:'unavailable'},503)}
   })
   app.get('/api/admin/treasury', async (c) => {
     if (!hasCapability(c.get('actionActor'),'business_analytics_view')) return c.json({error:'forbidden'},403)

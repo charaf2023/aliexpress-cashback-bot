@@ -95,6 +95,7 @@ export const users = pgTable('users', {
     .defaultNow()
     .notNull(),
 }, (table) => [
+  index('users_created_at_id_idx').on(table.createdAt, table.id),
   check('users_locale_valid', sql`${table.locale} in ('ar', 'en', 'fr')`),
   check('users_destination_country_code_valid', sql`${table.destinationCountryCode} ~ '^[A-Z]{2}$'`),
 ])
@@ -293,6 +294,8 @@ export const cashbackClaims = pgTable(
       table.userId,
       table.claimedAt.desc(),
     ),
+    index('cashback_claims_claimed_user_id_idx').on(table.claimedAt, table.userId, table.id),
+    index('cashback_claims_verified_user_id_idx').on(table.verifiedAt, table.userId, table.id).where(sql`${table.verifiedAt} is not null`),
   ],
 )
 
@@ -334,6 +337,7 @@ export const affiliateOrders = pgTable(
     index('affiliate_orders_order_id_idx').on(table.orderId),
     index('affiliate_orders_tracking_id_idx').on(table.trackingId),
     index('affiliate_orders_order_status_idx').on(table.orderStatus),
+    index('affiliate_orders_first_seen_order_idx').on(table.firstSeenAt, table.orderId, table.subOrderId),
   ],
 )
 
@@ -371,6 +375,9 @@ export const cashbackItems = pgTable(
   (table) => [
     check('cashback_items_state_valid', sql`${table.state} in ('pending', 'settled_waiting_withdrawal', 'available', 'reserved_for_withdrawal', 'paid', 'cancelled', 'reversed')`),
     index('cashback_items_claim_id_idx').on(table.claimId),
+    index('cashback_items_created_claim_id_idx').on(table.createdAt, table.claimId, table.id),
+    index('cashback_items_settled_claim_id_idx').on(table.settledAt, table.claimId, table.id).where(sql`${table.settledAt} is not null`),
+    index('cashback_items_funded_claim_id_idx').on(table.fundedAt, table.claimId, table.id).where(sql`${table.fundedAt} is not null`),
     index('cashback_items_state_idx').on(table.state),
     index('cashback_items_funding_candidate_idx')
       .on(table.sourceCurrency, table.settledAt, table.id)
@@ -533,6 +540,8 @@ export const withdrawalRequests = pgTable(
     index('withdrawal_requests_requested_at_idx').on(
       table.requestedAt,
     ),
+    index('withdrawal_requests_user_requested_id_idx').on(table.userId, table.requestedAt, table.id),
+    index('withdrawal_requests_paid_user_id_idx').on(table.paidAt, table.userId, table.id).where(sql`${table.status} = 'paid' and ${table.paidAt} is not null`),
     uniqueIndex('withdrawal_requests_customer_idempotency_unique')
       .on(table.userId, table.customerIdempotencyKey)
       .where(sql`${table.customerIdempotencyKey} is not null`),
