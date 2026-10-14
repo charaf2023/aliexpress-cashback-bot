@@ -11,6 +11,10 @@ describe('customer unread notification UX',()=>{
   expect(renderCustomerAppPage('/app/notifications','en',empty,false,5)).toContain('>5</span>')
   expect(renderCustomerAppPage('/app/notifications','en',empty,false,1)).toContain('aria-label="1 unread notification"')
   expect(renderCustomerAppPage('/app/notifications','en',empty,false,10)).toContain('>9+</span>')
+  const shell=renderCustomerAppPage('/app','en',{locale:'en',balance:{availableUsd:'0',processingUsd:'0',totalUsd:'0',paidUsd:'0',minimumWithdrawalUsd:'5.00',canRequestWithdrawal:false,remainingToMinimumUsd:'5.00',excludedNonUsdItemCount:0},counts:{trackedOrderCount:0,withdrawalCount:0},destination:{code:'DZ',confirmed:true,providerSupported:true},estimatedEarningsUsd:'0'},false,5)
+  expect(shell).toContain('class="customer-notification-bell')
+  expect(shell).toContain('href="/app/notifications"')
+  expect(shell).not.toMatch(/customer-nav-link[^>]*href="\/app\/notifications"/)
  })
  it('distinguishes unread cards without marking them during render',()=>{
   const unread=renderCustomerAppPage('/app/notifications','en',{items:[notification],page:1,totalPages:1,total:1},false,1)

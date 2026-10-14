@@ -48,6 +48,51 @@ describe('Cashly authenticated customer web app', () => {
     expect(renderCustomerLogin('en')).toContain('aria-disabled="true"')
   })
 
+  it('uses localized AliExpress reference terminology without bilingual labels or internal reporting copy', () => {
+    const en = renderCustomerAppPage('/app/orders/add', 'en', {})
+    const ar = renderCustomerAppPage('/app/orders/add', 'ar', {})
+    const fr = renderCustomerAppPage('/app/orders/add', 'fr', {})
+    expect(en).toContain('Find the Ref. Number under My Orders in AliExpress')
+    expect(en).toContain('>Ref. Number<input')
+    expect(en).not.toMatch(/رقم المرجع|طلباتي|affiliate reporting/i)
+    expect(ar).toContain('رقم المرجع الموجود داخل طلباتي في AliExpress')
+    expect(ar).not.toMatch(/Ref\. Number|My Orders|تقارير الشراكة/)
+    expect(fr).toContain('numéro de référence dans Mes commandes')
+  })
+
+  it('describes confirmed cashback without exposing the internal funding step', () => {
+    expect(appText('en', 'status_waiting_for_funding')).toBe('Cashback confirmed — not yet available to withdraw')
+    expect(appText('ar', 'status_waiting_for_funding')).toBe('تم تأكيد الكاش باك — لم يصبح متاحاً للسحب بعد')
+    expect(appText('fr', 'status_waiting_for_funding')).toBe('Cashback confirmé — pas encore disponible au retrait')
+    expect([
+      appText('en', 'status_waiting_for_funding'),
+      appText('ar', 'status_waiting_for_funding'),
+      appText('fr', 'status_waiting_for_funding'),
+    ].join(' ')).not.toMatch(/funding|تمويل|financement/i)
+  })
+
+  it('moves Notifications to one accessible topbar bell and mirrors navigation for RTL', () => {
+    const data = {
+      locale: 'en' as const, balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
+      destination: { code: 'DZ', confirmed: true, providerSupported: true }, estimatedEarningsUsd: '0',
+    }
+    const en = renderCustomerAppPage('/app', 'en', data, false, 5)
+    const ar = renderCustomerAppPage('/app', 'ar', { ...data, locale: 'ar' }, false, 5)
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    for (const html of [en, ar]) {
+      expect(html.match(/class="customer-notification-bell/g)).toHaveLength(1)
+      expect(html).toContain('href="/app/notifications"')
+      expect(html).not.toMatch(/class="customer-nav-link[^>]*href="\/app\/notifications"/)
+      expect(html).toContain('data-customer-mobile-close')
+    }
+    expect(en).toContain('aria-label="Notifications, 5 unread notifications"')
+    expect(ar).toContain('aria-label="الإشعارات, 5 من الإشعارات غير المقروءة"')
+    expect(css).toContain('[dir="rtl"] .customer-layout { grid-template-columns: minmax(0, 1fr) 250px; }')
+    expect(css).toContain('[dir="rtl"] .customer-sidebar { grid-column: 2; }')
+    expect(css).toContain('inset-inline-start: 0')
+    expect(css).toContain('[dir="rtl"] .customer-mobile-nav')
+  })
+
   it('renders passive RTL notification history without delivery internals', () => {
     const html=renderCustomerAppPage('/app/notifications','ar',{items:[{eventType:'cashback_available',title:'الكاش باك متاح',body:'أصبح الكاش باك متاحًا للسحب الآن.\n0.075 USD',createdAt:'2026-10-13T12:00:00.000Z',ctaPath:'/app/cashback',amount:'0.075',currency:'USD'}],page:1,totalPages:1,total:1})
     expect(html).toContain('lang="ar" dir="rtl"')
@@ -201,7 +246,7 @@ describe('Cashly authenticated customer web app', () => {
       items: [{ merchant: 'AliExpress', reference: '3076988276119876', date: '08 Oct 2026', status: 'awaiting_order', items: [], summary: {} }],
       page: 1, totalPages: 1, total: 1,
     })
-    expect(html).toContain('Waiting for this order’s items to appear in AliExpress reporting.')
+    expect(html).toContain('Waiting for this order’s details to update.')
     expect(html).not.toContain('$0.00')
   })
 
@@ -245,7 +290,7 @@ describe('Cashly authenticated customer web app', () => {
       page: 1, totalPages: 1, total: 1,
     })
     expect(html).not.toContain('AliExpress reported amount')
-    expect(html).toContain('Estimated earning')
+    expect(html).toContain('Estimated cashback')
     expect(html).not.toMatch(/\$0\.00|\$7\.50/)
   })
 
@@ -331,7 +376,7 @@ describe('Cashly authenticated customer web app', () => {
       : locale === 'fr'
         ? 'Certains produits ou certaines offres peuvent ne pas être éligibles au cashback'
         : 'Some products or offers may not be eligible for cashback')
-    expect(shop).toContain(locale === 'ar' ? 'فقد لا ينسب AliExpress الطلب' : locale === 'fr' ? 'peut ne pas attribuer la commande' : 'may not attribute the order')
+    expect(shop).toContain(locale === 'ar' ? 'إذا تعذّرت متابعة الطلب' : locale === 'fr' ? 'Si la commande ne peut pas être suivie' : 'If the order cannot be followed')
     expect(shop).toContain('href="/app/orders/add/"')
     expect(shop).toContain(locale === 'ar'
       ? 'ابدأ بإنشاء رابط الكاش باك'
@@ -339,10 +384,10 @@ describe('Cashly authenticated customer web app', () => {
         ? 'Commencez par créer votre lien cashback'
         : 'Start by creating your cashback link')
     expect(shop).toContain(locale === 'ar'
-      ? 'اشتريت بالفعل؟ أضف رقم الطلب'
+      ? 'اشتريت بالفعل؟ أضف رقم المرجع'
       : locale === 'fr'
-        ? 'Achat déjà effectué ? Ajouter le numéro de commande'
-        : 'Already purchased? Add Order ID')
+        ? 'Achat déjà effectué ? Ajouter le numéro de référence'
+        : 'Already purchased? Add Ref. Number')
   })
 
   it.each([

@@ -46,23 +46,23 @@ describe('Cashly public homepage', () => {
     expect(html).toContain('<section class="section" id="how">')
   })
 
-  it('renders the approved Arabic, English, and French hero and five-step order flow', () => {
+  it('renders the approved Arabic, English, and French hero and seven-step customer flow', () => {
     expect(translations.ar).toMatchObject({
       eyebrow: 'تسوّق واربح كاش باك. تسوّق بذكاء!',
       heroTitle: 'استرجع جزءاً من أموالك',
-      heroLead: 'انسخ رابط المنتج من AliExpress، وألصقه في Cashly، واشترِ عبر رابط الكاش باك، ثم أضف رقم الطلب بعد الشراء ليتمكن Cashly من متابعة الكاش باك الخاص بك.',
+      heroLead: 'انسخ رابط المنتج من AliExpress، وألصقه في Cashly، واشترِ عبر رابط الكاش باك، ثم أضف رقم المرجع الموجود داخل طلباتي لمتابعة الكاش باك.',
     })
     expect(translations.en).toMatchObject({
       heroTitle: 'Buy and earn cashback. Shop smarter!',
-      heroLead: 'Copy the AliExpress product link, paste it into Cashly, buy through your cashback link, then submit your AliExpress Order ID so Cashly can track your cashback claim.',
+      heroLead: 'Copy the AliExpress product link, paste it into Cashly, buy through your cashback link, then add the Ref. Number found under My Orders to follow your cashback.',
     })
     expect(translations.fr).toMatchObject({
       heroTitle: 'Achetez et gagnez du cashback. Achetez plus malin !',
-      heroLead: 'Copiez le lien du produit AliExpress, collez-le dans Cashly, achetez via votre lien cashback, puis ajoutez votre numéro de commande AliExpress pour que Cashly puisse suivre votre demande de cashback.',
+      heroLead: 'Copiez le lien du produit AliExpress, collez-le dans Cashly, achetez via votre lien cashback, puis ajoutez le numéro de référence trouvé dans Mes commandes.',
     })
     for (const locale of ['ar', 'en', 'fr'] as const) {
       const html = renderHomepage(locale)
-      expect(html.match(/class="glass-card step-card reveal"/g)).toHaveLength(5)
+      expect(html.match(/class="glass-card step-card reveal"/g)).toHaveLength(7)
       expect(html).toContain('AliExpress')
       expect(html).not.toContain('tracking-warning')
       expect(html).not.toContain('⚠️')
@@ -137,11 +137,36 @@ describe('Cashly public homepage', () => {
   it('renders the required education, withdrawal, trust, and FAQ content conservatively', () => {
     const html = renderHomepage('en')
     expect(html).toContain('How Cashly works')
-    expect(html).toContain('not every order is guaranteed to qualify')
+    expect(html).toContain('If eligible, your cashback continues through its stages')
     expect(html).toContain('full available balance')
+    expect(html).toContain('$5.00 minimum')
+    expect(html).toContain('USDT')
+    expect(html).toContain('Mobile top-up')
     expect(html).toContain('No fake testimonials or invented numbers')
     expect(html.match(/<details class="faq-item/g)).toHaveLength(6)
-    expect(html).not.toContain('$5')
+    expect(html).not.toContain('One cashback item is never split between payouts')
+  })
+
+  it('uses localized Ref. Number terminology and customer-safe lifecycle wording', () => {
+    const en = renderHomepage('en')
+    const ar = renderHomepage('ar')
+    expect(en).toContain('Find the Ref. Number under My Orders in AliExpress.')
+    expect(en).not.toMatch(/رقم المرجع|طلباتي|affiliate reporting|provider reconciliation/i)
+    expect(ar).toContain('ستجد رقم المرجع داخل طلباتي في AliExpress.')
+    expect(ar).not.toMatch(/Ref\. Number|My Orders|تقارير AliExpress/)
+    expect(en).toContain('Waiting for platform update')
+    expect(en).toContain('Cashback confirmed')
+    expect(en).toContain('not yet available to withdraw')
+    expect(en).toContain('Cashback available')
+  })
+
+  it('positions Web and Telegram as two interfaces for one Cashly platform', () => {
+    const html = renderHomepage('en')
+    expect(html).toContain('Cashly is available on Web and Telegram — two ways to access the same Cashly platform.')
+    expect(html).toContain('Open my Web account')
+    expect(html).toContain('Open Cashly on Telegram')
+    expect(html).not.toContain('future web portal')
+    expect(html).not.toContain('customer home today')
   })
 
   it('uses the approved Cashly logo and mascot assets', () => {

@@ -91,21 +91,29 @@ function unreadBadge(locale:PublicLocale,count:number):string{
   return `<span class="customer-unread-badge" data-customer-unread-count aria-label="${unreadCountLabel(locale,count)}">${display}</span>`
 }
 
-function navigation(locale: PublicLocale, active: CustomerAppRoute,unreadCount=0): string {
+function navigation(locale: PublicLocale, active: CustomerAppRoute): string {
   const links: Array<[CustomerAppRoute, CustomerAppTextKey, Parameters<typeof icon>[0]]> = [
     ['/app', 'dashboard', 'home'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders/add', 'addOrder', 'orders'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
-    ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/notifications', 'notifications', 'notifications'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
+    ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
   ]
   return links.map(([href, key, iconName]) => {
     const selected = active === href
       || (href === '/app/orders' && /^\/app\/orders\/[0-9a-f-]{36}$/i.test(active))
       || (href === '/app/support' && active.startsWith('/app/support/'))
-    return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span>${href==='/app/notifications'?unreadBadge(locale,unreadCount):''}</a>`
+    return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`
   }).join('')
 }
 
+function notificationBell(locale: PublicLocale, active: CustomerAppRoute, unreadCount: number): string {
+  const selected = active === '/app/notifications'
+  const label = unreadCount > 0
+    ? `${appText(locale, 'notifications')}, ${unreadCountLabel(locale, unreadCount)}`
+    : appText(locale, 'notifications')
+  return `<a href="/app/notifications" class="customer-notification-bell${selected ? ' is-active' : ''}" aria-label="${escapeHtml(label)}"${selected ? ' aria-current="page"' : ''}>${icon('notifications')}${unreadBadge(locale, unreadCount)}</a>`
+}
+
 function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, preview = false,unreadCount=0): string {
-  const nav = navigation(locale, route,unreadCount)
+  const nav = navigation(locale, route)
   return `<div class="customer-app" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}">
     <a class="skip-link" href="#customer-content">${appText(locale, 'skip')}</a>
     ${preview ? `<div class="customer-preview-banner" role="status">${appText(locale, 'preview')}</div>` : ''}
@@ -113,11 +121,12 @@ function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, p
       <a href="/app" class="customer-brand" aria-label="Cashly"><img src="/assets/cashly-neon-logo.webp" alt="Cashly" width="162" height="66"></a>
       <button class="customer-menu-button" type="button" data-customer-menu aria-expanded="false" aria-controls="customer-mobile-nav" aria-label="${appText(locale, 'menu')}">${icon('menu')}</button>
       <div class="customer-topbar-title">${escapeHtml(appText(locale, 'appName'))}</div>
-      <button class="customer-logout customer-button customer-button--ghost" type="button" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button>
+      <div class="customer-topbar-actions">${notificationBell(locale, route, unreadCount)}<button class="customer-logout customer-button customer-button--ghost" type="button" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></div>
     </header>
     <div class="customer-layout">
       <aside class="customer-sidebar" aria-label="${escapeHtml(appText(locale, 'appName'))}"><nav>${nav}</nav><div class="customer-sidebar-glow" aria-hidden="true"></div></aside>
-      <nav class="customer-mobile-nav" id="customer-mobile-nav" data-customer-mobile-nav hidden>${nav}<button type="button" class="customer-nav-link customer-nav-logout" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></nav>
+      <button class="customer-mobile-nav-backdrop" type="button" data-customer-mobile-close aria-label="${escapeHtml(appText(locale, 'closeMenu'))}" hidden></button>
+      <nav class="customer-mobile-nav" id="customer-mobile-nav" data-customer-mobile-nav aria-label="${escapeHtml(appText(locale, 'appName'))}" hidden><button type="button" class="customer-mobile-nav-close" data-customer-mobile-close aria-label="${escapeHtml(appText(locale, 'closeMenu'))}">×</button>${nav}<button type="button" class="customer-nav-link customer-nav-logout" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></nav>
       <main id="customer-content" class="customer-content" tabindex="-1">${content}</main>
     </div>
   </div>`
@@ -538,17 +547,23 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
   stopCustomerSupportPolling?.(); stopCustomerSupportPolling = null
   const menu = root.querySelector<HTMLButtonElement>('[data-customer-menu]')
   const mobile = root.querySelector<HTMLElement>('[data-customer-mobile-nav]')
-  const close = () => {
+  const mobileBackdrop = root.querySelector<HTMLElement>('.customer-mobile-nav-backdrop')
+  const close = (returnFocus = false) => {
     if (!menu || !mobile) return
     mobile.hidden = true
+    if (mobileBackdrop) mobileBackdrop.hidden = true
     menu.setAttribute('aria-expanded', 'false')
+    if (returnFocus) menu.focus()
   }
   menu?.addEventListener('click', () => {
     if (!mobile) return
     mobile.hidden = !mobile.hidden
+    if (mobileBackdrop) mobileBackdrop.hidden = mobile.hidden
     menu.setAttribute('aria-expanded', String(!mobile.hidden))
-    if (!mobile.hidden) mobile.querySelector<HTMLElement>('a')?.focus()
+    if (!mobile.hidden) mobile.querySelector<HTMLElement>('[data-customer-mobile-close]')?.focus()
   })
+  root.querySelectorAll<HTMLElement>('[data-customer-mobile-close]').forEach((control) => control.addEventListener('click', () => close(true)))
+  root.addEventListener('keydown', (event) => { if (event.key === 'Escape' && mobile && !mobile.hidden) close(true) })
   root.querySelectorAll('[data-customer-logout]').forEach((button) => button.addEventListener('click', async () => {
     const csrf = csrfCookie()
     if (!csrf) { rerender(); return }

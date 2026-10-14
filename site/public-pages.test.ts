@@ -65,6 +65,19 @@ describe('Cashly public information website', () => {
     }
   })
 
+  it('presents Web and Telegram as two interfaces for the same Cashly platform', () => {
+    const ar = publicContent('ar').pages['/faq'].faq.map((item) => item.answer).join(' ')
+    const en = publicContent('en').pages['/faq'].faq.map((item) => item.answer).join(' ')
+    const fr = publicContent('fr').pages['/faq'].faq.map((item) => item.answer).join(' ')
+    expect(ar).toContain('Cashly متاح عبر الموقع وTelegram')
+    expect(en).toContain('Cashly is available on Web and Telegram')
+    expect(fr).toContain('Cashly est disponible sur le Web et Telegram')
+    expect(ar).toContain('يمكنك استخدام حساب Cashly نفسه عبر الموقع وTelegram')
+    expect(en).toContain('Use the same Cashly account on Web and Telegram')
+    expect(fr).toContain('Utilisez le même compte Cashly sur le Web et Telegram')
+    expect(`${ar}${en}${fr}`).not.toMatch(/future web portal|future connexion Web|واجهة العميل المتاحة حالياً/i)
+  })
+
   it('links Deals and Activity only to their official public channels without fake feeds', () => {
     const deals = renderPublicPage('en', '/deals', '/deals')
     const activity = renderPublicPage('en', '/activity', '/activity')
