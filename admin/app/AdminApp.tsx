@@ -558,7 +558,7 @@ function UserDetailPage(){
   </>
 }
 
-interface NotificationRow{id:number;eventType:string;status:string;attempts:number;lastAttemptAt:string|null;availableAt:string;lockedAt:string|null;sentAt:string|null;createdAt:string;failureCategory:string|null;lockState:string;staleLock:boolean;manualRetryUsed:boolean;retryEligible:boolean;retryReason:string;acknowledged:boolean;acknowledgedAt:string|null;acknowledgementEligible:boolean;acknowledgementReasonCode:string}
+interface NotificationRow{id:number;eventType:string;status:string;attempts:number;lastAttemptAt:string|null;availableAt:string;lockedAt:string|null;sentAt:string|null;createdAt:string;failureCategory:string|null;lockState:string;staleLock:boolean;manualRetryUsed:boolean;retryEligible:boolean;retryReason:string;acknowledged:boolean;acknowledgedAt:string|null;acknowledgementEligible:boolean;acknowledgementReasonCode:string;unread:boolean}
 interface NotificationMetrics{pending:number;sending:number;sent:number;failed:number;retryable:number;manualRetryUsed:number;acknowledged:number;staleLocks:number;sentLast24Hours:number;staleLockMinutes:number;automaticRetryCeiling:number}
 function RetryNotificationButton({row}:{row:NotificationRow}){
   const [busy,setBusy]=useState(false)
@@ -627,7 +627,7 @@ function NotificationsPage(){
     </div>
     <AsyncState state={state}>{(data)=>data.items.length===0?<Empty title="No notifications" description="No notifications match the current filters."/>:<>
       <DataTable heads={['ID','Event','Status','Delivery attempts','Last attempt','Failure','Lock','Manual retry','Acknowledgement','Action']}>
-        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={'/notifications/'+row.id} state={{from:location.pathname+location.search}}>{row.id}</Link></td><td>{notificationEventLabel(row.eventType)}</td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.lastAttemptAt)}</td><td>{row.failureCategory??EMPTY_VALUE}</td><td>{row.staleLock?'Stale':row.lockState==='active'?'Active':row.lockState==='unexpected_lock'?'Unexpected lock':'Not locked'}</td><td>{row.manualRetryUsed?'Used':row.retryEligible?'Available':'Not available'}</td><td>{row.acknowledged?'Acknowledged':row.acknowledgementEligible?'Available':'Not acknowledged'}</td><td><RetryNotificationButton row={row}/><AcknowledgeNotificationButton row={row}/></td></tr>)}
+        {data.items.map((row)=><tr key={row.id} className={row.unread?'admin-unread-row':undefined}><td className="primary"><Link className="table-link" to={'/notifications/'+row.id} state={{from:location.pathname+location.search}}>{row.id}{row.unread&&<span className="cell-note">Unread</span>}</Link></td><td>{notificationEventLabel(row.eventType)}</td><td><Badge domain="notification" value={row.status}/></td><td>{row.attempts}</td><td>{formatAdminDate(row.lastAttemptAt)}</td><td>{row.failureCategory??EMPTY_VALUE}</td><td>{row.staleLock?'Stale':row.lockState==='active'?'Active':row.lockState==='unexpected_lock'?'Unexpected lock':'Not locked'}</td><td>{row.manualRetryUsed?'Used':row.retryEligible?'Available':'Not available'}</td><td>{row.acknowledged?'Acknowledged':row.acknowledgementEligible?'Available':'Not acknowledged'}</td><td><RetryNotificationButton row={row}/><AcknowledgeNotificationButton row={row}/></td></tr>)}
       </DataTable>
       <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
     </>}</AsyncState>
@@ -655,6 +655,8 @@ function NotificationDetailPage(){
   const {id=''}=useParams()
   const detailState=useApi<NotificationDetail>('/api/admin/notifications/'+encodeURIComponent(id))
   const auditState=useApi<{items:NotificationAuditEntry[]}>('/api/admin/notifications/'+encodeURIComponent(id)+'/audit')
+  const readRecorded=useRef<number|null>(null)
+  useEffect(()=>{const detail=detailState.data;if(!detail?.unread||readRecorded.current===detail.id)return;readRecorded.current=detail.id;void adminGet<{csrfToken:string}>('/api/admin/csrf').then(csrf=>adminPost<{unreadCounts:{notifications:number;support:number}}>(`/api/admin/read-state/notifications/${detail.id}`,{},csrf.csrfToken)).then(result=>window.dispatchEvent(new CustomEvent('cashly:admin-unread',{detail:result.unreadCounts}))).catch(()=>{if(readRecorded.current===detail.id)readRecorded.current=null})},[detailState.data])
   return <>
     <Breadcrumb to="/notifications" label="Back to Notifications"/>
     <PageHeading title="Notification" description="Safe delivery diagnostics and admin action history. Payloads and destinations are never shown."/>
@@ -716,7 +718,8 @@ export function AdminApp(){
   const [open,setOpen]=useState(false)
   const [collapsed,setCollapsed]=useState(()=>readSidebarPreference(browserSidebarStorage()))
   const location=useLocation()
-   const identity=useApi<{identity:{email:string|null};roleLabel:string;capabilities:string[]}>('/api/admin/me')
+   const identity=useApi<{identity:{email:string|null};roleLabel:string;capabilities:string[];unreadCounts:{notifications:number;support:number}}>('/api/admin/me')
+   const [unreadCounts,setUnreadCounts]=useState({notifications:0,support:0})
   const menuButtonRef=useRef<HTMLButtonElement>(null)
   const sidebarRef=useRef<HTMLElement>(null)
    const canManageTeam=identity.data?.capabilities.includes('team_roles_manage')===true
@@ -727,6 +730,8 @@ export function AdminApp(){
    const navigation=visibleNavigation.flatMap(group=>group.items)
   const title=navigation.find((item)=>item.path==='/'?location.pathname==='/':location.pathname.startsWith(item.path))?.label??'Dashboard'
   useEffect(()=>writeSidebarPreference(collapsed,browserSidebarStorage()),[collapsed])
+  useEffect(()=>{if(identity.data?.unreadCounts)setUnreadCounts(identity.data.unreadCounts)},[identity.data])
+  useEffect(()=>{const update=(event:Event)=>setUnreadCounts((event as CustomEvent<{notifications:number;support:number}>).detail);window.addEventListener('cashly:admin-unread',update);return()=>window.removeEventListener('cashly:admin-unread',update)},[])
   useEffect(()=>setOpen(false),[location.pathname])
   useEffect(()=>{
     if(!open)return
@@ -755,7 +760,7 @@ export function AdminApp(){
     <aside ref={sidebarRef} id="admin-sidebar" className={`sidebar ${open?'open':''}`} aria-label="Admin workspace">
       <div className="brand"><div className="brand-mark" aria-hidden="true">AC</div><div className="brand-copy"><strong>AliExpress Cashback</strong><span>Admin {MIDDLE_DOT} {roleLabel}</span></div><button className="sidebar-close" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"><AdminIcon name="close"/></button></div>
       <button className="sidebar-toggle" type="button" onClick={()=>setCollapsed(value=>!value)} aria-label={collapsed?'Expand sidebar':'Collapse sidebar'} aria-pressed={collapsed} data-tooltip={collapsed?'Expand sidebar':'Collapse sidebar'}><AdminIcon name={collapsed?'expand':'collapse'}/><span>{collapsed?'Expand sidebar':'Collapse sidebar'}</span></button>
-       <nav aria-label="Admin navigation">{visibleNavigation.map(group=><div className="nav-group" key={group.label}><span className="nav-group-label">{group.label}</span>{group.items.map(item=><NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)} aria-label={item.label} data-tooltip={item.label}><span className="nav-icon"><AdminIcon name={item.icon}/></span><span className="nav-label">{item.label}</span></NavLink>)}</div>)}</nav>
+       <nav aria-label="Admin navigation">{visibleNavigation.map(group=><div className="nav-group" key={group.label}><span className="nav-group-label">{group.label}</span>{group.items.map(item=>{const unread=item.path==='/notifications'?unreadCounts.notifications:item.path==='/support'?unreadCounts.support:0,unreadKind=item.path==='/support'?'support ticket':'notification';return <NavLink key={item.path} to={item.path} end={item.path==='/' } onClick={()=>setOpen(false)} aria-label={item.label} data-tooltip={item.label}><span className="nav-icon"><AdminIcon name={item.icon}/></span><span className="nav-label">{item.label}</span>{unread>0&&<span className="admin-unread-badge" aria-label={`${unread} unread ${unreadKind}${unread===1?'':'s'}`}>{unread>9?'9+':unread}</span>}</NavLink>})}</div>)}</nav>
       <div className="sidebar-footer" tabIndex={0} aria-label={`Access protected. Current role: ${roleLabel}`} data-tooltip={`Access protected · ${roleLabel}`}><span className="role-icon"><AdminIcon name="shield"/></span><div className="sidebar-footer-copy"><span><i className="dot"/>Access protected</span><strong>{roleLabel}</strong></div></div>
     </aside>
     {open&&<button className="scrim" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"/>}

@@ -119,6 +119,7 @@ export interface CustomerMeResponse {
   locale: PublicLocale
   destinationCountryCode: string
   destinationCountryConfirmed: boolean
+  unreadNotificationCount: number
 }
 
 export type CustomerSupportStatus = 'open' | 'waiting_customer' | 'waiting_staff' | 'closed'
@@ -135,8 +136,9 @@ export interface CustomerSupportDetailResponse {
 
 export interface CustomerNotificationInboxResponse {
   items: Array<{
-    eventType: string; title: string; body: string; createdAt: string; ctaPath: string
+    id:number;eventType: string; title: string; body: string; createdAt: string; ctaPath: string
     amount: string | null; currency: string | null
+    readAt:string|null;unread:boolean
   }>
   page: number; totalPages: number; total: number
 }

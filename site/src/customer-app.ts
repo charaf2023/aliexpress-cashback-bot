@@ -83,7 +83,15 @@ const icon = (name: 'home' | 'orders' | 'cashback' | 'withdrawals' | 'account' |
   return `<svg class="app-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`
 }
 
-function navigation(locale: PublicLocale, active: CustomerAppRoute): string {
+const unreadWords:Record<PublicLocale,{item:string}>={ar:{item:'غير مقروء'},en:{item:'Unread'},fr:{item:'Non lu'}}
+const unreadCountLabel=(locale:PublicLocale,count:number)=>locale==='ar'?`${count} من الإشعارات غير المقروءة`:locale==='fr'?`${count} notification${count===1?' non lue':'s non lues'}`:`${count} unread notification${count===1?'':'s'}`
+function unreadBadge(locale:PublicLocale,count:number):string{
+  if(count<1)return''
+  const display=count>9?'9+':String(count)
+  return `<span class="customer-unread-badge" data-customer-unread-count aria-label="${unreadCountLabel(locale,count)}">${display}</span>`
+}
+
+function navigation(locale: PublicLocale, active: CustomerAppRoute,unreadCount=0): string {
   const links: Array<[CustomerAppRoute, CustomerAppTextKey, Parameters<typeof icon>[0]]> = [
     ['/app', 'dashboard', 'home'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders/add', 'addOrder', 'orders'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
     ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/notifications', 'notifications', 'notifications'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
@@ -92,12 +100,12 @@ function navigation(locale: PublicLocale, active: CustomerAppRoute): string {
     const selected = active === href
       || (href === '/app/orders' && /^\/app\/orders\/[0-9a-f-]{36}$/i.test(active))
       || (href === '/app/support' && active.startsWith('/app/support/'))
-    return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`
+    return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span>${href==='/app/notifications'?unreadBadge(locale,unreadCount):''}</a>`
   }).join('')
 }
 
-function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, preview = false): string {
-  const nav = navigation(locale, route)
+function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, preview = false,unreadCount=0): string {
+  const nav = navigation(locale, route,unreadCount)
   return `<div class="customer-app" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}">
     <a class="skip-link" href="#customer-content">${appText(locale, 'skip')}</a>
     ${preview ? `<div class="customer-preview-banner" role="status">${appText(locale, 'preview')}</div>` : ''}
@@ -300,7 +308,7 @@ function renderSupportDetail(locale: PublicLocale, data: CustomerSupportDetailRe
 }
 
 function renderNotifications(locale: PublicLocale, data: CustomerNotificationInboxResponse): string {
-  const items = data.items.length ? `<div class="customer-notification-list">${data.items.map((item) => `<article class="customer-notification customer-neon-card customer-notification--${escapeHtml(item.eventType)}">${icon('notifications')}<div><h2>${escapeHtml(item.title)}</h2><p>${escapeHtml(item.body).replace(/\n/g, '<br>')}</p><time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(new Date(item.createdAt).toLocaleString(locale))}</time></div><a class="customer-button customer-button--ghost" href="${escapeHtml(item.ctaPath)}">${appText(locale, 'view')}</a></article>`).join('')}</div>` : `<div class="customer-empty customer-neon-card">${icon('notifications')}<h2>${appText(locale, 'emptyNotifications')}</h2></div>`
+  const items = data.items.length ? `<div class="customer-notification-list">${data.items.map((item) => `<article class="customer-notification customer-neon-card customer-notification--${escapeHtml(item.eventType)}${item.unread?' is-unread':''}" data-customer-notification="${item.id}">${icon('notifications')}<div><h2>${item.unread?`<span class="customer-unread-dot" aria-hidden="true"></span><span class="sr-only">${unreadWords[locale].item}: </span>`:''}${escapeHtml(item.title)}</h2><p>${escapeHtml(item.body).replace(/\n/g, '<br>')}</p><time datetime="${escapeHtml(item.createdAt)}">${escapeHtml(new Date(item.createdAt).toLocaleString(locale))}</time></div><a class="customer-button customer-button--ghost" href="${escapeHtml(item.ctaPath)}" data-customer-notification-open="${item.id}" data-unread="${item.unread?'true':'false'}">${appText(locale, 'view')}</a></article>`).join('')}</div>` : `<div class="customer-empty customer-neon-card">${icon('notifications')}<h2>${appText(locale, 'emptyNotifications')}</h2></div>`
   const pagination = data.totalPages > 1 ? `<nav class="customer-pagination" aria-label="${appText(locale, 'notifications')}"><a class="customer-button customer-button--ghost${data.page <= 1 ? ' is-disabled' : ''}" href="/app/notifications?page=${data.page - 1}"${data.page <= 1 ? ' aria-disabled="true"' : ''}>${appText(locale, 'previous')}</a><span>${appText(locale, 'page')} ${data.page} ${appText(locale, 'of')} ${data.totalPages}</span><a class="customer-button customer-button--ghost${data.page >= data.totalPages ? ' is-disabled' : ''}" href="/app/notifications?page=${data.page + 1}"${data.page >= data.totalPages ? ' aria-disabled="true"' : ''}>${appText(locale, 'next')}</a></nav>` : ''
   return `${pageHeading(appText(locale, 'notificationsTitle'), appText(locale, 'notificationsIntro'))}${items}${pagination}`
 }
@@ -357,8 +365,9 @@ export function renderCustomerAppPage(
   locale: PublicLocale,
   data: unknown,
   preview = false,
+  unreadCount=0,
 ): string {
-  return shell(locale, route, contentFor(route, locale, data), preview)
+  return shell(locale, route, contentFor(route, locale, data), preview,unreadCount)
 }
 
 function endpointFor(route: CustomerAppRoute): string {
@@ -580,6 +589,26 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
     }))
   }
   if (!preview) {
+    root.querySelectorAll<HTMLAnchorElement>('[data-customer-notification-open]').forEach(link=>link.addEventListener('click',async event=>{
+      if(link.dataset.unread!=='true')return
+      event.preventDefault()
+      const notificationId=link.dataset.customerNotificationOpen
+      const destination=link.href
+      if(!notificationId)return
+      try{
+        const result=await postCustomerJson(`/api/customer/notifications/${encodeURIComponent(notificationId)}/read`,{})
+        if(result.ok){
+          const body=await result.json() as {unreadNotificationCount:number}
+          const card=link.closest<HTMLElement>('[data-customer-notification]')
+          card?.classList.remove('is-unread');card?.querySelector('.customer-unread-dot')?.remove();card?.querySelector('.sr-only')?.remove();link.dataset.unread='false'
+          root.querySelectorAll<HTMLElement>('[data-customer-unread-count]').forEach(badge=>{
+            if(body.unreadNotificationCount<1){badge.remove();return}
+            badge.textContent=body.unreadNotificationCount>9?'9+':String(body.unreadNotificationCount)
+            badge.setAttribute('aria-label',unreadCountLabel(locale,body.unreadNotificationCount))
+          })
+        }
+      }finally{location.assign(destination)}
+    }))
     root.querySelector<HTMLFormElement>('[data-shop-form]')?.addEventListener('submit', async (event) => {
       event.preventDefault()
       const form = event.currentTarget as HTMLFormElement
@@ -807,6 +836,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
     document.title = `Cashly · ${appText(locale, 'appName')}`
     root.innerHTML = renderCustomerLoading(locale, route)
     installCustomerInteractions(root, run, locale, preview, replacementPreview)
+    let meUnreadCount=0
     try {
       let data: unknown
       if (preview) {
@@ -829,6 +859,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           throw new Error('session unavailable')
         }
         const me = await meResponse.json() as CustomerMeResponse
+        meUnreadCount=me.unreadNotificationCount
         locale = normalizePublicLocale(me.locale)
         document.documentElement.lang = locale
         document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
@@ -883,7 +914,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           data = { ...(data as object), options: await optionsResponse.json(), replacements: await replacementsResponse.json() }
         }
       }
-      root.innerHTML = renderCustomerAppPage(route, locale, data, preview)
+      root.innerHTML = renderCustomerAppPage(route, locale, data, preview,preview?0:meUnreadCount)
       installCustomerInteractions(root, run, locale, preview, replacementPreview)
     } catch {
       root.innerHTML = renderError(locale, route)

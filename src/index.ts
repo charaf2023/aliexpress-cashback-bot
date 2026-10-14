@@ -56,6 +56,7 @@ import {
   getCustomerSupportListHttp,
   getCustomerWithdrawalOptionsHttp,
   postCustomerLocale,
+  postCustomerNotificationRead,
   postCustomerCountry,
   postCustomerReplacement,
   postCustomerShop,
@@ -128,6 +129,7 @@ for (const path of ['/api/customer/support', '/api/customer/support/']) app.use(
 for (const path of ['/api/customer/support/:reference/messages', '/api/customer/support/:reference/messages/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.supportReply))
 for (const path of ['/api/customer/withdrawals', '/api/customer/withdrawals/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.withdrawal))
 for (const path of ['/api/customer/replacements/:reference', '/api/customer/replacements/:reference/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.replacement))
+for (const path of ['/api/customer/notifications/:id/read', '/api/customer/notifications/:id/read/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.notificationRead))
 for (const path of ['/auth/identity/decision', '/auth/identity/decision/']) app.use(path, identityDecisionPreflight())
 
 app.use('/api/customer/*', preSessionRateLimit(['customer_api'], 'GET'))
@@ -197,8 +199,8 @@ app.post('/auth/identity/decision', (c) => postPendingIdentityDecision(c.req.raw
 app.post('/auth/identity/decision/', (c) => postPendingIdentityDecision(c.req.raw, c.env))
 app.get('/auth/handoff/:token', (c) => consumeCustomerWebHandoff(c.req.raw, c.req.param('token'), c.env))
 app.post('/auth/logout', (c) => logoutCustomerSession(c.req.raw, c.env))
-app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env))
-app.get('/api/me/', (c) => getCustomerSession(c.req.raw, c.env))
+app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env,undefined,true))
+app.get('/api/me/', (c) => getCustomerSession(c.req.raw, c.env,undefined,true))
 app.get('/api/customer/sign-in-methods', (c) => getConnectedProviders(c.req.raw, c.env))
 app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
 app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
@@ -206,6 +208,8 @@ app.post('/api/customer/orders', (c) => postCustomerOrderClaim(c.req.raw, c.env)
 app.post('/api/customer/orders/', (c) => postCustomerOrderClaim(c.req.raw, c.env))
 app.get('/api/customer/cashback', (c) => getCustomerCashback(c.req.raw, c.env))
 app.get('/api/customer/notifications', (c) => getCustomerNotifications(c.req.raw, c.env))
+app.post('/api/customer/notifications/:id/read',(c)=>postCustomerNotificationRead(c.req.raw,c.req.param('id'),c.env))
+app.post('/api/customer/notifications/:id/read/',(c)=>postCustomerNotificationRead(c.req.raw,c.req.param('id'),c.env))
 app.get('/api/customer/withdrawals', (c) => getCustomerWithdrawals(c.req.raw, c.env))
 app.get('/api/customer/account', (c) => getCustomerAccount(c.req.raw, c.env))
 app.post('/api/customer/shop', (c) => postCustomerShop(c.req.raw, c.env))

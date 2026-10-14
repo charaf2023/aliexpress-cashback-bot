@@ -28,6 +28,7 @@ import { parseOrderResyncBody, resyncKnownOrder } from './server/order-resync'
 import { parseManualProviderSyncBody } from './server/manual-provider-sync'
 import { changeFeatureControl, listFeatureControls, parseFeatureControlChange } from './server/feature-controls'
 import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminSupportTickets, parseSupportInbox, parseSupportReply, parseSupportStateAction } from './server/support'
+import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketViewed}from'./server/read-state'
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
 import type { FeatureControlId } from '../src/feature-controls/registry'
@@ -263,14 +264,16 @@ export function createAdminApp(
     await next()
   })
 
-  app.get('/api/admin/me', (c) => {
+  app.get('/api/admin/me', async(c) => {
     const identity = c.get('accessIdentity')
     const actor = c.get('actionActor')
+    let unreadCounts={notifications:0,support:0};try{unreadCounts=await getAdminUnreadCounts(actor.subject,c.env)}catch{console.error('Admin unread counts unavailable.')}
     return c.json({
       identity: { email: identity.email },
       roles: actor.roles,
       roleLabel: adminRoleLabel(actor),
       capabilities: ADMIN_CAPABILITIES.filter((capability) => hasCapability(actor, capability)),
+      unreadCounts,
     })
   })
   app.get('/api/admin/team',async(c)=>{
@@ -341,7 +344,7 @@ export function createAdminApp(
   app.get('/api/admin/support', async (c) => {
     const input=parseSupportInbox(new URL(c.req.url))
     if(!input)return c.json({error:'invalid_request'},400)
-    try{return c.json({...await listAdminSupportTickets(input,c.env),canManage:hasCapability(c.get('actionActor'),'support_manage')})}
+    try{const actor=c.get('actionActor');return c.json({...await listAdminSupportTickets(input,actor.subject,c.env),canManage:hasCapability(actor,'support_manage')})}
     catch{return c.json({error:'unavailable'},503)}
   })
   app.get('/api/admin/support/:reference',async(c)=>{
@@ -349,6 +352,13 @@ export function createAdminApp(
     if(!Number.isSafeInteger(after)||after<0)return c.json({error:'invalid_request'},400)
     try{const result=await getAdminSupportTicket(c.req.param('reference'),after,c.env);return result?c.json({...result,canManage:hasCapability(c.get('actionActor'),'support_manage')}):c.json({error:'not_found'},404)}
     catch{return c.json({error:'unavailable'},503)}
+  })
+  app.post('/api/admin/read-state/support/:reference',async c=>{
+    const actor=c.get('actionActor'),http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
+    const bounded=await readBoundedBody(c.req.raw,128).catch(()=>null);if(!bounded||!bounded.ok)return c.json({error:'invalid_request'},bounded?413:400)
+    const body=parseJsonObject(bounded.bytes),boundary=body&&Object.keys(body).length===1?Number(body.throughCustomerMessageId):NaN
+    if(!Number.isSafeInteger(boundary)||boundary<1)return c.json({error:'invalid_request'},400)
+    try{if(!await markAdminSupportTicketViewed(c.req.param('reference'),boundary,actor.subject,c.env))return c.json({error:'not_found'},404);return c.json({status:'read',unreadCounts:await getAdminUnreadCounts(actor.subject,c.env)})}catch{return c.json({error:'unavailable'},503)}
   })
   app.post('/api/admin/actions/support/:reference/reply',async(c)=>{
     const actor=c.get('actionActor');if(!hasCapability(actor,'support_manage'))return c.json({error:'forbidden'},403)
@@ -1344,7 +1354,7 @@ export function createAdminApp(
   app.get('/api/admin/notifications', async (c) => {
     const input = parseNotificationPageInput(new URL(c.req.url))
     if (!input) return c.json({ error: 'invalid_request' }, 400)
-    try { return c.json(await listOperationalNotifications(input, c.env)) }
+    try { const actor=c.get('actionActor');return c.json(await listOperationalNotifications(input,actor.subject,c.env)) }
     catch { console.error('Admin notifications read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/notifications/:id/audit', async (c) => {
@@ -1353,7 +1363,7 @@ export function createAdminApp(
     const requestId = crypto.randomUUID()
     const startedAt = Date.now()
     try {
-      const detail = await getNotificationDetail(id, c.env)
+      const detail = await getNotificationDetail(id,c.get('actionActor').subject,c.env)
       if (!detail) {
         logAdminOperationalEvent({ event:'notification.audit', requestId, notificationId:id, outcome:'not_found', durationMs:Date.now()-startedAt })
         return c.json({ error: 'not_found' }, 404)
@@ -1372,7 +1382,7 @@ export function createAdminApp(
     const requestId = crypto.randomUUID()
     const startedAt = Date.now()
     try {
-      const detail = await getNotificationDetail(id, c.env)
+      const detail = await getNotificationDetail(id,c.get('actionActor').subject,c.env)
       const outcome = detail ? 'success' : 'not_found'
       logAdminOperationalEvent({ event:'notification.detail', requestId, notificationId:id, outcome, durationMs:Date.now()-startedAt })
       return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404)
@@ -1380,6 +1390,12 @@ export function createAdminApp(
       logAdminOperationalEvent({ event:'notification.detail', requestId, notificationId:id, outcome:'unavailable', durationMs:Date.now()-startedAt })
       return c.json({ error: 'unavailable' }, 503)
     }
+  })
+  app.post('/api/admin/read-state/notifications/:id',async c=>{
+    const actor=c.get('actionActor'),id=positiveId(c.req.param('id'));if(!id)return c.json({error:'invalid_request'},400)
+    const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
+    const bounded=await readBoundedBody(c.req.raw,32).catch(()=>null);if(!bounded||!bounded.ok)return c.json({error:'invalid_request'},bounded?413:400);const body=parseJsonObject(bounded.bytes);if(!body||Object.keys(body).length)return c.json({error:'invalid_request'},400)
+    try{if(!await markAdminNotificationRead(id,actor.subject,c.env))return c.json({error:'not_found'},404);return c.json({status:'read',unreadCounts:await getAdminUnreadCounts(actor.subject,c.env)})}catch{return c.json({error:'unavailable'},503)}
   })
   app.get('/api/admin/analytics', async (c) => {
     if (!hasCapability(c.get('actionActor'),'business_analytics_view')) return c.json({error:'forbidden'},403)

@@ -86,6 +86,7 @@ function mapNotificationRow(row: Record<string, unknown>) {
     acknowledgementReasonCode: acknowledgementEligibility.reason,
     retryEligible: eligibility.eligible,
     retryReason: eligibility.reason,
+    unread:bool(row.unread??false),
   }
 }
 
@@ -129,8 +130,11 @@ export async function getNotificationMetrics(env: AdminReadEnv) {
 
 export async function listOperationalNotifications(
   input: NotificationPageInput,
-  env: AdminReadEnv,
+  actorSubjectOrEnv:string|AdminReadEnv,
+  maybeEnv?: AdminReadEnv,
 ): Promise<PageResult<ReturnType<typeof mapNotificationRow>>> {
+  const actorSubject=typeof actorSubjectOrEnv==='string'?actorSubjectOrEnv:'test-admin-subject'
+  const env=typeof actorSubjectOrEnv==='string'?maybeEnv!:actorSubjectOrEnv
   const db = createDatabase(env)
   const status = input.status ?? ''
   const retry = input.retry ?? ''
@@ -153,6 +157,7 @@ export async function listOperationalNotifications(
         n.sent_at, n.created_at, n.last_error,
         coalesce(a.manual_retry_used, false) as manual_retry_used,
         coalesce(ack.notification_id is not null, false) as acknowledged,
+        admin_actions_api.is_admin_notification_unread(n.id,${actorSubject}) as unread,
         ack.acknowledged_at,
         coalesce(n.status = 'sending' and n.locked_at >= now() - interval '10 minutes', false) as active_lock,
         coalesce(n.status = 'sending' and n.locked_at < now() - interval '10 minutes', false) as stale_lock

@@ -60,6 +60,7 @@ let reconciliationCenterUpgradeApplied = false
 let reconciliationCenterRollbackVerified = false
 let lifecycleNotificationsUpgradeApplied = false
 let lifecycleNotificationsRollbackVerified = false
+let notificationReadStateRollbackVerified = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -299,6 +300,13 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         lifecycleNotificationsUpgradeApplied=
           query("select count(*) from pg_trigger where tgname in ('cashback_claim_expiry_notification','cashback_item_lifecycle_notifications','withdrawal_lifecycle_notification','allocation_replacement_required_notification','support_reply_lifecycle_notification','support_resolved_lifecycle_notification');").output==='6'
           && Number(query("select count(*) from pg_proc p where p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public'] and p.proname like 'enqueue_%_notification';").output)>=4
+      }else if(entry.tag==='0063_notification_read_state'){
+        const migration=readFileSync(resolve('drizzle',entry.tag+'.sql'),'utf8')
+        const forced=query(`begin; set role neondb_owner; ${migration}\nselect 1/0; commit;`,true)
+        notificationReadStateRollbackVerified=forced.status!==0
+          && query("select count(*) from information_schema.columns where table_schema='public' and table_name='customer_notification_outbox' and column_name='read_at';").output==='0'
+          && query("select (to_regclass('admin_actions_api.admin_notification_reads') is null and to_regclass('admin_actions_api.admin_support_ticket_views') is null)::text;").output==='true'
+        query(`set role neondb_owner; ${migration}\nreset role;`)
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -331,6 +339,43 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(lifecycleNotificationsUpgradeApplied).toBe(true)
     expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where p.proname like 'enqueue_%_notification' and has_function_privilege('public',p.oid,'EXECUTE');").output).toBe('0')
     expect(query("select has_schema_privilege('admin_action_executor','public','CREATE')::text;").output).toBe('false')
+  })
+  it('applies 0063 transactionally with narrow read-state privileges and indexes',()=>{
+    expect(notificationReadStateRollbackVerified).toBe(true)
+    expect(query("select count(*) from pg_indexes where schemaname in('public','admin_actions_api') and indexname in('customer_notification_outbox_unread_user_idx','admin_notification_reads_notification_idx','admin_support_ticket_views_ticket_idx');").output).toBe('3')
+    expect(query("select has_column_privilege('cashly_runtime','public.customer_notification_outbox','read_at','UPDATE')||'|'||has_table_privilege('admin_actions','admin_actions_api.admin_notification_reads','INSERT,UPDATE,DELETE')||'|'||has_table_privilege('admin_readonly','admin_actions_api.admin_support_ticket_views','INSERT,UPDATE,DELETE');").output).toBe('false|false|false')
+    expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.mark_customer_notification_read(integer,integer)','EXECUTE')||'|'||has_function_privilege('admin_actions','admin_actions_api.mark_admin_notification_read(integer,text)','EXECUTE')||'|'||has_function_privilege('public','admin_actions_api.mark_admin_support_ticket_viewed(uuid,text,integer)','EXECUTE');").output).toBe('true|true|false')
+  })
+  it('keeps customer read acknowledgement ownership-scoped, idempotent, and delivery-independent',()=>{
+    query("delete from public.customer_notification_outbox; insert into public.customer_notification_outbox(user_id,event_type,dedupe_key,payload,status) values(1,'order_detected','read-state-user-1','{}','sent'),(2,'order_detected','read-state-user-2','{}','failed');")
+    const ownId=query("select id from public.customer_notification_outbox where dedupe_key='read-state-user-1';").output
+    const otherId=query("select id from public.customer_notification_outbox where dedupe_key='read-state-user-2';").output
+    const first=query(`set role cashly_runtime; select result_code||'|'||(read_at is not null)::text from cashly_runtime_api.mark_customer_notification_read(1,${ownId}); reset role;`).output.split(/\r?\n/)[0]
+    const firstTimestamp=query(`select read_at::text from public.customer_notification_outbox where id=${ownId};`).output
+    expect(first).toBe('read|true')
+    expect(query(`set role cashly_runtime; select result_code from cashly_runtime_api.mark_customer_notification_read(1,${ownId}); reset role;`).output.split(/\r?\n/)[0]).toBe('read')
+    expect(query(`select read_at::text from public.customer_notification_outbox where id=${ownId};`).output).toBe(firstTimestamp)
+    expect(query(`set role cashly_runtime; select result_code from cashly_runtime_api.mark_customer_notification_read(1,${otherId}); reset role;`).output.split(/\r?\n/)[0]).toBe('not_found')
+    expect(query("select string_agg(status||'|'||(read_at is not null)::text,',' order by user_id) from public.customer_notification_outbox;").output).toBe('sent|true,failed|false')
+  })
+  it('isolates Admin notification and support read state per principal and preserves a concurrent customer reply',()=>{
+    query(`delete from admin_actions_api.admin_notification_reads;delete from admin_actions_api.admin_support_ticket_views;delete from admin_actions_api.admin_principals;
+      insert into admin_actions_api.admin_principals(normalized_email,access_subject,role,state,created_by_subject,created_by_email,created_by_role,bound_at) values
+      ('read-a@example.invalid','read-principal-a','support','active','fixture','fixture@example.invalid','owner',now()),
+      ('read-b@example.invalid','read-principal-b','support','active','fixture','fixture@example.invalid','owner',now());
+      delete from public.customer_notification_outbox;delete from public.support_ticket_messages;delete from public.support_tickets;
+      insert into public.customer_notification_outbox(user_id,event_type,dedupe_key,payload,status) values(1,'order_detected','admin-read-state','{}','pending');
+      insert into public.support_tickets(id,user_id,web_reference,category,status,locale) values(1963,1,'10000000-0000-4000-8000-000000001963','other','waiting_staff','en');
+      insert into public.support_ticket_messages(ticket_id,direction,source_message_id,body) values(1963,'customer_to_staff',196301,'First customer activity');`)
+    const notificationId=query("select id from public.customer_notification_outbox where dedupe_key='admin-read-state';").output
+    const firstMessageId=query("select id from public.support_ticket_messages where ticket_id=1963 and source_message_id=196301;").output
+    expect(query("set role admin_readonly;select notifications::text||'|'||support::text from admin_actions_api.get_admin_unread_counts('read-principal-a');reset role;").output).toBe('1|1')
+    expect(query(`set role admin_actions;select result_code from admin_actions_api.mark_admin_notification_read(${notificationId},'read-principal-a');select result_code from admin_actions_api.mark_admin_notification_read(${notificationId},'read-principal-a');select result_code from admin_actions_api.mark_admin_support_ticket_viewed('10000000-0000-4000-8000-000000001963','read-principal-a',${firstMessageId});reset role;`).output.split(/\r?\n/)).toEqual(['read','read','read'])
+    expect(query("set role admin_readonly;select notifications::text||'|'||support::text from admin_actions_api.get_admin_unread_counts('read-principal-a');select notifications::text||'|'||support::text from admin_actions_api.get_admin_unread_counts('read-principal-b');reset role;").output.split(/\r?\n/)).toEqual(['0|0','1|1'])
+    query("insert into public.support_ticket_messages(ticket_id,direction,source_message_id,body) values(1963,'staff_to_customer',196302,'Staff activity');")
+    expect(query("set role admin_readonly;select support from admin_actions_api.get_admin_unread_counts('read-principal-a');reset role;").output).toBe('0')
+    query("insert into public.support_ticket_messages(ticket_id,direction,source_message_id,body) values(1963,'customer_to_staff',196303,'Concurrent customer activity');")
+    expect(query("set role admin_readonly;select support from admin_actions_api.get_admin_unread_counts('read-principal-a');reset role;").output).toBe('1')
   })
   it('applies 0054 with narrow, fixed-path identity authority and no direct runtime identity DML',()=>{
     expect(crossProviderIdentityUpgradeApplied).toBe(true)

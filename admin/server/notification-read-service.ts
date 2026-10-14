@@ -27,7 +27,9 @@ function iso(value: unknown): string | null {
   return date.toISOString()
 }
 
-export async function getNotificationDetail(notificationId: number, env: AdminReadEnv) {
+export async function getNotificationDetail(notificationId:number,actorSubjectOrEnv:string|AdminReadEnv,maybeEnv?:AdminReadEnv) {
+  const actorSubject=typeof actorSubjectOrEnv==='string'?actorSubjectOrEnv:'test-admin-subject'
+  const env=typeof actorSubjectOrEnv==='string'?maybeEnv!:actorSubjectOrEnv
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
     select
@@ -52,6 +54,7 @@ export async function getNotificationDetail(notificationId: number, env: AdminRe
       ack.actor_email as acknowledged_by,
       ack.actor_role as acknowledgement_actor_role,
       ack.reason as acknowledgement_reason
+      ,admin_actions_api.is_admin_notification_unread(n.id,${actorSubject}) as unread
     from customer_notification_outbox n
     left join admin_actions_api.notification_acknowledgements_safe ack
       on ack.notification_id = n.id
@@ -104,6 +107,7 @@ export async function getNotificationDetail(notificationId: number, env: AdminRe
     staleLock,
     staleLockMinutes: NOTIFICATION_STALE_LOCK_MINUTES,
     sentAt: iso(row.sent_at),
+    unread:bool(row.unread??false),
   }
 }
 

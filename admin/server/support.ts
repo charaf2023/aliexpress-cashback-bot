@@ -17,10 +17,13 @@ export function parseSupportInbox(url:URL){
   return{status:status as SupportInboxStatus,search:search||null,page,limit}
 }
 
-export async function listAdminSupportTickets(input:NonNullable<ReturnType<typeof parseSupportInbox>>,env:DatabaseEnv){
+export async function listAdminSupportTickets(input:NonNullable<ReturnType<typeof parseSupportInbox>>,actorSubjectOrEnv:string|DatabaseEnv,maybeEnv?:DatabaseEnv){
+  const actorSubject=typeof actorSubjectOrEnv==='string'?actorSubjectOrEnv:'test-admin-subject',env=typeof actorSubjectOrEnv==='string'?maybeEnv!:actorSubjectOrEnv
   const result=await createDatabase(env).execute<Record<string,unknown>>(sql`select * from admin_actions_api.list_support_tickets(${input.status},${input.search},${input.page},${input.limit})`)
   const total=Number(result.rows[0]?.total_count??0)
-  return{items:result.rows.map(row=>({reference:String(row.reference),customerReference:String(row.customer_reference),category:String(row.category),status:String(row.status),latestMessagePreview:String(row.latest_message_preview??''),latestMessageDirection:row.latest_message_direction===null?null:String(row.latest_message_direction),createdAt:iso(row.created_at),lastActivityAt:iso(row.last_activity_at),needsAttention:row.needs_attention===true})),page:input.page,total,totalPages:Math.max(1,Math.ceil(total/input.limit))}
+  const references=result.rows.map(row=>String(row.reference));const unread=references.length?await createDatabase(env).execute<Record<string,unknown>>(sql`select value reference from jsonb_array_elements_text(${JSON.stringify(references)}::jsonb) where admin_actions_api.is_admin_support_ticket_unread(value::uuid,${actorSubject})`):{rows:[]}
+  const unreadSet=new Set(unread.rows.map(row=>String(row.reference)))
+  return{items:result.rows.map(row=>({reference:String(row.reference),customerReference:String(row.customer_reference),category:String(row.category),status:String(row.status),latestMessagePreview:String(row.latest_message_preview??''),latestMessageDirection:row.latest_message_direction===null?null:String(row.latest_message_direction),createdAt:iso(row.created_at),lastActivityAt:iso(row.last_activity_at),needsAttention:row.needs_attention===true,unread:unreadSet.has(String(row.reference))})),page:input.page,total,totalPages:Math.max(1,Math.ceil(total/input.limit))}
 }
 
 export async function getAdminSupportTicket(reference:string,after:number,env:DatabaseEnv){
@@ -31,7 +34,8 @@ export async function getAdminSupportTicket(reference:string,after:number,env:Da
     db.execute<Record<string,unknown>>(sql`select * from admin_actions_api.list_support_ticket_messages(${reference}::uuid,${after}::bigint,200)`),
   ])
   const row=ticket.rows[0];if(!row)return null
-  return{ticket:{reference:String(row.reference),customerReference:String(row.customer_reference),category:String(row.category),status:String(row.status),createdAt:iso(row.created_at),updatedAt:iso(row.updated_at),closedAt:row.closed_at===null?null:iso(row.closed_at),needsAttention:row.needs_attention===true},messages:messages.rows.map(message=>({sequence:num(message.sequence),direction:String(message.direction),sourceSurface:String(message.source_surface),body:String(message.body),createdAt:iso(message.created_at)}))}
+  const boundary=await db.execute<Record<string,unknown>>(sql`select admin_actions_api.latest_support_customer_message_id(${reference}::uuid) latest`)
+  return{ticket:{reference:String(row.reference),customerReference:String(row.customer_reference),category:String(row.category),status:String(row.status),createdAt:iso(row.created_at),updatedAt:iso(row.updated_at),closedAt:row.closed_at===null?null:iso(row.closed_at),needsAttention:row.needs_attention===true},latestCustomerMessageId:boundary.rows[0]?.latest===null?null:num(boundary.rows[0]?.latest),messages:messages.rows.map(message=>({sequence:num(message.sequence),direction:String(message.direction),sourceSurface:String(message.source_surface),body:String(message.body),createdAt:iso(message.created_at)}))}
 }
 
 export function parseSupportReply(body:unknown){

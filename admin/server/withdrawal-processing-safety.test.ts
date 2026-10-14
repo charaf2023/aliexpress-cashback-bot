@@ -10,6 +10,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
     expect(routes).toEqual([
       '/api/admin/actions/team',
       '/api/admin/actions/team/:id',
+      '/api/admin/read-state/support/:reference',
       '/api/admin/actions/support/:reference/reply',
       '/api/admin/actions/feature-controls/:featureId',
       '/api/admin/actions/notifications/:notificationId/retry',
@@ -28,6 +29,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
       '/api/admin/actions/funding/drafts',
       '/api/admin/actions/funding/:id/confirm',
       '/api/admin/actions/funding/:id/cancel',
+      '/api/admin/read-state/notifications/:id',
       '/api/admin/actions/expenses',
       '/api/admin/actions/expenses/:expenseId/correct',
       '/api/admin/actions/expenses/:expenseId/void',

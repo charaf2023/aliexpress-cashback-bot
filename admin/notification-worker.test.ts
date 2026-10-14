@@ -33,7 +33,7 @@ describe('notification operations routes', () => {
   it('passes validated safe filters to the list service', async () => {
     const response = await createAdminApp(verified).request('https://admin.test/api/admin/notifications?status=failed&retry=eligible&manualRetry=unused&stale=false&page=1&limit=25', { headers }, env)
     expect(response.status).toBe(200)
-    expect(listOperationalNotifications).toHaveBeenCalledWith(expect.objectContaining({ status:'failed',retry:'eligible',manualRetry:'unused',stale:'false' }), expect.anything())
+    expect(listOperationalNotifications).toHaveBeenCalledWith(expect.objectContaining({ status:'failed',retry:'eligible',manualRetry:'unused',stale:'false' }), 'admin', expect.anything())
   })
 
   it('rejects unsafe notification searches', async () => {

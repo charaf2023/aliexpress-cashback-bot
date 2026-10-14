@@ -122,6 +122,7 @@ const defaultDependencies: CustomerWebServiceDependencies = {
 }
 
 export interface CustomerWebNotification {
+  id: number
   eventType: string
   title: string
   body: string
@@ -129,6 +130,8 @@ export interface CustomerWebNotification {
   ctaPath: string
   amount: string | null
   currency: string | null
+  readAt: string | null
+  unread: boolean
 }
 
 export function renderCustomerWebNotification(
@@ -136,10 +139,13 @@ export function renderCustomerWebNotification(
   payload: unknown,
   createdAt: Date,
   locale: CustomerLocale,
+  id = 0,
+  readAt: Date | null = null,
 ): CustomerWebNotification | null {
   const rendered = renderLifecycleNotification(eventType, payload, locale)
   if (!rendered) return null
   return {
+    id,
     eventType: rendered.eventType,
     title: rendered.title,
     body: rendered.body,
@@ -147,6 +153,8 @@ export function renderCustomerWebNotification(
     ctaPath: rendered.ctaPath,
     amount: rendered.amount,
     currency: rendered.currency,
+    readAt: readAt?.toISOString()??null,
+    unread: readAt===null,
   }
 }
 
@@ -161,7 +169,7 @@ export async function getCustomerWebNotifications(
   const safeLimit = Math.min(Math.max(limit, 1), 25)
   const db = createDatabase(env)
   const [rows, totals] = await Promise.all([
-    db.select({ eventType: customerNotificationOutbox.eventType, payload: customerNotificationOutbox.payload, createdAt: customerNotificationOutbox.createdAt })
+    db.select({ id:customerNotificationOutbox.id,eventType: customerNotificationOutbox.eventType, payload: customerNotificationOutbox.payload, createdAt: customerNotificationOutbox.createdAt,readAt:customerNotificationOutbox.readAt })
       .from(customerNotificationOutbox).where(eq(customerNotificationOutbox.userId, userId))
       .orderBy(desc(customerNotificationOutbox.createdAt), desc(customerNotificationOutbox.id))
       .limit(safeLimit).offset((safePage - 1) * safeLimit),
@@ -169,7 +177,7 @@ export async function getCustomerWebNotifications(
       .where(eq(customerNotificationOutbox.userId, userId)),
   ])
   const items = rows.flatMap((row) => {
-    const rendered = renderCustomerWebNotification(row.eventType, row.payload, row.createdAt, locale)
+    const rendered = renderCustomerWebNotification(row.eventType,row.payload,row.createdAt,locale,row.id,row.readAt)
     return rendered ? [rendered] : []
   })
   const total = totals[0]?.count ?? 0

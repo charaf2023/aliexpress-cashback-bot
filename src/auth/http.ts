@@ -477,6 +477,7 @@ export async function getCustomerSession(
   request: Request,
   env: CustomerAuthEnv,
   overrides?: Partial<AuthDependencies>,
+  includeUnreadCount = false,
 ): Promise<Response> {
   const resolution = await resolveCustomerSession(request, env, overrides)
   if (resolution.ok) {
@@ -488,11 +489,15 @@ export async function getCustomerSession(
       minute: limitEnv.CUSTOMER_READ_MINUTE_LIMITER,
     })
     if (limited !== 'allowed') return applicationRateLimitResponse(limited)
+    const unreadNotificationCount=includeUnreadCount
+      ?await (await import('../notifications/read-state')).countCustomerUnreadNotifications(resolution.session.userId,env)
+      :undefined
     return json({
       authenticated: true,
       locale: resolution.session.locale,
       destinationCountryCode: resolution.session.destinationCountryCode,
       destinationCountryConfirmed: resolution.session.destinationCountryConfirmed,
+      ...(includeUnreadCount?{unreadNotificationCount}:{}),
     }, 200)
   }
   if (resolution.error === 'invalid_origin') return json({ error: resolution.error }, 403)

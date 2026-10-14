@@ -16,6 +16,7 @@ import {
 import type { FeatureControlId } from '../feature-controls/registry'
 import type { WithdrawalAllocationInput } from '../withdrawals/service'
 import { deliverSupportOutbox } from '../support/service'
+import { countCustomerUnreadNotifications,markCustomerNotificationRead } from '../notifications/read-state'
 import {
   createCustomerShoppingOffers,
   createCustomerWebSupport,
@@ -45,6 +46,7 @@ export const customerBodyByteCaps = {
   supportReply: 12 * 1024,
   withdrawal: 8 * 1024,
   replacement: 8 * 1024,
+  notificationRead: 32,
 } as const
 
 function response(body: object, status: number): Response {
@@ -53,6 +55,18 @@ function response(body: object, status: number): Response {
     'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff',
   } })
+}
+
+export async function postCustomerNotificationRead(request:Request,notificationIdText:string,env:CustomerActionHttpEnv):Promise<Response>{
+  const context=await prepareMutation(request,env,customerBodyByteCaps.notificationRead,'customer_read')
+  if('response'in context)return context.response
+  const notificationId=Number(notificationIdText)
+  if(!Number.isSafeInteger(notificationId)||notificationId<1||!context.body||!keysExactly(context.body,[]))return response({error:'invalid_request'},400)
+  try{
+    const marked=await markCustomerNotificationRead(context.session.userId,notificationId,env)
+    if(!marked)return response({error:'not_found'},404)
+    return response({...marked,unreadNotificationCount:await countCustomerUnreadNotifications(context.session.userId,env)},200)
+  }catch{return response({error:'unavailable'},503)}
 }
 
 function keysExactly(value: Record<string, unknown>, allowed: readonly string[]): boolean {

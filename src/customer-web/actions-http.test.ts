@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   claim: vi.fn(),
   feature: vi.fn(),
   deliver: vi.fn(),
+  markNotificationRead: vi.fn(), countUnreadNotifications: vi.fn(),
 }))
 
 vi.mock('../auth/http', () => ({
@@ -40,6 +41,10 @@ vi.mock('../feature-controls/service', () => ({
   ),
 }))
 vi.mock('../support/service', () => ({ deliverSupportOutbox: mocks.deliver }))
+vi.mock('../notifications/read-state',()=>({
+  markCustomerNotificationRead:mocks.markNotificationRead,
+  countCustomerUnreadNotifications:mocks.countUnreadNotifications,
+}))
 
 import {
   getCustomerOrderDetailHttp,
@@ -47,6 +52,7 @@ import {
   getCustomerCountryHttp,
   postCustomerCountry,
   postCustomerLocale,
+  postCustomerNotificationRead,
   postCustomerShop,
   postCustomerOrderClaim,
   postCustomerReplacement,
@@ -84,6 +90,8 @@ describe('C2 customer action HTTP boundary', () => {
     mocks.resolveSession.mockResolvedValue(session)
     mocks.feature.mockResolvedValue({ enabled: true })
     mocks.deliver.mockResolvedValue({ sent: 1, manualReview: 0 })
+    mocks.markNotificationRead.mockResolvedValue({notificationId:41,readAt:'2026-10-14T05:00:00.000Z'})
+    mocks.countUnreadNotifications.mockResolvedValue(3)
   })
 
   it('fails closed before shopping when the session or CSRF boundary rejects', async () => {
@@ -229,6 +237,24 @@ describe('C2 customer action HTTP boundary', () => {
     const result = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
     expect(result.status).toBe(200)
     expect(mocks.shop).toHaveBeenCalledWith(71, 'https://www.aliexpress.com/item/1.html', env)
+  })
+
+  it('marks exactly one owned notification from the authenticated session and is idempotent',async()=>{
+    const first=await postCustomerNotificationRead(request('/api/customer/notifications/41/read',{}),'41',env)
+    expect(first.status).toBe(200)
+    expect(mocks.markNotificationRead).toHaveBeenCalledWith(71,41,env)
+    expect(await first.json()).toEqual({notificationId:41,readAt:'2026-10-14T05:00:00.000Z',unreadNotificationCount:3})
+    const second=await postCustomerNotificationRead(request('/api/customer/notifications/41/read',{}),'41',env)
+    expect(second.status).toBe(200)
+    expect(mocks.markNotificationRead).toHaveBeenCalledTimes(2)
+  })
+
+  it('cannot mark another customer notification or smuggle writable fields',async()=>{
+    expect((await postCustomerNotificationRead(request('/api/customer/notifications/41/read',{userId:999}),'41',env)).status).toBe(400)
+    expect(mocks.markNotificationRead).not.toHaveBeenCalled()
+    mocks.markNotificationRead.mockResolvedValueOnce(null)
+    expect((await postCustomerNotificationRead(request('/api/customer/notifications/99/read',{}),'99',env)).status).toBe(404)
+    expect(mocks.markNotificationRead).toHaveBeenCalledWith(71,99,env)
   })
 
   it('binds an Order-ID claim only to the authenticated session customer', async () => {

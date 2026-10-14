@@ -5,9 +5,9 @@ const migration=readFileSync('drizzle/0062_lifecycle_notifications.sql','utf8')
 const journal=JSON.parse(readFileSync('drizzle/meta/_journal.json','utf8')) as {entries:Array<{idx:number;tag:string}>}
 
 describe('Phase 19 lifecycle notification migration safety',()=>{
-  it('is migration 62 of 62 and adds no scheduler',()=>{
-    expect(journal.entries).toHaveLength(62)
-    expect(journal.entries.at(-1)).toEqual(expect.objectContaining({idx:61,tag:'0062_lifecycle_notifications'}))
+  it('remains migration 0062 after the read-state migration and adds no scheduler',()=>{
+    expect(journal.entries).toHaveLength(63)
+    expect(journal.entries[61]).toEqual(expect.objectContaining({idx:61,tag:'0062_lifecycle_notifications'}))
     expect(migration).not.toMatch(/cron|scheduled\s*\(/i)
   })
 
