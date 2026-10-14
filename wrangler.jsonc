@@ -80,7 +80,7 @@
     ]
   },
   "vars": {
-    "ACQUISITION_TRACKING_ENABLED": "false",
+    "ACQUISITION_TRACKING_ENABLED": "true",
     "ALIEXPRESS_TRACKING_ID": "bot",
     "ALIEXPRESS_SHIP_TO_COUNTRY": "DZ",
     "CLAIM_LOOKUP_GRACE_HOURS": "72",
