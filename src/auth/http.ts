@@ -21,6 +21,8 @@ import {
   type PhaseARateLimitEnv,
 } from '../abuse/rate-limit'
 import { checkFeatureControl, featureTemporarilyUnavailableResponse, type FeatureControlEnv } from '../feature-controls/service'
+import { bindWebAcquisitionFromRequest, clearAcquisitionCookie } from '../acquisition/http'
+import type { AcquisitionEnv } from '../acquisition/service'
 
 const FLOW_COOKIE = '__Host-cashly_oidc'
 const SESSION_COOKIE = '__Host-cashly_session'
@@ -116,7 +118,7 @@ function configurationError(): Response {
 
 export async function issueCustomerSessionRedirect(input: {
   request: Request; userId: number; returnPath: string; webOrigin: string
-  store: CustomerAuthStore; now: Date; randomToken(): string
+  store: CustomerAuthStore; now: Date; randomToken(): string; acquisitionEnv?: AcquisitionEnv
 }): Promise<Response> {
   const existingSession = cookieValue(input.request, SESSION_COOKIE)
   if (existingSession) await input.store.revokeSession(await sha256Base64Url(existingSession), input.now)
@@ -131,6 +133,14 @@ export async function issueCustomerSessionRedirect(input: {
   headers.append('set-cookie', hostCookie(CSRF_COOKIE, csrfToken, SESSION_SECONDS, false, 'Strict'))
   headers.append('set-cookie', clearHostCookie(PENDING_IDENTITY_COOKIE, true, 'Lax'))
   headers.append('set-cookie', clearHostCookie(PENDING_IDENTITY_CSRF_COOKIE, false, 'Strict'))
+  if (input.acquisitionEnv) {
+    try {
+      const acquisitionCookie = await bindWebAcquisitionFromRequest(input.request, input.userId, input.acquisitionEnv)
+      if (acquisitionCookie) headers.append('set-cookie', acquisitionCookie)
+    } catch {
+      console.warn('Acquisition binding failed.', { error_category: 'acquisition_storage' })
+    }
+  }
   return new Response(null, { status: 303, headers })
 }
 
@@ -295,7 +305,7 @@ export async function completeTelegramWebLogin(
     }
     const response = await issueCustomerSessionRedirect({ request, userId,
       returnPath: flow.returnPath, webOrigin: config.webOrigin, store: deps.store,
-      now, randomToken: deps.randomToken })
+      now, randomToken: deps.randomToken, acquisitionEnv: env })
     response.headers.append('set-cookie', clearHostCookie(FLOW_COOKIE, true, 'Lax'))
     return response
   } catch (error) {
@@ -371,6 +381,12 @@ export async function consumeCustomerWebHandoff(
     })
     headers.append('set-cookie', hostCookie(SESSION_COOKIE, sessionToken, SESSION_SECONDS, true, 'Lax'))
     headers.append('set-cookie', hostCookie(CSRF_COOKIE, csrfToken, SESSION_SECONDS, false, 'Strict'))
+    try {
+      const acquisitionCookie = await bindWebAcquisitionFromRequest(request, handoff.userId, env)
+      if (acquisitionCookie) headers.append('set-cookie', acquisitionCookie)
+    } catch {
+      console.warn('Acquisition handoff binding failed.', { error_category: 'acquisition_storage' })
+    }
     return new Response(null, { status: 303, headers })
   } catch {
     console.error('Customer handoff failed.', { error_category: 'handoff_storage' })
@@ -550,6 +566,7 @@ export async function logoutCustomerSession(
     })
     headers.append('set-cookie', clearHostCookie(SESSION_COOKIE, true, 'Lax'))
     headers.append('set-cookie', clearHostCookie(CSRF_COOKIE, false, 'Strict'))
+    headers.append('set-cookie', clearAcquisitionCookie())
     return new Response(null, { status: 204, headers })
   } catch {
     return configurationError()

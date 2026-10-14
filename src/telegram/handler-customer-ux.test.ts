@@ -249,7 +249,10 @@ describe('Cashly core Telegram handler UX', () => {
     findUser.mockResolvedValue({ id: 7, telegramUserId: '42', locale, destinationCountryCode: 'DZ', destinationCountryConfirmedAt: new Date(), createdAt: new Date() })
     const bot = transport()
     const generate = vi.fn().mockResolvedValue([{ key: 'standard', label: 'Standard', affiliateUrl: 'https://s.click.aliexpress.com/example' }])
-    await expect(handleTelegramUpdate(message('https://www.aliexpress.com/item/1005000000000000.html'), env, bot, generate)).resolves.toMatchObject({ responseType: 'affiliate_link' })
+    const record = vi.fn().mockResolvedValue(undefined)
+    await expect(handleTelegramUpdate(message('https://www.aliexpress.com/item/1005000000000000.html'), env, bot, generate,
+      undefined, undefined, undefined, record)).resolves.toMatchObject({ responseType: 'affiliate_link' })
+    expect(record).toHaveBeenCalledWith(7, 'telegram', 1, env)
     const sent = bot.sendMessage.mock.calls.at(-1)
     expect(sent?.[1]).toContain(t(locale, 'shop.found'))
     const buttons = (sent?.[2]?.replyMarkup as { inline_keyboard?: Array<Array<{ text: string; callback_data?: string }>> })?.inline_keyboard?.flat() ?? []

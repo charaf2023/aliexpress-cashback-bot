@@ -61,6 +61,7 @@ let reconciliationCenterRollbackVerified = false
 let lifecycleNotificationsUpgradeApplied = false
 let lifecycleNotificationsRollbackVerified = false
 let notificationReadStateRollbackVerified = false
+let acquisitionFoundationRollbackVerified = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
@@ -307,6 +308,17 @@ suite('isolated PostgreSQL withdrawal processing', () => {
           && query("select count(*) from information_schema.columns where table_schema='public' and table_name='customer_notification_outbox' and column_name='read_at';").output==='0'
           && query("select (to_regclass('admin_actions_api.admin_notification_reads') is null and to_regclass('admin_actions_api.admin_support_ticket_views') is null)::text;").output==='true'
         query(`set role neondb_owner; ${migration}\nreset role;`)
+      }else if(entry.tag==='0064_customer_acquisition'){
+        const migration=readFileSync(resolve('drizzle',entry.tag+'.sql'),'utf8')
+        // Model the established production owner for pre-existing identity tables
+        // referenced by the new acquisition foreign keys and read model.
+        query(`alter table public.users owner to neondb_owner;
+          alter table public.customer_identities owner to neondb_owner;
+          alter table public.customer_pending_identities owner to neondb_owner;`)
+        const forced=query(`begin; set role neondb_owner; ${migration}\nselect 1/0; commit;`,true)
+        acquisitionFoundationRollbackVerified=forced.status!==0
+          && query("select (to_regclass('public.customer_acquisition_visitors') is null and to_regclass('public.customer_acquisition_touches') is null and to_regclass('public.customer_acquisition_pending_telegram') is null and to_regclass('public.customer_shopping_activity') is null)::text;").output==='true'
+        query(`set role neondb_owner; ${migration}\nreset role;`)
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -345,6 +357,43 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select count(*) from pg_indexes where schemaname in('public','admin_actions_api') and indexname in('customer_notification_outbox_unread_user_idx','admin_notification_reads_notification_idx','admin_support_ticket_views_ticket_idx');").output).toBe('3')
     expect(query("select has_column_privilege('cashly_runtime','public.customer_notification_outbox','read_at','UPDATE')||'|'||has_table_privilege('admin_actions','admin_actions_api.admin_notification_reads','INSERT,UPDATE,DELETE')||'|'||has_table_privilege('admin_readonly','admin_actions_api.admin_support_ticket_views','INSERT,UPDATE,DELETE');").output).toBe('false|false|false')
     expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.mark_customer_notification_read(integer,integer)','EXECUTE')||'|'||has_function_privilege('admin_actions','admin_actions_api.mark_admin_notification_read(integer,text)','EXECUTE')||'|'||has_function_privilege('public','admin_actions_api.mark_admin_support_ticket_viewed(uuid,text,integer)','EXECUTE');").output).toBe('true|true|false')
+  })
+  it('applies 0064 transactionally with narrow acquisition privileges and canonical attribution',()=>{
+    expect(acquisitionFoundationRollbackVerified).toBe(true)
+    expect(query("select count(*) from pg_indexes where schemaname='public' and indexname in('customer_acquisition_visitors_user_idx','customer_acquisition_visitors_unlinked_expiry_idx','customer_acquisition_touches_user_fingerprint_unique','customer_acquisition_touches_visitor_fingerprint_unique','customer_acquisition_touches_user_first_idx','customer_acquisition_touches_user_latest_idx','customer_acquisition_pending_telegram_dedupe','customer_acquisition_pending_telegram_expiry_idx','customer_acquisition_pending_identity_idx','customer_shopping_activity_user_occurred_idx','customer_shopping_activity_occurred_idx');").output).toBe('11')
+    expect(query("select has_table_privilege('cashly_runtime','public.customer_acquisition_visitors','SELECT,INSERT,UPDATE,DELETE')||'|'||has_table_privilege('admin_actions','public.customer_acquisition_touches','SELECT,INSERT,UPDATE,DELETE')||'|'||has_function_privilege('public','cashly_runtime_api.capture_web_acquisition(text,integer,text,text,text,text,text,text,text)','EXECUTE');").output).toBe('false|false|false')
+    expect(query("select has_function_privilege('cashly_runtime','cashly_runtime_api.capture_web_acquisition(text,integer,text,text,text,text,text,text,text)','EXECUTE')||'|'||has_function_privilege('cashly_runtime','cashly_runtime_api.record_shopping_offer_generated(integer,text,integer)','EXECUTE');").output).toBe('true|true')
+    expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_runtime_api' and p.proname like '%acquisition%' and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, cashly_runtime_api'];").output).toBe('6')
+
+    query("insert into public.users(id,telegram_user_id) values(9064,'9906401'),(9065,'9906402') on conflict(id) do update set telegram_user_id=excluded.telegram_user_id;")
+    query("insert into public.customer_identities(user_id,provider,provider_user_id,verified_at) values(9064,'telegram','9906401',now()),(9065,'telegram','9906402',now()) on conflict(user_id,provider) do update set provider_user_id=excluded.provider_user_id,verified_at=excluded.verified_at;")
+    const token='A'.repeat(43)
+    expect(query(`set role cashly_runtime; select result_code from cashly_runtime_api.capture_web_acquisition('${token}',null,'tiktok','paid_social','ramadan_2027',null,null,'/','tiktok.com'); reset role;`).output).toBe('captured')
+    expect(query(`set role cashly_runtime; select result_code from cashly_runtime_api.capture_web_acquisition('${token}',null,'tiktok','paid_social','ramadan_2027',null,null,'/','tiktok.com'); reset role;`).output).toBe('captured')
+    expect(query("select count(*)||'|'||(max(last_observed_at)>=min(first_observed_at))::text from public.customer_acquisition_touches where source='tiktok' and campaign='ramadan_2027';").output).toBe('1|true')
+    expect(query(`set role cashly_runtime; select result_code from cashly_runtime_api.bind_web_acquisition('${token}',9064); reset role;`).output).toBe('bound')
+    expect(query(`set role cashly_runtime; select result_code from cashly_runtime_api.bind_web_acquisition('${token}',9065); reset role;`).output).toBe('rotate_required')
+    expect(query("select first_source||'|'||latest_meaningful_source from public.customer_acquisition_attribution where user_id=9064;").output).toBe('tiktok|tiktok')
+    expect(query("set role cashly_runtime; select result_code from cashly_runtime_api.capture_telegram_acquisition('9999999',null,'telegram','telegram','expired_campaign'); reset role;").output).toBe('pending')
+    query("update public.customer_acquisition_pending_telegram set first_observed_at=now()-interval '2 days',last_observed_at=now()-interval '2 days',expires_at=now()-interval '1 day' where telegram_user_id='9999999';")
+    expect(query("set role cashly_runtime; select result_code from cashly_runtime_api.capture_telegram_acquisition('9906401',null,'tiktok','paid_social','telegram_campaign'); reset role;").output).toBe('pending')
+    expect(query("select count(*) from public.customer_acquisition_pending_telegram where telegram_user_id='9999999';").output).toBe('0')
+    expect(query("select u.telegram_user_id||'|'||i.provider_user_id from public.users u join public.customer_identities i on i.user_id=u.id and i.provider='telegram' where u.id=9064;").output).toBe('9906401|9906401')
+    expect(query("set role admin_action_executor; select exists(select 1 from public.users u where u.id=9064 and (u.telegram_user_id='9906401' or exists(select 1 from public.customer_identities i where i.user_id=u.id and i.provider='telegram' and i.provider_user_id='9906401')))::text; reset role;").output).toBe('true')
+    expect(query("set role cashly_runtime; select result_code from cashly_runtime_api.capture_telegram_acquisition('9906401',9064,'tiktok','paid_social','telegram_campaign'); reset role;").output).toBe('attached')
+    expect(query("select count(*)||'|'||(select count(*) from public.customer_acquisition_pending_telegram where telegram_user_id='9906401') from public.customer_acquisition_touches where user_id=9064 and entry_channel='telegram';").output).toBe('1|0')
+    expect(query(`set role cashly_runtime; select result_code from cashly_runtime_api.capture_web_acquisition('${'B'.repeat(43)}',9064,'direct','direct',null,null,null,'/app',null); reset role;`).output).toBe('captured')
+    expect(query("select first_source||'|'||latest_meaningful_source||'|'||latest_meaningful_campaign from public.customer_acquisition_attribution where user_id=9064;").output).toBe('tiktok|tiktok|telegram_campaign')
+    expect(query("set role admin_readonly; select first_source||'|'||latest_meaningful_source from public.customer_acquisition_attribution_at(9064,clock_timestamp()); reset role;").output).toBe('tiktok|tiktok')
+    const pendingIdentityId=query(`insert into public.customer_pending_identities(token_hash,csrf_hash,provider,provider_user_id,locale,return_path,expires_at) values('${'C'.repeat(43)}','${'D'.repeat(43)}','telegram','9906402','en','/app',now()+interval '10 minutes') returning id;`).output
+    expect(query("set role cashly_runtime; select result_code from cashly_runtime_api.capture_telegram_acquisition('9906402',null,'telegram','telegram','linked_campaign'); reset role;").output).toBe('pending')
+    query(`set role cashly_runtime; select cashly_runtime_api.link_pending_telegram_acquisition('9906402',${pendingIdentityId}); reset role;`)
+    expect(query(`select pending_identity_id::text from public.customer_acquisition_pending_telegram where telegram_user_id='9906402';`).output).toBe(pendingIdentityId)
+    expect(query(`set role cashly_runtime; select attached_count from cashly_runtime_api.bind_pending_telegram_acquisition_by_identity(9065,${pendingIdentityId}); reset role;`).output).toBe('1')
+    expect(query("select count(*)||'|'||(select count(*) from public.customer_acquisition_pending_telegram where telegram_user_id='9906402') from public.customer_acquisition_touches where user_id=9065 and campaign='linked_campaign';").output).toBe('1|0')
+    expect(query("set role cashly_runtime; select cashly_runtime_api.record_shopping_offer_generated(9064,'web',2); reset role;").output).toMatch(/^\d+$/)
+    expect(query("select event_type||'|'||entry_channel||'|'||offer_count from public.customer_shopping_activity where user_id=9064;").output).toBe('shopping_offer_generated|web|2')
+    query(`delete from public.customer_pending_identities where id=${pendingIdentityId}; delete from public.customer_shopping_activity where user_id in(9064,9065); delete from public.customer_acquisition_touches where user_id in(9064,9065); delete from public.customer_acquisition_visitors where user_id in(9064,9065); delete from public.customer_identities where user_id in(9064,9065); delete from public.users where id in(9064,9065);`)
   })
   it('keeps customer read acknowledgement ownership-scoped, idempotent, and delivery-independent',()=>{
     query("delete from public.customer_notification_outbox; insert into public.customer_notification_outbox(user_id,event_type,dedupe_key,payload,status) values(1,'order_detected','read-state-user-1','{}','sent'),(2,'order_detected','read-state-user-2','{}','failed');")

@@ -14,6 +14,7 @@ import {
 } from '../abuse/rate-limit'
 import { parseJsonObject, payloadTooLargeResponse, readBoundedBody } from '../http/bounded-body'
 import { checkFeatureControl, featureTemporarilyUnavailableResponse, type FeatureControlEnv } from '../feature-controls/service'
+import { bindPendingTelegramAcquisitionByIdentity, linkPendingTelegramAcquisition } from '../acquisition/service'
 
 const GOOGLE_FLOW_COOKIE = '__Host-cashly_oidc_google'
 const FLOW_SECONDS = 10 * 60
@@ -198,6 +199,11 @@ export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEn
       if (!(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) return featureTemporarilyUnavailableResponse()
       if (!flow.pendingIdentityId) throw new Error('Missing pending identity.')
       userId = (await d.identityStore.linkPendingToVerified(flow.pendingIdentityId, identity)).user_id
+      try {
+        await bindPendingTelegramAcquisitionByIdentity(userId, flow.pendingIdentityId, env)
+      } catch {
+        console.warn('Pending Telegram acquisition binding failed.', { error_category: 'acquisition_storage' })
+      }
     } else {
       userId = await d.identityStore.resolveIdentity(identity)
       if (userId === null) {
@@ -216,7 +222,7 @@ export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEn
       }
     }
     const response = await issueCustomerSessionRedirect({ request, userId, returnPath: flow.returnPath,
-      webOrigin: config.webOrigin, store: d.authStore, now, randomToken: d.randomToken })
+      webOrigin: config.webOrigin, store: d.authStore, now, randomToken: d.randomToken, acquisitionEnv: env })
     response.headers.append('set-cookie', clearHostCookie(GOOGLE_FLOW_COOKIE, true, 'Lax'))
     return response
   } catch (error) {
@@ -301,7 +307,7 @@ export async function postPendingIdentityDecision(request: Request, env: GoogleA
   try {
     const created = await d.identityStore.createPendingCustomer(tokenHash, pending.provider)
     return issueCustomerSessionRedirect({ request, userId: created.user_id, returnPath: '/auth/onboarding/country',
-      webOrigin: origin, store: d.authStore, now: d.now(), randomToken: d.randomToken })
+      webOrigin: origin, store: d.authStore, now: d.now(), randomToken: d.randomToken, acquisitionEnv: env })
   } catch {
     console.error('New Google customer creation failed.', { error_category: 'identity_conflict_or_storage' })
     return authJson({ error: 'identity_conflict' }, 409)
@@ -334,11 +340,16 @@ export async function createTelegramToGoogleLink(input: {
   }
   const origin = requireCustomerWebOrigin(env)
   const d = deps(env, overrides); const now = d.now(); const token = d.randomToken(); const csrf = d.randomToken()
-  await d.identityStore.createPending({ tokenHash: await sha256Base64Url(token),
+  const pendingIdentityId = await d.identityStore.createPending({ tokenHash: await sha256Base64Url(token),
     csrfHash: await sha256Base64Url(csrf),
     identity: { provider: 'telegram', subject: null, providerUserId: input.telegramUserId, username: input.username },
     locale: input.locale, returnPath: '/app/account', createdAt: now,
     expiresAt: new Date(now.getTime() + PENDING_IDENTITY_SECONDS * 1000) })
+  try {
+    await linkPendingTelegramAcquisition(input.telegramUserId, pendingIdentityId, env)
+  } catch {
+    console.warn('Pending Telegram acquisition association failed.', { error_category: 'acquisition_storage' })
+  }
   return `${origin}/auth/google/start?intent=link_pending&token=${encodeURIComponent(token)}`
 }
 

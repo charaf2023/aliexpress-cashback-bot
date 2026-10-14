@@ -7,9 +7,9 @@ const customerHttp=readFileSync('src/customer-web/actions-http.ts','utf8')
 const journal=JSON.parse(readFileSync('drizzle/meta/_journal.json','utf8')) as {entries:Array<{idx:number;tag:string}>}
 
 describe('notification read state',()=>{
- it('is the sole migration 0063 in a 63-entry journal',()=>{
-  expect(journal.entries).toHaveLength(63)
-  expect(journal.entries.at(-1)).toEqual(expect.objectContaining({idx:62,tag:'0063_notification_read_state'}))
+ it('keeps migration 0063 journaled before acquisition migration 0064',()=>{
+  expect(journal.entries).toHaveLength(64)
+  expect(journal.entries.at(-1)).toEqual(expect.objectContaining({idx:63,tag:'0064_customer_acquisition'}))
  })
  it('adds a nullable customer read timestamp and partial unread index',()=>{
   expect(migration).toContain('ADD COLUMN read_at timestamptz')

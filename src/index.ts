@@ -22,6 +22,7 @@ import {
   logoutCustomerSession,
   startTelegramWebLogin,
   customerAuthCookieNames,
+  resolveCustomerSession,
 } from './auth/http'
 import type { CustomerAuthEnv } from './auth/config'
 import type { PhaseARateLimitEnv } from './abuse/rate-limit'
@@ -72,12 +73,14 @@ import { isFeatureControlId, type FeatureControlId } from './feature-controls/re
 import { FEATURE_CONTROL_IDS } from './feature-controls/registry'
 import { readEmergencyOverrides } from './feature-controls/emergency-overrides'
 import { isUnexpectedServerError, safeRouteCategory } from './observability/runtime'
+import { captureWebAcquisitionHttp, appendAcquisitionCookie, captureWebAcquisitionRequest } from './acquisition/http'
+import type { AcquisitionEnv } from './acquisition/service'
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 export { FeatureControlCoordinator } from './feature-controls/coordinator'
 
 export type WorkerEnv = OrderSyncJobEnv & TelegramWebhookEnv & CustomerAuthEnv & PhaseARateLimitEnv
-  & PhaseBLiteRateLimitEnv & FeatureControlEnv & { ASSETS: Fetcher }
+  & PhaseBLiteRateLimitEnv & FeatureControlEnv & AcquisitionEnv & { ASSETS: Fetcher }
 
 const app = new Hono<{ Bindings: WorkerEnv }>()
 const lastWorkerErrorLog = new Map<string, number>()
@@ -135,6 +138,7 @@ for (const path of ['/auth/identity/decision', '/auth/identity/decision/']) app.
 app.use('/api/customer/*', preSessionRateLimit(['customer_api'], 'GET'))
 app.use('/api/me', preSessionRateLimit(['customer_api'], 'GET'))
 app.use('/api/me/', preSessionRateLimit(['customer_api'], 'GET'))
+app.use('/api/acquisition/capture', preSessionRateLimit(['customer_api'], 'POST'))
 
 for (const path of ['/auth/google/start', '/auth/google/start/', '/auth/telegram/start', '/auth/telegram/start/']) {
   app.use(path, preSessionRateLimit(['auth_start'], 'GET'))
@@ -169,16 +173,46 @@ export function hasNamedCookie(request: Request, name: string): boolean {
   })
 }
 
-app.get('/', (c) => {
+async function withWebAcquisition(
+  request: Request,
+  env: WorkerEnv,
+  responseFactory: () => Response | Promise<Response>,
+): Promise<Response> {
+  let userId: number | null = null
+  if (hasNamedCookie(request, customerAuthCookieNames.session)) {
+    const session = await resolveCustomerSession(request, env).catch(() => null)
+    if (session?.ok) userId = session.session.userId
+  }
+  try {
+    const acquisition = await captureWebAcquisitionRequest(request, userId, env)
+    const original = await responseFactory()
+    const response = new Response(original.body, original)
+    return appendAcquisitionCookie(response, acquisition.setCookie)
+  } catch {
+    console.warn('Web acquisition capture failed.', { error_category: 'acquisition_storage' })
+    return responseFactory()
+  }
+}
+
+app.get('/', (c) => withWebAcquisition(c.req.raw, c.env, () => {
   if (hasNamedCookie(c.req.raw, customerAuthCookieNames.session)) {
     return new Response(null, { status: 302, headers: {
       location: '/app/', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
     } })
   }
   return c.env.ASSETS.fetch(c.req.raw)
-})
+}))
 
 app.get('/health', (c) => c.json({ status: 'ok' }))
+
+app.post('/api/acquisition/capture', async (c) => {
+  let userId: number | null = null
+  if (hasNamedCookie(c.req.raw, customerAuthCookieNames.session)) {
+    const session = await resolveCustomerSession(c.req.raw, c.env).catch(() => null)
+    if (session?.ok) userId = session.session.userId
+  }
+  return captureWebAcquisitionHttp(c.req.raw, userId, c.env)
+})
 
 app.get('/auth/telegram/start', (c) => startTelegramWebLogin(c.req.raw, c.env))
 app.get('/auth/telegram/start/', (c) => startTelegramWebLogin(c.req.raw, c.env))

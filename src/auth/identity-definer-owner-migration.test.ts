@@ -28,7 +28,7 @@ describe('identity SECURITY DEFINER ownership repair migration', () => {
   })
 
   it('keeps migration 0055 journaled once after the reconciliation migration is added', () => {
-    expect(journal.entries).toHaveLength(63)
+    expect(journal.entries).toHaveLength(64)
     expect(journal.entries.filter((entry) => entry.tag === '0055_identity_security_definer_ownership'))
       .toEqual([expect.objectContaining({ idx: 55, tag: '0055_identity_security_definer_ownership' })])
     expect(journal.entries[61]).toEqual(expect.objectContaining({ idx: 61, tag: '0062_lifecycle_notifications' }))

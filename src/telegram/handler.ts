@@ -168,6 +168,13 @@ import {
 } from '../support/service'
 import { checkFeatureControl, type FeatureControlEnv } from '../feature-controls/service'
 import type { FeatureControlId } from '../feature-controls/registry'
+import { parseTelegramAcquisitionPayload } from '../acquisition/normalization'
+import {
+  bindPendingTelegramAcquisition,
+  captureTelegramAcquisition,
+  recordShoppingOfferGenerated,
+  type AcquisitionEnv,
+} from '../acquisition/service'
 
 export const TELEGRAM_WELCOME_TEXT =
   'Welcome to AliExpress Cashback\n\nEarn cashback when you shop on AliExpress.\n\n1. Send an AliExpress product link\n2. Choose a cashback offer\n3. Buy normally on AliExpress\n4. Send your AliExpress Order ID\n5. Track your cashback here\n\nWhat would you like to do?'
@@ -279,7 +286,8 @@ export type TelegramHandlerEnv = TelegramEnv &
   TelegramChannelEnv &
   SupportEnv &
   CustomerAuthEnv &
-  FeatureControlEnv
+  FeatureControlEnv &
+  AcquisitionEnv
 
 export interface TelegramMessageTransport {
   sendMessage(
@@ -457,6 +465,8 @@ export type WithdrawalRequestService = (
   input: CreateWithdrawalRequestInput,
   env: WithdrawalEnv,
 ) => Promise<CreateWithdrawalRequestResult>
+
+export type ShoppingActivityRecorder = typeof recordShoppingOfferGenerated
 
 function result(responseType: TelegramUpdateResult['responseType']): TelegramUpdateResult {
   return { handled: true, responseSent: true, responseType }
@@ -1286,6 +1296,7 @@ export async function handleTelegramUpdate(
   balanceService: CashbackBalanceService = getUserUsdCashbackBalance,
   withdrawalRequestService: WithdrawalRequestService =
     createWithdrawalRequest,
+  shoppingActivityRecorder: ShoppingActivityRecorder = recordShoppingOfferGenerated,
 ): Promise<TelegramUpdateResult> {
   const supportStaffResult = await handleSupportStaffUpdate(update, env, transport)
   if (supportStaffResult) return supportStaffResult
@@ -1316,6 +1327,11 @@ export async function handleTelegramUpdate(
         )
         if (featureBlocked) return featureBlocked
         telegramUser = await findOrCreateTelegramUser(callback.from, env)
+        try {
+          await bindPendingTelegramAcquisition(telegramUser.id, String(callback.from.id), env)
+        } catch {
+          console.warn('Pending Telegram acquisition binding failed.', { error_category: 'acquisition_storage' })
+        }
         const locale = normalizeCustomerLocale(telegramUser.locale)
         await messageTransport.sendMessage(chatId, t(locale, 'start.welcome'), { replyMarkup: createMainReplyKeyboard(locale) })
         await sendCountryPrompt(chatId, locale, messageTransport)
@@ -1497,6 +1513,7 @@ export async function handleTelegramUpdate(
           orderClaimService,
           balanceService,
           withdrawalRequestService,
+          shoppingActivityRecorder,
         )
       }
       if (callback.data === NAV.balance) {
@@ -1631,6 +1648,23 @@ export async function handleTelegramUpdate(
   const requestingTelegramUserId = normalizeTelegramUserId(
     message.from.id,
   )
+
+  if (command === '/start' && requestingTelegramUserId) {
+    const acquisition = parseTelegramAcquisitionPayload(text.split(/\s+/, 2)[1] ?? null)
+    if (acquisition) {
+      try {
+        const existingCustomer = await findTelegramUser(message.from.id, env)
+        await captureTelegramAcquisition(
+          requestingTelegramUserId,
+          existingCustomer?.id ?? null,
+          acquisition,
+          env,
+        )
+      } catch {
+        console.warn('Telegram acquisition capture failed.', { error_category: 'acquisition_storage' })
+      }
+    }
+  }
 
   if (command === '/myid') {
     if (!requestingTelegramUserId) {
@@ -2146,6 +2180,11 @@ export async function handleTelegramUpdate(
       const offers: GeneratedAffiliateOffer[] = Array.isArray(generated)
         ? (generated as GeneratedAffiliateOffer[])
         : [{ ...generated, key: 'standard', label: '⭐ Standard Offer' }]
+      try {
+        await shoppingActivityRecorder(telegramUser.id, 'telegram', offers.length, env)
+      } catch {
+        console.warn('Telegram shopping activity capture failed.', { error_category: 'acquisition_storage' })
+      }
       await messageTransport.sendMessage(chatId, t(locale, 'shop.found'), {
         replyMarkup: createOfferKeyboard(offers, locale),
       })

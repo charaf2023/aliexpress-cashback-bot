@@ -186,6 +186,77 @@ export const customerWebHandoffs = pgTable('customer_web_handoffs', {
     .where(sql`${table.consumedAt} is null`),
 ])
 
+export const customerAcquisitionVisitors = pgTable('customer_acquisition_visitors', {
+  id: bigserial('id', { mode: 'number' }).primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  userId: integer('user_id').references(() => users.id),
+  firstSeenAt: timestamp('first_seen_at', { withTimezone: true }).defaultNow().notNull(),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  boundAt: timestamp('bound_at', { withTimezone: true }),
+}, (table) => [
+  index('customer_acquisition_visitors_user_idx').on(table.userId, table.lastSeenAt.desc(), table.id),
+  index('customer_acquisition_visitors_unlinked_expiry_idx').on(table.expiresAt, table.id)
+    .where(sql`${table.userId} is null`),
+])
+
+export const customerAcquisitionTouches = pgTable('customer_acquisition_touches', {
+  id: bigserial('id', { mode: 'number' }).primaryKey(),
+  userId: integer('user_id').references(() => users.id),
+  visitorId: bigint('visitor_id', { mode: 'number' }).references(() => customerAcquisitionVisitors.id, { onDelete: 'cascade' }),
+  entryChannel: text('entry_channel').notNull(),
+  source: text('source').notNull(),
+  medium: text('medium').notNull(),
+  campaign: text('campaign'),
+  content: text('content'),
+  term: text('term'),
+  landingPath: text('landing_path'),
+  referrerHostname: text('referrer_hostname'),
+  fingerprint: text('fingerprint').notNull(),
+  firstObservedAt: timestamp('first_observed_at', { withTimezone: true }).defaultNow().notNull(),
+  lastObservedAt: timestamp('last_observed_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex('customer_acquisition_touches_user_fingerprint_unique').on(table.userId, table.fingerprint)
+    .where(sql`${table.userId} is not null`),
+  uniqueIndex('customer_acquisition_touches_visitor_fingerprint_unique').on(table.visitorId, table.fingerprint)
+    .where(sql`${table.visitorId} is not null`),
+  index('customer_acquisition_touches_user_first_idx').on(table.userId, table.firstObservedAt, table.id)
+    .where(sql`${table.userId} is not null`),
+  index('customer_acquisition_touches_user_latest_idx').on(table.userId, table.lastObservedAt.desc(), table.id.desc())
+    .where(sql`${table.userId} is not null`),
+])
+
+export const customerAcquisitionPendingTelegram = pgTable('customer_acquisition_pending_telegram', {
+  id: bigserial('id', { mode: 'number' }).primaryKey(),
+  telegramUserId: text('telegram_user_id').notNull(),
+  pendingIdentityId: bigint('pending_identity_id', { mode: 'number' })
+    .references(() => customerPendingIdentities.id, { onDelete: 'set null' }),
+  source: text('source').notNull(),
+  medium: text('medium').notNull(),
+  campaign: text('campaign').notNull(),
+  fingerprint: text('fingerprint').notNull(),
+  firstObservedAt: timestamp('first_observed_at', { withTimezone: true }).defaultNow().notNull(),
+  lastObservedAt: timestamp('last_observed_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+}, (table) => [
+  uniqueIndex('customer_acquisition_pending_telegram_dedupe').on(table.telegramUserId, table.fingerprint),
+  index('customer_acquisition_pending_telegram_expiry_idx').on(table.expiresAt, table.id),
+  index('customer_acquisition_pending_identity_idx').on(table.pendingIdentityId, table.id)
+    .where(sql`${table.pendingIdentityId} is not null`),
+])
+
+export const customerShoppingActivity = pgTable('customer_shopping_activity', {
+  id: bigserial('id', { mode: 'number' }).primaryKey(),
+  userId: integer('user_id').notNull().references(() => users.id),
+  eventType: text('event_type').default('shopping_offer_generated').notNull(),
+  entryChannel: text('entry_channel').notNull(),
+  offerCount: integer('offer_count').notNull(),
+  occurredAt: timestamp('occurred_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index('customer_shopping_activity_user_occurred_idx').on(table.userId, table.occurredAt, table.id),
+  index('customer_shopping_activity_occurred_idx').on(table.occurredAt, table.id),
+])
+
 export const cashbackClaims = pgTable(
   'cashback_claims',
   {
@@ -932,6 +1003,9 @@ export type User = typeof users.$inferSelect
 export type NewUser = typeof users.$inferInsert
 export type CustomerIdentity = typeof customerIdentities.$inferSelect
 export type CustomerWebSession = typeof customerWebSessions.$inferSelect
+export type CustomerAcquisitionVisitor = typeof customerAcquisitionVisitors.$inferSelect
+export type CustomerAcquisitionTouch = typeof customerAcquisitionTouches.$inferSelect
+export type CustomerShoppingActivity = typeof customerShoppingActivity.$inferSelect
 export type CashbackClaim = typeof cashbackClaims.$inferSelect
 export type NewCashbackClaim = typeof cashbackClaims.$inferInsert
 export type CashbackItem = typeof cashbackItems.$inferSelect

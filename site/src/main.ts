@@ -6,6 +6,9 @@ import { normalizePublicPath, type PublicRoute } from './public-pages-content'
 import { metadataForRoute, renderPublicPage } from './public-pages'
 import { initializeCountryOnboarding, initializeCustomerApp, initializeIdentityDecision } from './customer-app'
 import { canonicalUrl } from './production-origin'
+import { captureAcquisitionEntry } from './acquisition-bootstrap'
+
+void captureAcquisitionEntry()
 
 const storageKey = 'cashly_public_locale'
 const rootElement = document.querySelector<HTMLElement>('#app')

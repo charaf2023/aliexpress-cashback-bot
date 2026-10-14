@@ -32,8 +32,17 @@ import {
   type WithdrawalEnv,
 } from '../withdrawals/service'
 import { getCustomerWebOrderDetail } from './service'
+import { recordShoppingOfferGenerated } from '../acquisition/service'
 
 export type CustomerActionEnv = DatabaseEnv & AffiliateLinkEnv & WithdrawalEnv & ReplacementBotEnv & ClaimEnv
+
+export type CustomerShoppingDependencies = {
+  generate: typeof createCustomerShoppingOffersForDestination
+  record: typeof recordShoppingOfferGenerated
+}
+
+const generateCustomerShoppingOffers: typeof createCustomerShoppingOffersForDestination =
+  (userId, productUrl, env) => createCustomerShoppingOffersForDestination(userId, productUrl, env)
 
 export async function submitCustomerOrderClaim(
   userId: number,
@@ -51,12 +60,16 @@ export async function createCustomerShoppingOffers(
   userId: number,
   productUrl: string,
   env: CustomerActionEnv,
+  dependencies: CustomerShoppingDependencies = {
+    generate: generateCustomerShoppingOffers,
+    record: recordShoppingOfferGenerated,
+  },
 ) {
   if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('invalid_customer')
   if (typeof productUrl !== 'string' || productUrl.length > 2048) throw new Error('invalid_link')
   try {
-    const offers = await createCustomerShoppingOffersForDestination(userId, productUrl, env)
-    return offers.map((offer) => {
+    const offers = await dependencies.generate(userId, productUrl, env)
+    const safeOffers = offers.map((offer) => {
       const url = new URL(offer.affiliateUrl)
       if (url.protocol !== 'https:'
         || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) {
@@ -64,6 +77,12 @@ export async function createCustomerShoppingOffers(
       }
       return { key: offer.key, label: offer.label, url: url.href }
     })
+    try {
+      await dependencies.record(userId, 'web', safeOffers.length, env)
+    } catch {
+      console.warn('Web shopping activity capture failed.', { error_category: 'acquisition_storage' })
+    }
+    return safeOffers
   } catch (error) {
     if (error instanceof SmartAffiliateLinkError) throw new Error(error.reason)
     if (error instanceof CustomerDestinationError) throw new Error(error.reason)
