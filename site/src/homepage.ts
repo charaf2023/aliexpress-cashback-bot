@@ -198,7 +198,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
       <section class="section" id="how">
         <div class="container">${sectionHeading(locale, 'howKicker', 'howTitle', 'howLead')}
           <div class="cashly-flow" aria-label="${t('howTitle')}">
-            ${experience.steps.map((step, index) => `<div class="cashly-flow-node${index === experience.steps.length - 1 ? ' cashly-flow-node--celebration' : ''}"><article class="glass-card step-card reveal"><div class="card-top"><span class="icon-box">${icon((['sparkle','bag','cashback','history','history','cashback','wallet'] as const)[index])}</span><span class="step-number">${String(index + 1).padStart(2, '0')}</span></div><h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.body)}</p></article>${index < experience.steps.length - 1 ? '<span class="cashly-flow-arrow" aria-hidden="true">↓</span>' : ''}</div>`).join('')}
+            ${experience.steps.map((step, index) => `<div class="cashly-flow-node${index === experience.steps.length - 1 ? ' cashly-flow-node--celebration' : ''}"><article class="glass-card step-card reveal"><div class="card-top"><span class="icon-box">${icon((['sparkle','bag','cashback','history','history','cashback','wallet'] as const)[index])}</span><span class="step-number">${String(index + 1).padStart(2, '0')}</span></div><h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.body)}</p></article></div>`).join('')}
           </div>
         </div>
       </section>

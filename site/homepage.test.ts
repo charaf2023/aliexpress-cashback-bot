@@ -63,6 +63,7 @@ describe('Cashly public homepage', () => {
     for (const locale of ['ar', 'en', 'fr'] as const) {
       const html = renderHomepage(locale)
       expect(html.match(/class="glass-card step-card reveal"/g)).toHaveLength(7)
+      expect(html).not.toContain('cashly-flow-arrow')
       expect(html).toContain('AliExpress')
       expect(html).not.toContain('tracking-warning')
       expect(html).not.toContain('⚠️')
