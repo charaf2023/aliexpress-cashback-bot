@@ -112,6 +112,11 @@ function notificationBell(locale: PublicLocale, active: CustomerAppRoute, unread
   return `<a href="/app/notifications" class="customer-notification-bell${selected ? ' is-active' : ''}" aria-label="${escapeHtml(label)}"${selected ? ' aria-current="page"' : ''}>${icon('notifications')}${unreadBadge(locale, unreadCount)}</a>`
 }
 
+function customerLanguageControl(locale: PublicLocale): string {
+  const label = escapeHtml(appText(locale, 'changeLanguage'))
+  return `<form class="customer-language-control" data-locale-form aria-label="${label}"><span class="customer-language-glyph" aria-hidden="true">🌐</span><label class="sr-only" for="customer-language">${label}</label><select id="customer-language" name="locale" aria-label="${label}"><option value="ar"${locale === 'ar' ? ' selected' : ''}>العربية</option><option value="en"${locale === 'en' ? ' selected' : ''}>English</option><option value="fr"${locale === 'fr' ? ' selected' : ''}>Français</option></select><span class="sr-only" data-locale-result role="status" aria-live="polite"></span></form>`
+}
+
 function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, preview = false,unreadCount=0): string {
   const nav = navigation(locale, route)
   return `<div class="customer-app" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}">
@@ -121,7 +126,7 @@ function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, p
       <a href="/app" class="customer-brand" aria-label="Cashly"><img src="/assets/cashly-neon-logo.webp" alt="Cashly" width="162" height="66"></a>
       <button class="customer-menu-button" type="button" data-customer-menu aria-expanded="false" aria-controls="customer-mobile-nav" aria-label="${appText(locale, 'menu')}">${icon('menu')}</button>
       <div class="customer-topbar-title">${escapeHtml(appText(locale, 'appName'))}</div>
-      <div class="customer-topbar-actions">${notificationBell(locale, route, unreadCount)}<button class="customer-logout customer-button customer-button--ghost" type="button" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></div>
+      <div class="customer-topbar-actions">${notificationBell(locale, route, unreadCount)}${customerLanguageControl(locale)}<button class="customer-logout customer-button customer-button--ghost" type="button" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></div>
     </header>
     <div class="customer-layout">
       <aside class="customer-sidebar" aria-label="${escapeHtml(appText(locale, 'appName'))}"><nav>${nav}</nav><div class="customer-sidebar-glow" aria-hidden="true"></div></aside>
@@ -284,7 +289,7 @@ function renderWithdrawals(locale: PublicLocale, data: CustomerWithdrawalsRespon
 
 function renderAccountBase(locale: PublicLocale, data: CustomerAccountResponse): string {
   const countryOptions = destinationOptions(locale, data.destination.code)
-  return `${pageHeading(appText(locale, 'accountTitle'), appText(locale, 'accountIntro'))}<section class="customer-account-grid"><article class="customer-neon-card customer-account-language">${icon('account')}<span>${appText(locale, 'language')}</span><form data-locale-form><select name="locale" aria-label="${appText(locale, 'language')}"><option value="ar"${locale === 'ar' ? ' selected' : ''}>العربية</option><option value="en"${locale === 'en' ? ' selected' : ''}>English</option><option value="fr"${locale === 'fr' ? ' selected' : ''}>Français</option></select><button class="customer-button customer-button--ghost" type="submit">${appText(locale, 'saveLanguage')}</button></form><p>${appText(locale, 'languageNote')}</p><div data-locale-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-country"><span>🌍</span><h2>${appText(locale, data.destination.confirmed ? 'destination' : 'destinationChoose')}</h2><p>${appText(locale, 'destinationNote')}</p><form data-country-form><select name="countryCode" aria-label="${appText(locale, 'destinationChoose')}">${countryOptions}</select><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'destinationSave')}</button></form><div data-country-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-stat">${icon('orders')}<span>${appText(locale, 'orderCount')}</span><strong>${data.counts.trackedOrderCount}</strong></article><article class="customer-neon-card customer-account-stat">${icon('withdrawals')}<span>${appText(locale, 'withdrawalCount')}</span><strong>${data.counts.withdrawalCount}</strong></article><article class="customer-neon-card customer-account-privacy"><span>🛡️</span><p>${appText(locale, 'noPrivateData')}</p></article></section>`
+  return `${pageHeading(appText(locale, 'accountTitle'), appText(locale, 'accountIntro'))}<section class="customer-account-grid"><article class="customer-neon-card customer-account-country"><span>🌍</span><h2>${appText(locale, data.destination.confirmed ? 'destination' : 'destinationChoose')}</h2><p>${appText(locale, 'destinationNote')}</p><form data-country-form><select name="countryCode" aria-label="${appText(locale, 'destinationChoose')}">${countryOptions}</select><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'destinationSave')}</button></form><div data-country-result aria-live="polite"></div></article><article class="customer-neon-card customer-account-stat">${icon('orders')}<span>${appText(locale, 'orderCount')}</span><strong>${data.counts.trackedOrderCount}</strong></article><article class="customer-neon-card customer-account-stat">${icon('withdrawals')}<span>${appText(locale, 'withdrawalCount')}</span><strong>${data.counts.withdrawalCount}</strong></article><article class="customer-neon-card customer-account-privacy"><span>🛡️</span><p>${appText(locale, 'noPrivateData')}</p></article></section>`
 }
 
 function destinationOptions(locale: PublicLocale, selectedCode: string): string {
@@ -771,7 +776,9 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       }
     }))
 
-    root.querySelector<HTMLFormElement>('[data-locale-form]')?.addEventListener('submit', async (event) => {
+    const localeForm = root.querySelector<HTMLFormElement>('[data-locale-form]')
+    localeForm?.querySelector<HTMLSelectElement>('select[name="locale"]')?.addEventListener('change', () => localeForm.requestSubmit())
+    localeForm?.addEventListener('submit', async (event) => {
       event.preventDefault()
       const form = event.currentTarget as HTMLFormElement
       const response = await postCustomerJson('/api/customer/locale', { locale: new FormData(form).get('locale') })

@@ -71,7 +71,7 @@ describe('Cashly authenticated customer web app', () => {
     ].join(' ')).not.toMatch(/funding|تمويل|financement/i)
   })
 
-  it('moves Notifications to one accessible topbar bell and mirrors navigation for RTL', () => {
+  it('groups one accessible language switcher with the topbar bell and mirrors navigation for RTL', () => {
     const data = {
       locale: 'en' as const, balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
       destination: { code: 'DZ', confirmed: true, providerSupported: true }, estimatedEarningsUsd: '0',
@@ -81,16 +81,27 @@ describe('Cashly authenticated customer web app', () => {
     const css = readFileSync('site/src/styles.css', 'utf8')
     for (const html of [en, ar]) {
       expect(html.match(/class="customer-notification-bell/g)).toHaveLength(1)
+      expect(html.match(/data-locale-form/g)).toHaveLength(1)
+      expect(html).toMatch(/customer-notification-bell[\s\S]*customer-language-control/)
       expect(html).toContain('href="/app/notifications"')
       expect(html).not.toMatch(/class="customer-nav-link[^>]*href="\/app\/notifications"/)
       expect(html).toContain('data-customer-mobile-close')
     }
     expect(en).toContain('aria-label="Notifications, 5 unread notifications"')
+    expect(en).toContain('aria-label="Change language"')
+    expect(en).toContain('<option value="en" selected>English</option>')
     expect(ar).toContain('aria-label="الإشعارات, 5 من الإشعارات غير المقروءة"')
+    expect(ar).toContain('aria-label="تغيير اللغة"')
+    expect(ar).toContain('<option value="ar" selected>العربية</option>')
+    const account = renderCustomerAppPage('/app/account', 'en', data)
+    expect(account.match(/data-locale-form/g)).toHaveLength(1)
+    expect(account).not.toContain('customer-account-language')
     expect(css).toContain('[dir="rtl"] .customer-layout { grid-template-columns: minmax(0, 1fr) 250px; }')
     expect(css).toContain('[dir="rtl"] .customer-sidebar { grid-column: 2; }')
     expect(css).toContain('inset-inline-start: 0')
     expect(css).toContain('[dir="rtl"] .customer-mobile-nav')
+    expect(css).toContain('.customer-language-control')
+    expect(css).toContain('.customer-language-glyph { display: none; }')
   })
 
   it('renders passive RTL notification history without delivery internals', () => {

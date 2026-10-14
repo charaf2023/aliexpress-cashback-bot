@@ -521,6 +521,11 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-brand img { width: 100%; height: auto; filter: drop-shadow(0 0 20px rgba(77,231,255,.25)); }
 .customer-topbar-title { justify-self: center; color: #dce9f7; font-size: .88rem; font-weight: 600; }
 .customer-topbar-actions { justify-self: end; display: flex; align-items: center; gap: 12px; }
+.customer-language-control { min-height: 50px; display: flex; align-items: center; gap: 7px; padding: 0 10px; color: #a9f6ff; border: 1px solid rgba(77,231,255,.38); border-radius: 16px; background: radial-gradient(circle at 20% 20%, rgba(53,167,255,.15), rgba(10,22,36,.9)); box-shadow: 0 0 20px rgba(53,167,255,.1), inset 0 1px 0 rgba(237,254,255,.11); transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease; }
+.customer-language-glyph { font-size: 1rem; line-height: 1; filter: drop-shadow(0 0 7px rgba(255,184,74,.3)); }
+.customer-language-control select { max-width: 82px; color: #eafaff; border: 0; outline: 0; background: transparent; font: inherit; font-size: .78rem; font-weight: 650; cursor: pointer; }
+.customer-language-control option { color: #10131a; }
+.customer-language-control:hover, .customer-language-control:focus-within { transform: translateY(-1px); border-color: rgba(77,231,255,.75); box-shadow: 0 0 27px rgba(53,167,255,.21), inset 0 0 17px rgba(77,231,255,.07); }
 .customer-notification-bell { position: relative; width: 50px; height: 50px; display: grid; place-items: center; color: #a9f6ff; border: 1px solid rgba(77,231,255,.42); border-radius: 16px; background: radial-gradient(circle, rgba(53,167,255,.18), rgba(10,22,36,.9)); box-shadow: 0 0 22px rgba(53,167,255,.13), inset 0 1px 0 rgba(237,254,255,.12); transition: transform .2s ease, border-color .2s ease, box-shadow .2s ease; }
 .customer-notification-bell .app-icon { width: 25px; height: 25px; filter: drop-shadow(0 0 8px rgba(77,231,255,.5)); }
 .customer-notification-bell:hover, .customer-notification-bell:focus-visible, .customer-notification-bell.is-active { transform: translateY(-1px); color: #f3ffff; border-color: rgba(77,231,255,.78); box-shadow: 0 0 28px rgba(53,167,255,.25), inset 0 0 18px rgba(77,231,255,.08); }
@@ -644,9 +649,9 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-form-card, .customer-withdraw-box, .customer-conversation { margin-bottom: 24px; padding: clamp(22px, 3vw, 34px); border-radius: 24px; }
 .customer-form-card form, .customer-withdraw-box form, .customer-reply-form { display: grid; gap: 17px; }
 .customer-form-card label, .customer-withdraw-box label, .customer-reply-form label { display: grid; gap: 8px; color: #b8c9da; font-size: .78rem; font-weight: 650; }
-.customer-form-card input, .customer-form-card select, .customer-form-card textarea, .customer-withdraw-box input, .customer-account-language select, .customer-account-country select, .customer-reply-form textarea { width: 100%; min-height: 48px; padding: 11px 13px; color: #f4fbff; border: 1px solid rgba(77,231,255,.4); border-radius: 13px; outline: 0; background: rgba(5,12,22,.82); box-shadow: inset 0 0 16px rgba(53,167,255,.045); }
+.customer-form-card input, .customer-form-card select, .customer-form-card textarea, .customer-withdraw-box input, .customer-account-country select, .customer-reply-form textarea { width: 100%; min-height: 48px; padding: 11px 13px; color: #f4fbff; border: 1px solid rgba(77,231,255,.4); border-radius: 13px; outline: 0; background: rgba(5,12,22,.82); box-shadow: inset 0 0 16px rgba(53,167,255,.045); }
 .customer-form-card textarea, .customer-reply-form textarea { min-height: 120px; resize: vertical; }
-.customer-form-card input:focus, .customer-form-card select:focus, .customer-form-card textarea:focus, .customer-withdraw-box input:focus, .customer-account-language select:focus, .customer-account-country select:focus, .customer-reply-form textarea:focus { border-color: var(--cashly-cyan); box-shadow: 0 0 0 3px rgba(77,231,255,.12), 0 0 20px rgba(53,167,255,.13); }
+.customer-form-card input:focus, .customer-form-card select:focus, .customer-form-card textarea:focus, .customer-withdraw-box input:focus, .customer-account-country select:focus, .customer-reply-form textarea:focus { border-color: var(--cashly-cyan); box-shadow: 0 0 0 3px rgba(77,231,255,.12), 0 0 20px rgba(53,167,255,.13); }
 .customer-result { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; color: var(--cashly-warning); }
 .customer-shop-flow { display: grid; gap: 13px; min-width: 0; }
 .customer-shop-generator { margin-bottom: 0; }
@@ -694,7 +699,7 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-flexy-rate-notice h3 span { font-size: 1.1rem; filter: drop-shadow(0 0 7px rgba(51,245,178,.42)); }
 .customer-flexy-rate-notice p { margin: 0; color: #bcdace; font-size: .78rem; line-height: 1.6; }
 .customer-financial-notice { padding: 13px; color: #ffd68b; border-inline-start: 3px solid var(--cashly-gold); background: rgba(255,184,74,.055); }
-.customer-account-language form, .customer-account-country form { display: flex; gap: 10px; margin-top: 14px; }
+.customer-account-country form { display: flex; gap: 10px; margin-top: 14px; }
 .customer-account-country { grid-column: 1 / -1; }
 .customer-account-country > span { display: block; margin-bottom: 8px; font-size: 1.8rem; filter: drop-shadow(0 0 9px rgba(77,231,255,.45)); }
 .customer-account-country h2 { margin: 0; color: var(--cashly-text); font-size: 1.05rem; }
@@ -788,7 +793,7 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .customer-menu-button { display: grid; grid-column: 1; grid-row: 1; }
   [dir="rtl"] .customer-menu-button { grid-column: 3; }
   .customer-brand { grid-column: 2; justify-self: center; }
-  .customer-topbar-actions { grid-column: 3; grid-row: 1; }
+  .customer-topbar-actions { grid-column: 3; grid-row: 1; gap: 8px; }
   [dir="rtl"] .customer-topbar-actions { grid-column: 1; }
   .customer-logout { display: none; }
   .customer-layout, [dir="rtl"] .customer-layout { display: block; min-height: calc(100svh - 70px); }
@@ -815,6 +820,13 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 }
 
 @media (max-width: 520px) {
+  .customer-topbar { gap: 8px; padding-inline: 10px; }
+  .customer-brand { width: 92px; }
+  .customer-topbar-actions { gap: 6px; }
+  .customer-notification-bell { width: 44px; height: 44px; border-radius: 14px; }
+  .customer-language-control { width: 64px; min-height: 44px; padding-inline: 5px; border-radius: 14px; }
+  .customer-language-glyph { display: none; }
+  .customer-language-control select { width: 52px; font-size: .68rem; }
   .customer-content { padding-inline: 15px; }
   .customer-page-heading { margin-block-end: 23px; }
   .customer-page-heading h1 { font-size: 2rem; }
@@ -833,7 +845,7 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .customer-pagination .customer-button { min-width: 0; padding-inline: 11px; font-size: .7rem; }
   .customer-withdrawal dl { grid-template-columns: 1fr 1fr; }
   .customer-account-grid { grid-template-columns: 1fr; }
-  .customer-account-language form, .customer-account-country form { flex-direction: column; }
+  .customer-account-country form { flex-direction: column; }
   .customer-method { grid-template-columns: 1fr; }
   .customer-method-toggle { grid-column: auto; }
   .customer-shop-dialog-backdrop { padding: 12px; }
