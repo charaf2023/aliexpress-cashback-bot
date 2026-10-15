@@ -7,6 +7,7 @@ dist/
 !.dev.vars.example
 .env
 .env.*
+!site/.env.production
 
 *.log
 

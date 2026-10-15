@@ -1,10 +1,17 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { loadEnv } from 'vite'
 import { publicSiteConfig, telegramAuthHref } from './src/config'
 import { renderHomepage } from './src/homepage'
 import { localeDirection, normalizePublicLocale, translations } from './src/i18n'
 
 describe('Cashly public homepage', () => {
+  it('enables both customer login methods in the production Website build', () => {
+    const production = loadEnv('production', resolve('site'), 'VITE_')
+    expect(production.VITE_GOOGLE_LOGIN_ENABLED).toBe('true')
+    expect(production.VITE_TELEGRAM_LOGIN_ENABLED).toBe('true')
+  })
   it('defaults unknown public visitors to Arabic and uses genuine RTL', () => {
     expect(normalizePublicLocale(null)).toBe('ar')
     expect(normalizePublicLocale('de')).toBe('ar')
