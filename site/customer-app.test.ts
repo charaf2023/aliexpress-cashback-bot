@@ -25,14 +25,12 @@ const zeroBalance = {
 
 describe('Cashly authenticated customer web app', () => {
   it('covers every authenticated route and preserves Arabic RTL by default', () => {
-    expect(customerAppRoutes).toEqual(['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account'])
+    expect(customerAppRoutes).toEqual(['/app', '/app/deals', '/app/balance', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account'])
+    expect(normalizeCustomerAppRoute('/app/deals')).toBe('/app/deals')
     expect(normalizeCustomerAppRoute('/app/unknown')).toBe('/app')
-    const html = renderCustomerAppPage('/app', 'ar', {
-      locale: 'ar', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
-      estimatedEarningsUsd: '0',
-    })
+    const html = renderCustomerAppPage('/app', 'ar', { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
     expect(html).toContain('lang="ar" dir="rtl"')
-    expect(html).toContain('مرحباً بك في Cashly')
+    expect(html).toContain('اكتشف عروض AliExpress')
     expect(html).toContain('aria-current="page"')
     expect(html).not.toContain('userId')
   })
@@ -76,8 +74,8 @@ describe('Cashly authenticated customer web app', () => {
       locale: 'en' as const, balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
       destination: { code: 'DZ', confirmed: true, providerSupported: true }, estimatedEarningsUsd: '0',
     }
-    const en = renderCustomerAppPage('/app', 'en', data, false, 5)
-    const ar = renderCustomerAppPage('/app', 'ar', { ...data, locale: 'ar' }, false, 5)
+    const en = renderCustomerAppPage('/app/balance', 'en', data, false, 5)
+    const ar = renderCustomerAppPage('/app/balance', 'ar', { ...data, locale: 'ar' }, false, 5)
     const css = readFileSync('site/src/styles.css', 'utf8')
     for (const html of [en, ar]) {
       expect(html.match(/class="customer-notification-bell/g)).toHaveLength(1)
@@ -96,7 +94,8 @@ describe('Cashly authenticated customer web app', () => {
     const account = renderCustomerAppPage('/app/account', 'en', data)
     expect(account.match(/data-locale-form/g)).toHaveLength(1)
     expect(account).not.toContain('customer-account-language')
-    expect(css).toContain('[dir="rtl"] .customer-layout { grid-template-columns: minmax(0, 1fr) 250px; }')
+    expect(css).toContain('[dir="rtl"] .customer-layout { grid-template-columns: minmax(0, 1fr) 78px; }')
+    expect(css).toContain('[dir="rtl"] .customer-layout.is-expanded { grid-template-columns: minmax(0, 1fr) 250px; }')
     expect(css).toContain('[dir="rtl"] .customer-sidebar { grid-column: 2; }')
     expect(css).toContain('inset-inline-start: 0')
     expect(css).toContain('[dir="rtl"] .customer-mobile-nav')
@@ -310,7 +309,7 @@ describe('Cashly authenticated customer web app', () => {
     ['en', 'Estimated earnings', 'Not yet confirmed'],
     ['fr', 'Cashback estimé', 'Pas encore confirmé'],
   ] as const)('renders the exact provisional dashboard card in %s', (locale, title, note) => {
-    const html = renderCustomerAppPage('/app', locale, {
+    const html = renderCustomerAppPage('/app/balance', locale, {
       locale, balance: zeroBalance, counts: { trackedOrderCount: 1, withdrawalCount: 0 },
       estimatedEarningsUsd: '0.075',
     })
@@ -322,7 +321,7 @@ describe('Cashly authenticated customer web app', () => {
   })
 
   it('renders a real zero aggregate without fabricating per-order zero values', () => {
-    const dashboard = renderCustomerAppPage('/app', 'en', {
+    const dashboard = renderCustomerAppPage('/app/balance', 'en', {
       locale: 'en', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
       estimatedEarningsUsd: '0',
     })
@@ -570,7 +569,7 @@ describe('Cashly authenticated customer web app', () => {
     ].join('\n')
     expect(source).not.toMatch(/DATABASE_URL|createDatabase|drizzle|neon\(/)
     expect(source).not.toMatch(/user_id|telegram_id|provider_subject/i)
-    expect(source.match(/setInterval/g)).toHaveLength(1)
+    expect(source.match(/setInterval/g)).toHaveLength(2) // Support polling and visible-tab carousel autoplay.
     expect(source).toContain("document.visibilityState==='hidden'")
     expect(source).toContain('stopCustomerSupportPolling')
     expect(source).toContain("postCustomerJson('/api/customer/country'")
@@ -647,6 +646,7 @@ describe('Cashly authenticated customer web app', () => {
     expect(css).toContain('.customer-orders-header { display: none; }')
     expect(css).toContain('.customer-order-row { grid-template-columns: 1fr; }')
     expect(css).toContain('.customer-order-cell::before { content: attr(data-label);')
+    expect(css).toContain('@media(max-width:600px){.promo-carousel{grid-auto-columns:88%}}')
     expect(css).toContain('@media (prefers-reduced-motion: reduce)')
     expect(vite).toContain('noindex,nofollow')
     for (const route of customerAppRoutes) expect(vite).toContain(`'${route}'`)

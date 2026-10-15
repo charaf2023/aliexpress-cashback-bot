@@ -8,6 +8,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
     const worker = source('admin/worker.ts')
     const routes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(routes).toEqual([
+      '/api/admin/actions/home-promotions',
       '/api/admin/actions/team',
       '/api/admin/actions/team/:id',
       '/api/admin/read-state/support/:reference',

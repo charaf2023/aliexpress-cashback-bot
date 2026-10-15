@@ -5,6 +5,7 @@ import {
   getCustomerAccount,
   getCustomerCashback,
   getCustomerDashboard,
+  getCustomerHomePromotions,
   getCustomerNotifications,
   getCustomerOrders,
   getCustomerWithdrawals,
@@ -62,6 +63,18 @@ describe('authenticated customer web HTTP reads', () => {
       resolveSession: async () => ({ ok: true, session: { userId: 71, locale: 'fr', destinationCountryCode: 'DZ', destinationCountryConfirmed: true } }),
       services,
     }
+  })
+
+  it('keeps Home promotions authenticated, query-free, and private', async () => {
+    const request = new Request(`${origin}/api/customer/home-promotions`)
+    deps.homePromotions = async () => ({ generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
+    const allowed = await getCustomerHomePromotions(request, env, deps)
+    expect(allowed.status).toBe(200)
+    expect(allowed.headers.get('cache-control')).toBe('private, no-store')
+    await expect(allowed.json()).resolves.toEqual({ generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
+    expect((await getCustomerHomePromotions(new Request(`${origin}/api/customer/home-promotions?userId=1`), env, deps)).status).toBe(400)
+    deps.resolveSession = async () => ({ ok: false, error: 'unauthenticated' })
+    expect((await getCustomerHomePromotions(request, env, deps)).status).toBe(401)
   })
 
   it('fails closed for missing, expired or revoked sessions', async () => {

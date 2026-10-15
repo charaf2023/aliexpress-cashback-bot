@@ -36,6 +36,7 @@ import {
   type ClaimOrderResult,
 } from '../claims/service'
 import type { DatabaseEnv } from '../db/client'
+import { getCustomerEstimatedEarnings } from '../history/service'
 import {
   DEFAULT_DESTINATION_COUNTRY_CODE,
   destinationCountryFlag,
@@ -1519,7 +1520,8 @@ export async function handleTelegramUpdate(
       if (callback.data === NAV.balance) {
         try {
           const balance = await balanceService(telegramUser.id, env)
-          await messageTransport.sendMessage(chatId, renderCashbackBalance(locale, balance), { replyMarkup: createMainReplyKeyboard(locale) })
+          const estimated = balanceService === getUserUsdCashbackBalance ? await getCustomerEstimatedEarnings(telegramUser.id, env) : '0'
+          await messageTransport.sendMessage(chatId, renderCashbackBalance(locale, balance, estimated), { replyMarkup: createMainReplyKeyboard(locale) })
           return result('balance')
         } catch {
           await messageTransport.sendMessage(chatId, t(locale, 'balance.error'), { replyMarkup: createMainReplyKeyboard(locale) })
@@ -2077,7 +2079,8 @@ export async function handleTelegramUpdate(
   if (command === '/balance') {
     try {
       const balance = await balanceService(telegramUser.id, env)
-      const balanceText = renderCashbackBalance(locale, balance)
+      const estimated = balanceService === getUserUsdCashbackBalance ? await getCustomerEstimatedEarnings(telegramUser.id, env) : '0'
+      const balanceText = renderCashbackBalance(locale, balance, estimated)
       await messageTransport.sendMessage(chatId, balanceText, { replyMarkup: createMainReplyKeyboard(locale) })
       return result('balance')
     } catch {

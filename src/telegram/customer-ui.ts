@@ -154,6 +154,7 @@ function usd(value: string): string {
 export function renderCashbackBalance(
   locale: CustomerLocale,
   balance: UserUsdCashbackBalance,
+  estimatedCashbackUsd = '0',
 ): string {
   const unavailable = addExactDecimals([
     balance.pendingUsd,
@@ -163,6 +164,7 @@ export function renderCashbackBalance(
   const total = addExactDecimals([balance.availableUsd, unavailable])
   const sections = [
     t(locale, 'balance.title'),
+    t(locale, 'balance.estimated', { amount: usd(estimatedCashbackUsd) }),
     t(locale, 'balance.available', { available: usd(balance.availableUsd) }),
     t(locale, 'balance.not_available', { unavailable: usd(unavailable) }),
     t(locale, 'balance.total', { total: usd(total) }),

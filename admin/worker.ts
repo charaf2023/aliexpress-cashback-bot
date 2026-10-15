@@ -31,6 +31,7 @@ import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminS
 import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketViewed}from'./server/read-state'
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
+import { listHomePromotions, parsePromotionCampaignInput, saveHomePromotion } from './server/home-promotions'
 import type { FeatureControlId } from '../src/feature-controls/registry'
 import { parseFinancialReconciliationPageInput } from './server/financial-reconciliation-query'
 import {
@@ -283,6 +284,27 @@ export function createAdminApp(
       capabilities: ADMIN_CAPABILITIES.filter((capability) => hasCapability(actor, capability)),
       unreadCounts,
     })
+  })
+  app.get('/api/admin/home-promotions', async (c) => {
+    if (!hasCapability(c.get('actionActor'), 'promotions_manage')) return c.json({ error: 'forbidden' }, 403)
+    try { return c.json(await listHomePromotions(c.env)) }
+    catch { return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.post('/api/admin/actions/home-promotions', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'promotions_manage')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const bounded = await readBoundedBody(c.req.raw, 100 * 1024).catch(() => null)
+    if (!bounded) return c.json({ error: 'invalid_request' }, 400)
+    if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
+    const parsed = parsePromotionCampaignInput(parseJsonObject(bounded.bytes))
+    if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+    try {
+      const saved = await saveHomePromotion(parsed, actor.subject, c.env)
+      if (!saved) return c.json({ error: 'stale_promotion_version' }, 409)
+      return c.json(saved)
+    } catch { return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/team',async(c)=>{
     const actor=c.get('actionActor');if(!hasCapability(actor,'team_roles_manage'))return c.json({error:'forbidden'},403)

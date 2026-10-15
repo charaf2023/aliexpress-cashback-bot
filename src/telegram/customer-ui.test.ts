@@ -100,4 +100,12 @@ describe('Cashly Telegram customer UI', () => {
     expect(rendered).toContain('$0.60')
     expect(rendered).toContain('$4.70')
   })
+  it('puts canonical estimated cashback before other monetary values in all customer locales', () => {
+    for (const [locale, label] of [['en', '✨ Estimated cashback'], ['ar', '✨ الأرباح التقديرية'], ['fr', '✨ Cashback estimé']] as const) {
+      const rendered = renderCashbackBalance(locale, balance, '0.075')
+      expect(rendered).toContain(`${label}\n$0.08`)
+      expect(rendered.indexOf('$0.08')).toBeLessThan(rendered.indexOf('$0.30'))
+      expect(rendered).not.toMatch(/provider|reconciliation|affiliate/i)
+    }
+  })
 })

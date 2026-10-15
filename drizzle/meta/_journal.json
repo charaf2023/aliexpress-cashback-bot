@@ -456,6 +456,13 @@
       "when": 1793718000000,
       "tag": "0065_channel_funnel_analytics",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1793804400000,
+      "tag": "0066_signed_in_home_promotions",
+      "breakpoints": true
     }
   ]
 }

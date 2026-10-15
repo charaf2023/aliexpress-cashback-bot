@@ -3,7 +3,7 @@ import type { PublicLocale } from './i18n'
 const translations = {
   ar: {
     countryOnboardingTitle: 'اختر بلد التسوق', countryOnboardingDescription: 'نستخدم بلدك لإنشاء روابط كاش باك مناسبة لوجهتك على AliExpress.', countryOnboardingAction: 'تأكيد البلد والمتابعة',
-    appName: 'حسابي في Cashly', dashboard: 'الرئيسية', orders: 'طلباتي', cashback: 'الكاش باك',
+    appName: 'حسابي في Cashly', dashboard: 'الرئيسية', balance: 'الرصيد', expandNavigation: 'توسيع القائمة', collapseNavigation: 'تصغير القائمة', orders: 'طلباتي', cashback: 'الكاش باك',
     withdrawals: 'السحوبات', account: 'حسابي', logout: 'تسجيل الخروج', menu: 'فتح القائمة', closeMenu: 'إغلاق القائمة',
     welcome: 'مرحباً بك في Cashly', welcomeText: 'تابع طلباتك والكاش باك الخاص بك من مكان واحد.',
     available: 'الرصيد المتاح', processing: 'كاش باك قيد المعالجة', total: 'إجمالي الكاش باك', paid: 'تم سحبه', estimatedEarnings: 'الكاش باك التقديري', estimatedNotConfirmed: 'غير مؤكّد بعد',
@@ -52,7 +52,7 @@ const translations = {
   },
   en: {
     countryOnboardingTitle: 'Choose your shopping country', countryOnboardingDescription: 'We use your country to create cashback links for the correct AliExpress destination.', countryOnboardingAction: 'Confirm country and continue',
-    appName: 'My Cashly account', dashboard: 'Home', orders: 'My Orders', cashback: 'Cashback',
+    appName: 'My Cashly account', dashboard: 'Home', balance: 'Balance', expandNavigation: 'Expand navigation', collapseNavigation: 'Collapse navigation', orders: 'My Orders', cashback: 'Cashback',
     withdrawals: 'Withdrawals', account: 'My Account', logout: 'Log out', menu: 'Open menu', closeMenu: 'Close menu',
     welcome: 'Welcome to Cashly', welcomeText: 'Your orders and cashback, together in one place.',
     available: 'Available balance', processing: 'Cashback processing', total: 'Total cashback', paid: 'Withdrawn', estimatedEarnings: 'Estimated earnings', estimatedNotConfirmed: 'Not yet confirmed',
@@ -101,7 +101,7 @@ const translations = {
   },
   fr: {
     countryOnboardingTitle: 'Choisissez votre pays d’achat', countryOnboardingDescription: 'Nous utilisons votre pays pour créer des liens cashback adaptés à votre destination AliExpress.', countryOnboardingAction: 'Confirmer le pays et continuer',
-    appName: 'Mon compte Cashly', dashboard: 'Accueil', orders: 'Mes commandes', cashback: 'Mon cashback',
+    appName: 'Mon compte Cashly', dashboard: 'Accueil', balance: 'Solde', expandNavigation: 'Développer la navigation', collapseNavigation: 'Réduire la navigation', orders: 'Mes commandes', cashback: 'Mon cashback',
     withdrawals: 'Retraits', account: 'Mon compte', logout: 'Déconnexion', menu: 'Ouvrir le menu', closeMenu: 'Fermer le menu',
     welcome: 'Bienvenue sur Cashly', welcomeText: 'Vos commandes et votre cashback au même endroit.',
     available: 'Solde disponible', processing: 'Cashback en traitement', total: 'Cashback total', paid: 'Retiré', estimatedEarnings: 'Cashback estimé', estimatedNotConfirmed: 'Pas encore confirmé',

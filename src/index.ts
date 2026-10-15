@@ -45,6 +45,7 @@ import {
   getCustomerAccount,
   getCustomerCashback,
   getCustomerDashboard,
+  getCustomerHomePromotions,
   getCustomerNotifications,
   getCustomerOrders,
   getCustomerWithdrawals,
@@ -237,6 +238,7 @@ app.get('/api/me', (c) => getCustomerSession(c.req.raw, c.env,undefined,true))
 app.get('/api/me/', (c) => getCustomerSession(c.req.raw, c.env,undefined,true))
 app.get('/api/customer/sign-in-methods', (c) => getConnectedProviders(c.req.raw, c.env))
 app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
+app.get('/api/customer/home-promotions', (c) => getCustomerHomePromotions(c.req.raw, c.env))
 app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
 app.post('/api/customer/orders', (c) => postCustomerOrderClaim(c.req.raw, c.env))
 app.post('/api/customer/orders/', (c) => postCustomerOrderClaim(c.req.raw, c.env))

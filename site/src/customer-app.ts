@@ -1,4 +1,5 @@
 import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
+import { renderPromotionsHome, renderDealsPage, promoWords, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
   CustomerAccountResponse,
@@ -21,7 +22,7 @@ import {
   destinationCountryName,
 } from '../../src/countries/catalog'
 
-export const customerAppRoutes = ['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account'] as const
+export const customerAppRoutes = ['/app', '/app/deals', '/app/balance', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account'] as const
 export type CustomerAppRoute = typeof customerAppRoutes[number] | `/app/orders/${string}` | `/app/support/${string}`
 export const countryOnboardingRoute = '/auth/onboarding/country'
 
@@ -93,14 +94,14 @@ function unreadBadge(locale:PublicLocale,count:number):string{
 
 function navigation(locale: PublicLocale, active: CustomerAppRoute): string {
   const links: Array<[CustomerAppRoute, CustomerAppTextKey, Parameters<typeof icon>[0]]> = [
-    ['/app', 'dashboard', 'home'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders/add', 'addOrder', 'orders'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
+    ['/app', 'dashboard', 'home'], ['/app/balance', 'balance', 'cashback'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders/add', 'addOrder', 'orders'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
     ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
   ]
   return links.map(([href, key, iconName]) => {
     const selected = active === href
       || (href === '/app/orders' && /^\/app\/orders\/[0-9a-f-]{36}$/i.test(active))
       || (href === '/app/support' && active.startsWith('/app/support/'))
-    return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`
+    return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}" aria-label="${escapeHtml(appText(locale, key))}" title="${escapeHtml(appText(locale, key))}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`
   }).join('')
 }
 
@@ -128,8 +129,8 @@ function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, p
       <div class="customer-topbar-title">${escapeHtml(appText(locale, 'appName'))}</div>
       <div class="customer-topbar-actions">${notificationBell(locale, route, unreadCount)}${customerLanguageControl(locale)}<button class="customer-logout customer-button customer-button--ghost" type="button" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></div>
     </header>
-    <div class="customer-layout">
-      <aside class="customer-sidebar" aria-label="${escapeHtml(appText(locale, 'appName'))}"><nav>${nav}</nav><div class="customer-sidebar-glow" aria-hidden="true"></div></aside>
+    <div class="customer-layout" data-customer-layout>
+      <aside class="customer-sidebar" aria-label="${escapeHtml(appText(locale, 'appName'))}"><button class="customer-sidebar-toggle" type="button" data-customer-sidebar-toggle aria-expanded="false" aria-label="${escapeHtml(appText(locale, 'expandNavigation'))}" title="${escapeHtml(appText(locale, 'expandNavigation'))}">${icon('menu')}</button><nav>${nav}</nav><div class="customer-sidebar-glow" aria-hidden="true"></div></aside>
       <button class="customer-mobile-nav-backdrop" type="button" data-customer-mobile-close aria-label="${escapeHtml(appText(locale, 'closeMenu'))}" hidden></button>
       <nav class="customer-mobile-nav" id="customer-mobile-nav" data-customer-mobile-nav aria-label="${escapeHtml(appText(locale, 'appName'))}" hidden><button type="button" class="customer-mobile-nav-close" data-customer-mobile-close aria-label="${escapeHtml(appText(locale, 'closeMenu'))}">×</button>${nav}<button type="button" class="customer-nav-link customer-nav-logout" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></nav>
       <main id="customer-content" class="customer-content" tabindex="-1">${content}</main>
@@ -169,7 +170,7 @@ export function renderCustomerLogin(locale: PublicLocale, preview = false): stri
 }
 
 function renderDashboard(locale: PublicLocale, data: CustomerDashboardResponse): string {
-  return `${pageHeading(appText(locale, 'welcome'), appText(locale, 'welcomeText'))}
+  return `${pageHeading(appText(locale, 'balance'), appText(locale, 'cashbackIntro'))}
     <section class="customer-metrics customer-metrics--four" aria-label="${appText(locale, 'cashback')}">
       ${metricCard(appText(locale, 'available'), data.balance.availableUsd, 'green', 'cashback')}
       ${metricCard(appText(locale, 'estimatedEarnings'), data.estimatedEarningsUsd, 'emerald', 'cashback', appText(locale, 'estimatedNotConfirmed'))}
@@ -336,7 +337,8 @@ function zeroBalance() {
 }
 
 function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string | null = null) {
-  if (route === '/app') return { locale, balance: zeroBalance(), counts: { trackedOrderCount: 0, withdrawalCount: 0 }, destination: { code: 'DZ', confirmed: true } }
+  if (route === '/app' || route === '/app/deals') return { generatedAt: new Date(0).toISOString(), campaign: null }
+  if (route === '/app/balance') return { locale, balance: zeroBalance(), estimatedEarningsUsd: '0', counts: { trackedOrderCount: 0, withdrawalCount: 0 }, destination: { code: 'DZ', confirmed: true } }
   if (route === '/app/orders') return { items: [], page: 1, totalPages: 1, total: 0 }
   if (route === '/app/cashback') return { locale, balance: zeroBalance() }
   if (route === '/app/shop') return {}
@@ -361,7 +363,9 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
 }
 
 function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown): string {
-  if (route === '/app') return renderDashboard(locale, data as CustomerDashboardResponse)
+  if (route === '/app') return renderPromotionsHome(locale, data as HomePromotionsResponse)
+  if (route === '/app/deals') return renderDealsPage(locale, data as HomePromotionsResponse)
+  if (route === '/app/balance') return renderDashboard(locale, data as CustomerDashboardResponse)
   if (route === '/app/shop') return renderShop(locale)
   if (route === '/app/orders/add') return renderAddOrder(locale)
   if (route === '/app/orders') return renderOrders(locale, data as CustomerOrdersResponse)
@@ -385,7 +389,8 @@ export function renderCustomerAppPage(
 }
 
 function endpointFor(route: CustomerAppRoute): string {
-  if (route === '/app') return '/api/customer/dashboard'
+  if (route === '/app' || route === '/app/deals') return '/api/customer/home-promotions'
+  if (route === '/app/balance') return '/api/customer/dashboard'
   if (route === '/app/shop') return '/api/customer/account'
   if (route === '/app/orders/add') return '/api/customer/account'
   if (route.startsWith('/app/orders/')) return `/api/customer/orders/${encodeURIComponent(route.slice('/app/orders/'.length))}`
@@ -550,6 +555,134 @@ let stopCustomerSupportPolling: (() => void) | null = null
 
 function installCustomerInteractions(root: HTMLElement, rerender: () => void, locale: PublicLocale = 'ar', preview = false, replacementPreview = false): void {
   stopCustomerSupportPolling?.(); stopCustomerSupportPolling = null
+  if (preview) {
+    root.querySelectorAll<HTMLAnchorElement>('a[href^="/app"]').forEach((link) => {
+      const url = new URL(link.href)
+      url.searchParams.set('cashly_preview', new URLSearchParams(location.search).get('cashly_preview') ?? 'empty')
+      url.searchParams.set('locale', locale)
+      link.href = url.href
+    })
+  }
+  const layout = root.querySelector<HTMLElement>('[data-customer-layout]')
+  const sidebarToggle = root.querySelector<HTMLButtonElement>('[data-customer-sidebar-toggle]')
+  let expanded = false
+  try { expanded = window.localStorage.getItem('cashly.sidebar.expanded') === 'true' } catch { /* private mode */ }
+  const applySidebar = () => {
+    layout?.classList.toggle('is-expanded', expanded)
+    sidebarToggle?.setAttribute('aria-expanded', String(expanded))
+    const label = appText(locale, expanded ? 'collapseNavigation' : 'expandNavigation')
+    sidebarToggle?.setAttribute('aria-label', label)
+    sidebarToggle?.setAttribute('title', label)
+  }
+  applySidebar()
+  sidebarToggle?.addEventListener('click', () => {
+    expanded = !expanded; applySidebar()
+    try { window.localStorage.setItem('cashly.sidebar.expanded', String(expanded)) } catch { /* private mode */ }
+  })
+  const carousel = root.querySelector<HTMLElement>('[data-promo-carousel]')
+  const moveCarousel = (forward: boolean) => {
+    if (!carousel) return
+    const card = carousel.querySelector<HTMLElement>('.promo-product')
+    const step = (card?.offsetWidth ?? 240) + 16
+    if (forward && Math.abs(carousel.scrollLeft) + carousel.clientWidth >= carousel.scrollWidth - step / 2) {
+      carousel.scrollTo({ left: 0, behavior: 'smooth' }); return
+    }
+    carousel.scrollBy({ left: (forward ? 1 : -1) * step * (locale === 'ar' ? -1 : 1), behavior: 'smooth' })
+  }
+  root.querySelector('[data-promo-prev]')?.addEventListener('click', () => moveCarousel(false))
+  root.querySelector('[data-promo-next]')?.addEventListener('click', () => moveCarousel(true))
+  if (carousel) {
+    const dots = [...root.querySelectorAll<HTMLButtonElement>('[data-promo-dot]')]
+    const updateDots = () => {
+      const max = Math.max(0, carousel.scrollWidth - carousel.clientWidth)
+      const selected = max ? Math.round(Math.abs(carousel.scrollLeft) / max * (dots.length - 1)) : 0
+      dots.forEach((dot, index) => { dot.disabled = max === 0 && index !== 0; dot.setAttribute('aria-current', String(index === selected)) })
+    }
+    carousel.addEventListener('scroll', updateDots, { passive: true })
+    dots.forEach((dot, index) => dot.addEventListener('click', () => {
+      const max = Math.max(0, carousel.scrollWidth - carousel.clientWidth)
+      carousel.scrollTo({ left: (locale === 'ar' ? -1 : 1) * max * index / Math.max(1, dots.length - 1), behavior: 'smooth' })
+    }))
+    updateDots()
+  }
+  if (carousel?.dataset.autoplay === 'true' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const interval = Math.min(30, Math.max(3, Number(carousel.dataset.interval) || 5)) * 1000
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || carousel.matches(':hover') || carousel.contains(document.activeElement)) return
+      moveCarousel(true)
+    }, interval)
+    // The rendered route is replaced on navigation/retry; stop the old timer then.
+    const observer = new MutationObserver(() => { if (!carousel.isConnected) { window.clearInterval(timer); observer.disconnect() } })
+    observer.observe(root, { childList: true, subtree: true })
+  }
+  const dealGrid = root.querySelector<HTMLElement>('[data-deals-grid]')
+  const dealSearch = root.querySelector<HTMLInputElement>('[data-deals-search]')
+  const dealCategory = root.querySelector<HTMLSelectElement>('[data-deals-category]')
+  const dealSort = root.querySelector<HTMLSelectElement>('[data-deals-sort]')
+  if (dealGrid && dealSearch && dealCategory && dealSort) {
+    const cards = [...dealGrid.querySelectorAll<HTMLElement>('[data-deal-item]')]
+    const selected = new URLSearchParams(location.search).get('category')
+    if (selected && [...dealCategory.options].some(option => option.value === selected)) dealCategory.value = selected
+    const priceCents = (card: HTMLElement) => {
+      const [whole, fraction = ''] = (card.dataset.dealPrice ?? '0').split('.')
+      return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'))
+    }
+    const apply = () => {
+      const term = dealSearch.value.trim().toLocaleLowerCase(locale)
+      const category = dealCategory.value
+      let visible = 0
+      for (const card of cards) {
+        card.hidden = !!term && !card.dataset.dealTitle?.includes(term)
+          || !!category && !card.dataset.promoCategory?.split(' ').includes(category)
+        if (!card.hidden) visible++
+      }
+      const ordered = [...cards].sort((a,b) => dealSort.value === 'curated' ? cards.indexOf(a) - cards.indexOf(b)
+        : priceCents(a) === priceCents(b) ? cards.indexOf(a) - cards.indexOf(b)
+          : (priceCents(a) < priceCents(b) ? -1 : 1) * (dealSort.value === 'high' ? -1 : 1))
+      ordered.forEach(card => dealGrid.append(card))
+      const empty = root.querySelector<HTMLElement>('[data-deals-empty]')
+      if (empty) empty.hidden = visible !== 0
+    }
+    dealSearch.addEventListener('input', apply)
+    dealCategory.addEventListener('change', apply)
+    dealSort.addEventListener('change', apply)
+    apply()
+  }
+  root.querySelectorAll<HTMLButtonElement>('[data-promo-coupon-code]').forEach(button => button.addEventListener('click', async () => {
+    const status = root.querySelector<HTMLElement>('[data-promo-shop-status]')
+    if (!status || !button.dataset.promoCouponCode) return
+    try {
+      await navigator.clipboard.writeText(button.dataset.promoCouponCode)
+      status.textContent = promoWords(locale).copied
+    } catch {
+      status.textContent = promoWords(locale).copyManually
+    }
+  }))
+  const promoDialog = root.querySelector<HTMLDialogElement>('[data-promo-shop-dialog]')
+  root.querySelector('[data-promo-shop-close]')?.addEventListener('click', () => promoDialog?.close())
+  root.querySelectorAll<HTMLButtonElement>('[data-featured-product]').forEach((button) => button.addEventListener('click', async () => {
+    const status = root.querySelector<HTMLElement>('[data-promo-shop-status]')
+    const result = root.querySelector<HTMLElement>('[data-promo-shop-result]')
+    if (!status || !result || !button.dataset.featuredProduct || button.disabled) return
+    button.disabled = true; status.textContent = promoWords(locale).loading
+    try {
+      const response = await postCustomerJson('/api/customer/shop', { productUrl: button.dataset.featuredProduct })
+      if (!response.ok) { status.textContent = await actionFailureText(locale, response); return }
+      const payload = await response.json() as { offers: CustomerShopOffer[] }
+      const safeOffers = payload.offers.flatMap((offer) => {
+        try {
+          const url = new URL(offer.url)
+          if (url.protocol !== 'https:' || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) return []
+          return [`<a class="customer-button customer-button--primary" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(offer.label || appText(locale, 'openOffer'))}</a>`]
+        } catch { return [] }
+      })
+      if (!safeOffers.length) { status.textContent = promoWords(locale).unavailable; return }
+      result.innerHTML = safeOffers.join('')
+      status.textContent = ''
+      promoDialog?.showModal()
+    } catch { status.textContent = promoWords(locale).unavailable }
+    finally { button.disabled = false }
+  }))
   const menu = root.querySelector<HTMLButtonElement>('[data-customer-menu]')
   const mobile = root.querySelector<HTMLElement>('[data-customer-mobile-nav]')
   const mobileBackdrop = root.querySelector<HTMLElement>('.customer-mobile-nav-backdrop')
@@ -781,6 +914,12 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
     localeForm?.addEventListener('submit', async (event) => {
       event.preventDefault()
       const form = event.currentTarget as HTMLFormElement
+      if (preview) {
+        const url = new URL(location.href)
+        url.searchParams.set('locale', String(new FormData(form).get('locale') ?? 'ar'))
+        location.assign(url.href)
+        return
+      }
       const response = await postCustomerJson('/api/customer/locale', { locale: new FormData(form).get('locale') })
       if (response.ok) rerender()
       else { const result = root.querySelector<HTMLElement>('[data-locale-result]'); if (result) result.textContent = await actionFailureText(locale, response) }
@@ -843,7 +982,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
   const route = normalizeCustomerAppRoute(pathname)
   const query = new URLSearchParams(location.search)
   const previewMode = import.meta.env.DEV ? query.get('cashly_preview') : null
-  const preview = import.meta.env.DEV && ['empty','replacement','providers-telegram','providers-both'].includes(previewMode ?? '')
+  const preview = import.meta.env.DEV && ['empty','replacement','providers-telegram','providers-both','promotions'].includes(previewMode ?? '')
   const replacementPreview = import.meta.env.DEV && previewMode === 'replacement'
 
   const run = async () => {
@@ -862,7 +1001,9 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
     try {
       let data: unknown
       if (preview) {
-        data = previewData(route, locale, previewMode)
+        data = previewMode === 'promotions' && (route === '/app' || route === '/app/deals' || route === '/app/orders')
+          ? (await import('./customer-preview-fixtures')).promotionPreviewData(route)
+          : previewData(route, locale, previewMode)
         if (route === '/app/account') data = { ...(data as object), signInMethods: previewMode === 'providers-both'
           ? { telegram: true, google: true } : { telegram: true, google: false } }
       } else {

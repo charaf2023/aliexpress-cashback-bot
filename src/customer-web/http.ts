@@ -3,6 +3,7 @@ import {
   type CustomerSessionResolution,
 } from '../auth/http'
 import type { CustomerAuthEnv } from '../auth/config'
+import { readCustomerHomePromotion } from '../promotions/read-service'
 import {
   applicationRateLimitResponse,
   applyApplicationRateLimit,
@@ -24,13 +25,14 @@ export type CustomerWebHttpEnv = CustomerAuthEnv & CustomerWebEnv & PhaseARateLi
 export interface CustomerWebHttpDependencies {
   resolveSession(request: Request, env: CustomerWebHttpEnv): Promise<CustomerSessionResolution>
   services?: CustomerWebServiceDependencies
+  homePromotions?: typeof readCustomerHomePromotion
 }
 
 const defaultDependencies: CustomerWebHttpDependencies = {
   resolveSession: resolveCustomerSession,
 }
 
-type EndpointName = 'dashboard' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'notifications'
+type EndpointName = 'dashboard' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'notifications' | 'home-promotions'
 
 function response(body: object, status: number): Response {
   return Response.json(body, {
@@ -103,6 +105,9 @@ async function handleCustomerRead(
       ), 200)
     }
     if (hasUnexpectedQuery(request)) return response({ error: 'invalid_request' }, 400)
+    if (endpoint === 'home-promotions') {
+      return response(await (overrides.homePromotions ?? readCustomerHomePromotion)(env), 200)
+    }
     if (endpoint === 'dashboard') {
       return response(await getCustomerWebDashboard(userId, locale, env, overrides.services), 200)
     }
@@ -128,6 +133,14 @@ export function getCustomerDashboard(
   dependencies?: CustomerWebHttpDependencies,
 ): Promise<Response> {
   return handleCustomerRead('dashboard', request, env, dependencies)
+}
+
+export function getCustomerHomePromotions(
+  request: Request,
+  env: CustomerWebHttpEnv,
+  dependencies?: CustomerWebHttpDependencies,
+): Promise<Response> {
+  return handleCustomerRead('home-promotions', request, env, dependencies)
 }
 
 export function getCustomerOrders(

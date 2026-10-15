@@ -5,7 +5,7 @@ import { publicContent, publicRoutes } from './src/public-pages-content.ts'
 import { canonicalUrl } from './src/production-origin.ts'
 
 const outputDirectory = `${import.meta.dirname}/dist`
-const customerAppRoutes = ['/app', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account', '/auth/identity/decision', '/auth/identity/telegram-decision', '/auth/identity/conflict'] as const
+const customerAppRoutes = ['/app', '/app/deals', '/app/balance', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account', '/auth/identity/decision', '/auth/identity/telegram-decision', '/auth/identity/conflict'] as const
 
 function escapeAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

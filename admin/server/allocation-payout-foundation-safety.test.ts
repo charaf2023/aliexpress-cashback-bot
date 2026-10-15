@@ -21,7 +21,7 @@ describe('Phase 3C.11 static security boundary', () => {
     )
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     // The established routes, two read-state acknowledgements, Team & Roles, System Controls, and five Finance-only expense ledger routes.
-    expect(literalRoutes).toHaveLength(29)
+    expect(literalRoutes).toHaveLength(30)
     expect(worker).toContain("for (const operation of ['create', 'update'] as const)")
     expect(worker).toContain("for (const enabled of [true, false] as const)")
   })
