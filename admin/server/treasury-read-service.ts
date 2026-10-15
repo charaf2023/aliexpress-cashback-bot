@@ -44,6 +44,10 @@ export interface CanonicalTreasuryEconomics {
   cashlyGrossShare: string
 }
 
+export interface CanonicalSettledEconomicsTrendPoint extends CanonicalTreasuryEconomics {
+  bucket: string
+}
+
 /**
  * The sole period-settlement calculation used by Treasury and Business Analytics.
  * It reads the frozen settlement snapshots; it never consults today's share setting.
@@ -69,6 +73,44 @@ export async function getCanonicalTreasuryPeriodEconomics(
   `)
   return result.rows.map(row => ({
     currency:String(row.currency),
+    grossProviderCommission:exactDecimal(row.gross_provider_commission),
+    customerCashbackCost:exactDecimal(row.customer_cashback_cost),
+    cashlyGrossShare:exactDecimal(row.cashly_gross_share),
+  }))
+}
+
+/** Currency-isolated settlement trend using the same frozen population as period economics. */
+export async function getCanonicalSettledEconomicsTrend(
+  start: string,
+  end: string,
+  granularity: 'day' | 'week',
+  currency: string,
+  env: AdminReadEnv,
+): Promise<CanonicalSettledEconomicsTrendPoint[]> {
+  const db = createDatabase(env)
+  const result = await db.execute<Record<string, unknown>>(sql`
+    with buckets as (
+      select bucket_utc at time zone 'UTC' bucket from generate_series(
+        date_trunc(${granularity},${start}::timestamptz at time zone 'UTC'),
+        date_trunc(${granularity},(${end}::timestamptz-interval '1 microsecond') at time zone 'UTC'),
+        case ${granularity} when 'day' then interval '1 day' else interval '1 week' end
+      ) bucket_utc
+    ), economics as (
+      select date_trunc(${granularity},ci.settled_at at time zone 'UTC') at time zone 'UTC' bucket,
+        sum(ci.source_commission) gross_provider_commission,
+        sum(ci.cashback_amount) customer_cashback_cost,
+        sum(ci.source_commission-ci.cashback_amount) cashly_gross_share
+      from cashback_items ci
+      where ci.settled_at>=${start}::timestamptz and ci.settled_at<${end}::timestamptz
+        and ci.state not in ('cancelled','reversed') and ci.source_currency=${currency}
+      group by 1
+    ) select b.bucket,coalesce(e.gross_provider_commission,0)::text gross_provider_commission,
+      coalesce(e.customer_cashback_cost,0)::text customer_cashback_cost,
+      coalesce(e.cashly_gross_share,0)::text cashly_gross_share
+    from buckets b left join economics e using(bucket) order by b.bucket
+  `)
+  return result.rows.map(row => ({
+    bucket:iso(row.bucket) ?? '', currency,
     grossProviderCommission:exactDecimal(row.gross_provider_commission),
     customerCashbackCost:exactDecimal(row.customer_cashback_cost),
     cashlyGrossShare:exactDecimal(row.cashly_gross_share),

@@ -49,6 +49,11 @@ import { parseChannelFunnelInput } from './server/channel-funnel-query'
 import { getChannelFunnelAnalytics } from './server/channel-funnel-read-service'
 import { getTreasury, parseTreasuryCurrency } from './server/treasury-read-service'
 import {
+  ExecutiveDashboardUnavailableError,
+  getExecutiveDashboardData,
+  parseExecutiveDashboardRequest,
+} from './server/executive-dashboard-read-service'
+import {
   correctExpense, createExpense, createExpenseCategory, parseCreateExpenseCategory,
   parseExpenseMutation, parseUpdateExpenseCategory, parseVoidExpense,
   updateExpenseCategory, voidExpense,
@@ -1137,6 +1142,21 @@ export function createAdminApp(
   app.get('/api/admin/dashboard', async (c) => {
     try { return c.json(await getDashboardMetrics(c.env)) }
     catch { console.error('Admin dashboard read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/dashboard/executive', async (c) => {
+    c.header('Cache-Control', 'no-store, private')
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'business_analytics_view')) return c.json({ error: 'forbidden' }, 403)
+    const input = parseExecutiveDashboardRequest(new URL(c.req.url))
+    if (!input) return c.json({ error: 'invalid_query' }, 400)
+    try {
+      return c.json(await getExecutiveDashboardData(input, actor, c.env))
+    } catch (error) {
+      if (error instanceof ExecutiveDashboardUnavailableError) {
+        return c.json({ error: 'executive_dashboard_unavailable' }, 503)
+      }
+      return c.json({ error: 'executive_dashboard_unavailable' }, 503)
+    }
   })
   app.get('/api/admin/orders', async (c) => {
     const input = parsePageInput(new URL(c.req.url), {

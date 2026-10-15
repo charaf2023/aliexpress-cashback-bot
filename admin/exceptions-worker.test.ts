@@ -1,7 +1,10 @@
 import { describe,expect,it,vi } from 'vitest'
 
 const {getExceptions}=vi.hoisted(()=>({getExceptions:vi.fn(async(_input,visibility)=>({summary:{urgent:0,needsAttention:0,oldestUnresolvedAt:null,customerMoneyBlocking:0,supportOverdue:0},items:[],page:1,limit:25,total:0,visibility}))}))
-vi.mock('./server/exceptions-read-service',()=>({getExceptions}))
+vi.mock('./server/exceptions-read-service',async(importOriginal)=>({
+  ...await importOriginal<typeof import('./server/exceptions-read-service')>(),
+  getExceptions,
+}))
 import { createAdminApp } from './worker'
 
 const identity=(role:string)=>async()=>({email:'staff@example.test',subject:'staff',groups:[role],issuedAt:null})

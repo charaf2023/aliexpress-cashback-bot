@@ -326,3 +326,49 @@ export async function getExceptions(input:ExceptionsPageInput,visibility:Excepti
   })
   return normalizeLiveExceptions(evidence,input,now)
 }
+
+const EXECUTIVE_EXCEPTION_LABELS:Record<string,string>={
+  provider_observation_stale:'Provider observation is overdue',provider_needs_review_repeated:'Orders repeatedly need review',
+  funding_draft_stale:'Funding drafts are overdue',withdrawal_requested_overdue:'Requested withdrawals are overdue',
+  withdrawal_processing_overdue:'Processing withdrawals are overdue',order_verification_overdue:'Order verification is overdue',
+  settled_waiting_funding_stale:'Confirmed cashback is waiting for funding',failed_effective_allocation_awaiting_action:'Failed payouts require action',
+  all_effective_legs_paid_parent_not_finalized:'Paid withdrawals await finalization',reconciliation_critical_overdue:'Critical reconciliation findings are overdue',
+  reconciliation_acknowledged_overdue:'Acknowledged reconciliation findings are overdue',reconciliation_recurring:'Reconciliation findings have recurred',
+  notification_stale_lock:'Notification delivery is stuck',notification_manual_review:'Notification delivery requires manual review',
+  notification_retry_exhausted:'Notification retries are exhausted',notification_failed_unacknowledged:'Notification failures require acknowledgement',
+  notification_pending_overdue:'Notifications are pending too long',scheduled_job_disabled:'A scheduled job is intentionally disabled',
+  scheduled_job_repeated_failure:'Scheduled jobs are repeatedly failing',scheduled_job_persistent_lease_busy:'Scheduled jobs repeatedly find the lease busy',
+  scheduled_job_overdue:'Scheduled job evidence is overdue',support_delivery_failed:'Support delivery failed',
+  support_delivery_manual_review:'Support delivery requires manual review',support_waiting_staff:'Customers are waiting for support',
+}
+
+export interface ExecutiveExceptionSignal {
+  signalKey:string
+  category:ExceptionCategory
+  severity:ExceptionSeverity
+  label:string
+  count:number
+  oldestAgeSeconds:number
+  drillDown:string
+}
+
+/** Role-scoped aggregate exception evidence. Individual references never leave this helper. */
+export async function getExecutiveExceptionSummary(visibility:ExceptionVisibility,env:ExceptionsReadEnv,now=Date.now()){
+  const financeOnly=visibility.financial&&!visibility.operations&&!visibility.support
+  const page=await getExceptions({page:1,limit:SOURCE_LIMIT,...(financeOnly?{assignedDomain:'finance' as const}:{})},visibility,env,now)
+  // A partial page must never masquerade as an exact executive issue count.
+  if(page.total>page.items.length)throw new Error('Executive exception evidence exceeds bounded read')
+  const groups=new Map<string,ExecutiveExceptionSignal>()
+  for(const item of page.items){
+    const key=`${item.severity}:${item.category}:${item.findingCode}:${item.destinationPath.split('/').slice(0,2).join('/')||'/'}`
+    const existing=groups.get(key)
+    if(existing){existing.count+=1;existing.oldestAgeSeconds=Math.max(existing.oldestAgeSeconds,item.ageSeconds);continue}
+    groups.set(key,{signalKey:item.findingCode,category:item.category,severity:item.severity,
+      label:EXECUTIVE_EXCEPTION_LABELS[item.findingCode]??`${item.category.replaceAll('_',' ')} requires review`,
+      count:1,oldestAgeSeconds:item.ageSeconds,drillDown:item.destinationPath.split('/').slice(0,2).join('/')||'/'})
+  }
+  const signals=[...groups.values()].sort((a,b)=>severityRank(b.severity)-severityRank(a.severity)||b.oldestAgeSeconds-a.oldestAgeSeconds||a.signalKey.localeCompare(b.signalKey))
+  return {generatedAt:page.generatedAt,summary:{critical:signals.filter(item=>item.severity==='urgent').reduce((sum,item)=>sum+item.count,0),
+    attention:signals.filter(item=>item.severity==='attention').reduce((sum,item)=>sum+item.count,0),
+    info:signals.filter(item=>item.severity==='info').reduce((sum,item)=>sum+item.count,0)},signals}
+}

@@ -9,8 +9,8 @@ const categories:ExpenseCategory[]=[{id:1,code:'infrastructure',displayName:'Inf
 
 describe('business analytics UI',()=>{
   it('renders KPI meaning and finite previous-period comparisons',()=>{
-    const html=renderToStaticMarkup(<KpiCard label="Estimated net profit" value="$30.00" change="12.5" tone="green" detail="Gross margin minus expenses"/>)
-    expect(html).toContain('Estimated net profit');expect(html).toContain('+12.5%');expect(html).toContain('Gross margin minus expenses')
+    const html=renderToStaticMarkup(<KpiCard label="USD settled gross share less recorded expenses" value="$30.00" change="12.5" tone="green" detail="Not realized profit"/>)
+    expect(html).toContain('USD settled gross share less recorded expenses');expect(html).toContain('+12.5%');expect(html).toContain('Not realized profit')
     expect(renderToStaticMarkup(<KpiCard label="Profit" value="$0.00" change={null} tone="green" detail="No activity"/>)).toContain('No comparable baseline')
   })
   it('renders all period presets, explicit custom boundaries, and granularity controls',()=>{
@@ -44,5 +44,16 @@ describe('business analytics UI',()=>{
     const css=readFileSync('admin/app/styles.css','utf8')
     expect(css).toContain('@media(max-width:900px)');expect(css).toContain('@media(max-width:560px)')
     expect(css).toContain(':focus-visible');expect(css).toContain('prefers-reduced-motion')
+  })
+  it('does not present settlement-basis contribution as realized or net profit',()=>{
+    const page=readFileSync('admin/app/AnalyticsPage.tsx','utf8')
+    const service=readFileSync('admin/server/analytics-read-service.ts','utf8')
+    expect(page).toContain('USD settled gross share less recorded expenses')
+    expect(page).not.toContain('Estimated net profit')
+    expect(page).not.toContain('Profit after marketing')
+    expect(page).not.toContain('Blended new-user CAC')
+    expect(page).not.toContain('Blended ROAS')
+    expect(page).toContain('Marketing spend per new user')
+    expect(service).toContain('USD settled gross share less recorded expenses is negative')
   })
 })

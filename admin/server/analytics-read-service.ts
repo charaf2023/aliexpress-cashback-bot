@@ -3,6 +3,7 @@ import { createDatabase } from '../../src/db/client'
 import type { AdminReadEnv, PageResult } from './read-service'
 import type { AnalyticsPeriod } from './analytics-query'
 import { getCanonicalTreasuryPeriodEconomics } from './treasury-read-service'
+import { EXCEPTION_THRESHOLDS } from './exception-thresholds'
 
 function decimal(value: unknown): string {
   if (value === null || value === undefined) return '0'
@@ -45,6 +46,92 @@ function textOrNull(value: unknown): string | null {
 
 function metric(value: unknown, previous: unknown, change: unknown) {
   return { value: decimal(value), previous: decimal(previous), changePercent: nullableDecimal(change) }
+}
+
+export interface CanonicalWithdrawalExecutiveSummary {
+  requestedCount: number
+  requestedUsd: string
+  processingCount: number
+  processingUsd: string
+  paidCount: number
+  paidUsd: string
+  failedCount: number
+  rejectedCount: number
+  overdueRequestedCount: number
+  overdueProcessingCount: number
+  medianPayoutSeconds: string | null
+  p90PayoutSeconds: string | null
+  payoutDurationSampleCount: number
+  negativePayoutDurationCount: number
+}
+
+/** Parent-withdrawal-only executive summary. Allocation legs are intentionally absent. */
+export async function getCanonicalWithdrawalExecutiveSummary(
+  start: string,
+  end: string,
+  referenceTime: string,
+  env: AdminReadEnv,
+): Promise<CanonicalWithdrawalExecutiveSummary> {
+  const db = createDatabase(env)
+  const result = await db.execute<Record<string, unknown>>(sql`
+    with paid_durations as (
+      select extract(epoch from (paid_at-requested_at)) duration_seconds
+      from withdrawal_requests
+      where status='paid' and paid_at is not null
+        and paid_at>=${start}::timestamptz and paid_at<${end}::timestamptz
+    ), valid_durations as (
+      select duration_seconds from paid_durations where duration_seconds>=0
+    ) select
+      count(*) filter(where status='requested')::int requested_count,
+      coalesce(sum(requested_amount_usd) filter(where status='requested'),0)::text requested_usd,
+      count(*) filter(where status='processing')::int processing_count,
+      coalesce(sum(requested_amount_usd) filter(where status='processing'),0)::text processing_usd,
+      count(*) filter(where status='paid' and paid_at>=${start}::timestamptz and paid_at<${end}::timestamptz)::int paid_count,
+      coalesce(sum(requested_amount_usd) filter(where status='paid' and paid_at>=${start}::timestamptz and paid_at<${end}::timestamptz),0)::text paid_usd,
+      count(*) filter(where status='failed')::int failed_count,
+      count(*) filter(where status='rejected')::int rejected_count,
+      count(*) filter(where status='requested' and requested_at<=${referenceTime}::timestamptz-(${EXCEPTION_THRESHOLDS.withdrawalRequestedAttentionSeconds}::text||' seconds')::interval)::int overdue_requested_count,
+      count(*) filter(where status='processing' and processing_at<=${referenceTime}::timestamptz-(${EXCEPTION_THRESHOLDS.withdrawalProcessingAttentionSeconds}::text||' seconds')::interval)::int overdue_processing_count,
+      (select round((percentile_cont(0.5) within group(order by duration_seconds))::numeric,3)::text from valid_durations) median_payout_seconds,
+      (select round((percentile_cont(0.9) within group(order by duration_seconds))::numeric,3)::text from valid_durations) p90_payout_seconds,
+      (select count(*)::int from valid_durations) payout_duration_sample_count,
+      (select count(*)::int from paid_durations where duration_seconds<0) negative_payout_duration_count
+    from withdrawal_requests
+  `)
+  const row=result.rows[0]??{}
+  return {
+    requestedCount:count(row.requested_count),requestedUsd:decimal(row.requested_usd),
+    processingCount:count(row.processing_count),processingUsd:decimal(row.processing_usd),
+    paidCount:count(row.paid_count),paidUsd:decimal(row.paid_usd),failedCount:count(row.failed_count),rejectedCount:count(row.rejected_count),
+    overdueRequestedCount:count(row.overdue_requested_count),overdueProcessingCount:count(row.overdue_processing_count),
+    medianPayoutSeconds:nullableDecimal(row.median_payout_seconds),p90PayoutSeconds:nullableDecimal(row.p90_payout_seconds),
+    payoutDurationSampleCount:count(row.payout_duration_sample_count),negativePayoutDurationCount:count(row.negative_payout_duration_count),
+  }
+}
+
+export async function getCanonicalWithdrawalFlowTrend(
+  start:string,
+  end:string,
+  granularity:'day'|'week',
+  env:AdminReadEnv,
+) {
+  const db=createDatabase(env)
+  const result=await db.execute<Record<string,unknown>>(sql`
+    with buckets as (
+      select bucket_utc at time zone 'UTC' bucket from generate_series(
+        date_trunc(${granularity},${start}::timestamptz at time zone 'UTC'),
+        date_trunc(${granularity},(${end}::timestamptz-interval '1 microsecond') at time zone 'UTC'),
+        case ${granularity} when 'day' then interval '1 day' else interval '1 week' end) bucket_utc
+    ), requested as (
+      select date_trunc(${granularity},requested_at at time zone 'UTC') at time zone 'UTC' bucket,sum(requested_amount_usd) amount
+      from withdrawal_requests where requested_at>=${start}::timestamptz and requested_at<${end}::timestamptz group by 1
+    ), paid as (
+      select date_trunc(${granularity},paid_at at time zone 'UTC') at time zone 'UTC' bucket,sum(requested_amount_usd) amount
+      from withdrawal_requests where status='paid' and paid_at>=${start}::timestamptz and paid_at<${end}::timestamptz group by 1
+    ) select b.bucket,coalesce(r.amount,0)::text requested_usd,coalesce(p.amount,0)::text paid_usd
+    from buckets b left join requested r using(bucket) left join paid p using(bucket) order by b.bucket
+  `)
+  return result.rows.map(row=>({bucket:iso(row.bucket)??'',requestedUsd:decimal(row.requested_usd),paidUsd:decimal(row.paid_usd)}))
 }
 
 export async function getBusinessAnalytics(period: AnalyticsPeriod, env: AdminReadEnv) {
@@ -339,7 +426,7 @@ export async function getBusinessAnalytics(period: AnalyticsPeriod, env: AdminRe
           (select count(*)::numeric from affiliate_orders where first_seen_at>=${start}::timestamptz and first_seen_at<${end}::timestamptz) orders,
           (select count(*)::numeric from affiliate_orders where first_seen_at>=${start}::timestamptz and first_seen_at<${end}::timestamptz and order_status='Invalid') invalid_orders
       ) select warning from current_values c cross join lateral (values
-        (case when c.margin-c.expenses<0 then 'Estimated net operating profit is negative for this period.' end),
+        (case when c.margin-c.expenses<0 then 'USD settled gross share less recorded expenses is negative for this period.' end),
         (case when c.marketing=0 then 'No marketing expense data is recorded for this period.' end),
         (case when c.orders>0 and c.invalid_orders/c.orders>=0.2 then 'Invalid-order rate is at least 20% for this period.' end)
       ) w(warning) where warning is not null

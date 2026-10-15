@@ -18,7 +18,10 @@ vi.mock('./server/analytics-read-service', async (importOriginal) => ({
   listExpenses:vi.fn(async(input:{page:number;limit:number})=>({items:[],page:input.page,limit:input.limit,total:0})),
   listExpenseCategories:vi.fn(async()=>({items:[]})),
 }))
-vi.mock('./server/channel-funnel-read-service',()=>({getChannelFunnelAnalytics:vi.fn(async()=>({coverage:{acquisitionTrackingEnabled:false,acquisitionDataAvailable:false,shoppingActivityAvailable:false},funnel:[]}))}))
+vi.mock('./server/channel-funnel-read-service',async(importOriginal)=>({
+  ...await importOriginal<typeof import('./server/channel-funnel-read-service')>(),
+  getChannelFunnelAnalytics:vi.fn(async()=>({coverage:{acquisitionTrackingEnabled:false,acquisitionDataAvailable:false,shoppingActivityAvailable:false},funnel:[]})),
+}))
 vi.mock('./server/financial-reconciliation-read-service',()=>({
   listFinancialReconciliationConflicts:vi.fn(async()=>({items:[],page:1,limit:25,total:0,metrics:{openCount:0,oldestOpenAt:null,detectedLast24Hours:0,staleThresholdHours:72}})),
   getFinancialReconciliationConflict:vi.fn(async(id:number)=>id===8?({id:8,reviewStatus:'open'}):null),

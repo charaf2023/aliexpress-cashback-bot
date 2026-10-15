@@ -35,8 +35,9 @@ import { inspectScheduledOrderWork } from '../../src/jobs/order-sync'
 import { deliverCustomerNotifications } from '../../src/notifications/service'
 import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupportSection, listOrders, listWithdrawals, listFunding } from './read-service'
 import { getOperationsOverview } from './operations-read-service'
-import { getBusinessAnalytics, listExpenseCategories, listExpenses } from './analytics-read-service'
-import { getTreasury } from './treasury-read-service'
+import { getBusinessAnalytics, getCanonicalWithdrawalExecutiveSummary, getCanonicalWithdrawalFlowTrend, listExpenseCategories, listExpenses } from './analytics-read-service'
+import { getCanonicalSettledEconomicsTrend, getCanonicalTreasuryPeriodEconomics, getTreasury } from './treasury-read-service'
+import { getChannelFunnelExecutiveTrend, getChannelFunnelPaidCustomers } from './channel-funnel-read-service'
 import { getExceptions } from './exceptions-read-service'
 
 // No environment connection string is ever used. This suite creates a temporary
@@ -2288,6 +2289,26 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(analytics.kpis.customerCashback.value).toBe(treasury.periodFlows[0].customerCashbackCost)
     expect(analytics.kpis.grossMargin.value).toBe(treasury.periodFlows[0].cashlyGrossShare)
   })
+  it('executes Phase 24 canonical trend and parent-withdrawal readers against migrated PostgreSQL',async()=>{
+    query(`update public.users set created_at='2026-09-10T00:00:00Z' where id=1;
+      update public.cashback_items set source_commission=10,settled_at='2026-09-15T00:00:00Z' where id=1;
+      update public.cashback_items set source_commission=8,source_currency='EUR',settled_at='2026-09-16T00:00:00Z' where id=2;
+      update public.withdrawal_requests set requested_at='2026-09-17T00:00:00Z' where id=1;`)
+    const start='2026-09-01T00:00:00.000Z',end='2026-10-01T00:00:00.000Z',env={DATABASE_URL:'local-fixture'}
+    const economics=await getCanonicalTreasuryPeriodEconomics(start,end,env)
+    expect(economics.map(row=>row.currency)).toEqual(['EUR','USD'])
+    expect(economics.find(row=>row.currency==='USD')).toMatchObject({grossProviderCommission:'10',customerCashbackCost:'3.1250001',cashlyGrossShare:'6.8749999'})
+    const economicsTrend=await getCanonicalSettledEconomicsTrend(start,end,'day','USD',env)
+    expect(economicsTrend.find(row=>row.bucket.startsWith('2026-09-15'))).toMatchObject({currency:'USD',grossProviderCommission:'10',customerCashbackCost:'3.1250001',cashlyGrossShare:'6.8749999'})
+    expect(economicsTrend.every(row=>row.currency==='USD')).toBe(true)
+    const withdrawal=await getCanonicalWithdrawalExecutiveSummary(start,end,'2026-10-01T00:00:00.000Z',env)
+    expect(withdrawal).toMatchObject({requestedCount:1,requestedUsd:'5.1250003',paidCount:0,payoutDurationSampleCount:0,medianPayoutSeconds:null})
+    const withdrawalTrend=await getCanonicalWithdrawalFlowTrend(start,end,'day',env)
+    expect(withdrawalTrend.find(row=>row.bucket.startsWith('2026-09-17'))).toMatchObject({requestedUsd:'5.1250003',paidUsd:'0'})
+    const customers=await getChannelFunnelExecutiveTrend(start,end,'day',env)
+    expect(customers.find(row=>row.bucket.startsWith('2026-09-10'))).toMatchObject({newCustomers:1,paidCustomers:0})
+    expect(await getChannelFunnelPaidCustomers(start,end,env)).toBe(0)
+  },30000)
   it('creates, replays, corrects, voids, and aggregates expenses without destructive history',async()=>{
     const infrastructure=query("select id from admin_actions_api.expense_categories where code='infrastructure';").output
     const create=(key:string,name:string,amount:string,currency='USD',reporting=amount,rate='null',conversionDate='null',conversionNote='null')=>`set role admin_actions; select result_code||'|'||coalesce(expense_id::text,'') from admin_actions_api.create_business_expense(
