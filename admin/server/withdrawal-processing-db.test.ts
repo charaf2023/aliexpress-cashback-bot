@@ -320,6 +320,17 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         acquisitionFoundationRollbackVerified=forced.status!==0
           && query("select (to_regclass('public.customer_acquisition_visitors') is null and to_regclass('public.customer_acquisition_touches') is null and to_regclass('public.customer_acquisition_pending_telegram') is null and to_regclass('public.customer_shopping_activity') is null)::text;").output==='true'
         query(`set role neondb_owner; ${migration}\nreset role;`)
+      }else if(entry.tag==='0066_signed_in_home_promotions'){
+        const migration=readFileSync(resolve('drizzle',entry.tag+'.sql'),'utf8')
+        // Production's non-superuser migration owner can CREATE in public, but
+        // the intended table owner cannot. Keep this precondition explicit.
+        if(query("select has_schema_privilege('admin_action_executor','public','CREATE')::text;").output!=='false') {
+          throw new Error('0066 fixture must start without executor CREATE on public')
+        }
+        query(`begin; set role neondb_owner; ${migration}\ncommit;`)
+        if(query("select has_schema_privilege('admin_action_executor','public','CREATE')::text;").output!=='false') {
+          throw new Error('0066 must restore executor CREATE on public')
+        }
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
@@ -2469,6 +2480,10 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set enable_seqscan=off; explain (costs off) select id from public.withdrawal_requests where user_id=230065 order by requested_at,id limit 1;").output).toContain('withdrawal_requests_user_requested_id_idx')
   })
   it('applies 0066 with Owner-editable drafts and least-privilege active customer reads', () => {
+    expect(query("select pg_get_userbyid(relowner) from pg_class where oid='public.home_promotion_campaigns'::regclass;").output).toBe('admin_action_executor')
+    expect(query("select pg_get_userbyid(relowner) from pg_class where oid='public.home_promotion_campaigns_id_seq'::regclass;").output).toBe('admin_action_executor')
+    expect(query("select count(*) from pg_proc where oid in ('cashly_runtime_api.read_active_home_promotion(timestamptz)'::regprocedure,'admin_actions_api.list_home_promotion_campaigns()'::regprocedure,'admin_actions_api.save_home_promotion_campaign(bigint,integer,text,integer,boolean,boolean,timestamptz,timestamptz,jsonb,text)'::regprocedure) and pg_get_userbyid(proowner)='admin_action_executor' and prosecdef;").output).toBe('3')
+    expect(query("select has_schema_privilege('admin_action_executor','public','CREATE')::text;").output).toBe('false')
     expect(query("select count(*) from public.home_promotion_campaigns where campaign_name='11.11' and not published;").output).toBe('1')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-11T12:00:00Z'); reset role;").output).toBe('0')
     expect(query("set role admin_readonly; select count(*) from admin_actions_api.list_home_promotion_campaigns(); reset role;").output).toBe('1')
@@ -2481,5 +2496,18 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-10T23:59:59Z'); reset role;").output).toBe('0')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-11T12:00:00Z'); reset role;").output).toBe('1')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-12T00:00:00Z'); reset role;").output).toBe('0')
+  })
+  it('preserves a pre-existing executor CREATE privilege when the 0066 ownership block runs', () => {
+    const migration=readFileSync(resolve('drizzle/0066_signed_in_home_promotions.sql'),'utf8')
+    const ownershipBlock=migration.match(/DO \$\$[\s\S]*?END \$\$;/)?.[0]
+    expect(ownershipBlock).toBeDefined()
+    query('grant create on schema public to admin_action_executor;')
+    try {
+      query(`begin; set role neondb_owner; ${ownershipBlock}\ncommit;`)
+      expect(query("select has_schema_privilege('admin_action_executor','public','CREATE')::text;").output).toBe('true')
+    } finally {
+      query('revoke create on schema public from admin_action_executor;')
+    }
+    expect(query("select has_schema_privilege('admin_action_executor','public','CREATE')::text;").output).toBe('false')
   })
 })

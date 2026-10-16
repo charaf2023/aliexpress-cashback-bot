@@ -14,10 +14,23 @@ CREATE TABLE public.home_promotion_campaigns (
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   CONSTRAINT home_promotion_schedule CHECK (starts_at IS NULL OR ends_at IS NULL OR starts_at < ends_at)
 );
-ALTER TABLE public.home_promotion_campaigns OWNER TO admin_action_executor;
+-- PostgreSQL requires the new owner to have CREATE on the containing schema.
+-- Keep the grant and both public-object ownership transfers in one atomic DO
+-- statement, restoring the executor's original effective privilege afterward.
+DO $$
+DECLARE executor_had_create boolean := has_schema_privilege('admin_action_executor', 'public', 'CREATE');
+BEGIN
+  IF NOT executor_had_create THEN
+    GRANT CREATE ON SCHEMA public TO admin_action_executor;
+  END IF;
+  ALTER TABLE public.home_promotion_campaigns OWNER TO admin_action_executor;
+  ALTER SEQUENCE public.home_promotion_campaigns_id_seq OWNER TO admin_action_executor;
+  IF NOT executor_had_create THEN
+    REVOKE CREATE ON SCHEMA public FROM admin_action_executor;
+  END IF;
+END $$;
 -- Fail closed even if a pre-existing read role has inherited broad table SELECT.
 ALTER TABLE public.home_promotion_campaigns ENABLE ROW LEVEL SECURITY;
-ALTER SEQUENCE public.home_promotion_campaigns_id_seq OWNER TO admin_action_executor;
 CREATE INDEX home_promotion_active_idx ON public.home_promotion_campaigns
   (priority DESC, id DESC) WHERE enabled AND published;
 REVOKE ALL ON public.home_promotion_campaigns FROM PUBLIC, admin_actions, admin_readonly, cashly_runtime, bot_replacement_actions;
