@@ -11,6 +11,7 @@ export interface PromotionHero {
   ctaPath: string
   backgroundImage: string | null
   foregroundImage: string | null
+  artworkOnly?: boolean
   couponSummary: boolean
   couponSummaryLabel?: LocalizedPromoText | null
   autoplay: boolean
@@ -36,7 +37,8 @@ export interface PromotionProduct {
   description: LocalizedPromoText
   oldPriceUsd: string | null
   newPriceUsd: string
-  aliExpressProductUrl: string
+  aliExpressProductUrl: string | null
+  demo?: boolean
   startsAt: string | null
   endsAt: string | null
   categoryKeys: string[]
@@ -111,8 +113,11 @@ export function validPromoSchedule(start: string | null, end: string | null): bo
 
 export function firstPartyPromoImage(value: unknown): string | null | undefined {
   if (value === null) return null
-  if (typeof value !== 'string' || value.length > 200 || !/^\/assets\/[A-Za-z0-9_./-]+\.(?:png|webp|svg)$/.test(value)
-    || value.includes('..') || value.includes('//')) return undefined
+  if (typeof value !== 'string' || value.length > 200) return undefined
+  const builtIn = /^\/assets\/[A-Za-z0-9_./-]+\.(?:png|webp|svg)$/.test(value)
+    && !value.includes('..') && !value.includes('//')
+  const uploaded = /^\/media\/promotions\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(?:jpg|png|webp)$/.test(value)
+  if (!builtIn && !uploaded) return undefined
   return value
 }
 
@@ -159,7 +164,8 @@ function parseProduct(value: unknown): PromotionProduct | null {
   const title = localized(item.title, 120, true), description = localized(item.description, 220)
   const oldPriceUsd = item.oldPriceUsd === null ? null : usdPromoPrice(item.oldPriceUsd)
   const newPriceUsd = usdPromoPrice(item.newPriceUsd)
-  const productUrl = typeof item.aliExpressProductUrl === 'string' ? extractAliExpressProduct(item.aliExpressProductUrl)?.canonicalUrl : null
+  const productUrl = typeof item.aliExpressProductUrl === 'string' ? extractAliExpressProduct(item.aliExpressProductUrl)?.canonicalUrl ?? null : null
+  const demo = item.demo === undefined ? false : item.demo
   const startsAt = parseUtcInstant(item.startsAt), endsAt = parseUtcInstant(item.endsAt)
   const badge = item.badge === null ? null : text(item.badge, 40)
   const benefitLabel = item.benefitLabel == null ? null : localized(item.benefitLabel, 80)
@@ -169,7 +175,8 @@ function parseProduct(value: unknown): PromotionProduct | null {
   const visibleInDeals = item.visibleInDeals === undefined ? true : item.visibleInDeals
   const categoryKeys = item.categoryKeys, coupons = item.coupons
   if (!id || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id) || image === undefined || !title || !description
-    || oldPriceUsd === null && item.oldPriceUsd !== null || !newPriceUsd || !productUrl
+    || oldPriceUsd === null && item.oldPriceUsd !== null || !newPriceUsd || !bool(demo)
+    || (demo ? item.published === true || item.aliExpressProductUrl !== null && item.aliExpressProductUrl !== '' : !productUrl)
     || startsAt === undefined || endsAt === undefined || !validPromoSchedule(startsAt, endsAt)
     || badge === null && item.badge !== null || badge !== null && /[%٪]/.test(badge)
     || item.benefitLabel != null && !benefitLabel
@@ -180,8 +187,9 @@ function parseProduct(value: unknown): PromotionProduct | null {
     || !Array.isArray(coupons) || coupons.length > 3) return null
   const parsedCoupons = coupons.map(parseCoupon)
   if (parsedCoupons.some((coupon) => coupon === null)) return null
-  return { id, image, title, description, oldPriceUsd, newPriceUsd, aliExpressProductUrl: productUrl,
+  return { id, image, title, description, oldPriceUsd, newPriceUsd, aliExpressProductUrl: demo ? null : productUrl,
     startsAt, endsAt, badge, featured, visibleInDeals, benefitLabel, ctaText, merchantTag,
+    demo,
     categoryKeys, coupons: parsedCoupons as PromotionCoupon[],
     enabled: item.enabled as boolean, published: item.published as boolean, sortOrder: item.sortOrder as number }
 }
@@ -216,9 +224,10 @@ export function parsePromotionContent(value: unknown): PromotionContent | null {
   const ctaPath = promoCtaPath(hero.ctaPath), backgroundImage = firstPartyPromoImage(hero.backgroundImage)
   const foregroundImage = firstPartyPromoImage(hero.foregroundImage)
   const interval = hero.autoplayIntervalSeconds
+  const artworkOnly = hero.artworkOnly === undefined ? false : hero.artworkOnly
   if (!title || !subtitle || !eyebrow || !ctaText || hero.couponSummaryLabel != null && !couponSummaryLabel
     || !ctaPath || backgroundImage === undefined || foregroundImage === undefined
-    || !bool(hero.couponSummary) || !bool(hero.autoplay) || !Number.isSafeInteger(interval) || Number(interval) < 3 || Number(interval) > 30) return null
+    || !bool(hero.couponSummary) || !bool(hero.autoplay) || !bool(artworkOnly) || !Number.isSafeInteger(interval) || Number(interval) < 3 || Number(interval) > 30) return null
   const products = item.products.map(parseProduct), categories = item.categories.map(parseCategory), tiles = item.tiles.map(parseTile)
   if ([...products, ...categories, ...tiles].some((entry) => entry === null)) return null
   const parsedProducts = products as PromotionProduct[], parsedCategories = categories as PromotionCategory[], parsedTiles = tiles as PromotionTile[]
@@ -226,7 +235,7 @@ export function parsePromotionContent(value: unknown): PromotionContent | null {
     || new Set(parsedCategories.map((category) => category.key)).size !== parsedCategories.length
     || new Set(parsedTiles.map((tile) => tile.id)).size !== parsedTiles.length
     || parsedProducts.some((product) => product.categoryKeys.some((key) => !parsedCategories.some((category) => category.key === key)))) return null
-  return { hero: { title, subtitle, eyebrow, ctaText, ctaPath, backgroundImage, foregroundImage, couponSummaryLabel,
+  return { hero: { title, subtitle, eyebrow, ctaText, ctaPath, backgroundImage, foregroundImage, artworkOnly, couponSummaryLabel,
     couponSummary: hero.couponSummary as boolean, autoplay: hero.autoplay as boolean, autoplayIntervalSeconds: interval as number },
   products: parsedProducts, categories: parsedCategories, tiles: parsedTiles }
 }
@@ -247,13 +256,14 @@ export function parsePromotionCampaignInput(value: unknown): PromotionCampaignIn
     enabled: item.enabled as boolean, published: item.published as boolean, startsAt, endsAt, content }
 }
 
-export function activePromotionContent(content: PromotionContent, at: string) {
+export function activePromotionContent(content: PromotionContent, at: string, preview = false) {
   const inWindow = (start: string | null, end: string | null) => (start === null || start <= at) && (end === null || at < end)
-  const products = content.products.filter((product) => product.enabled && product.published && inWindow(product.startsAt, product.endsAt)
+  const products = content.products.filter((product) => product.enabled && (preview || product.published && !product.demo && inWindow(product.startsAt, product.endsAt))
     && (product.featured !== false || product.visibleInDeals !== false))
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
     .map((product) => ({ title: product.title, description: product.description, image: product.image,
       oldPriceUsd: product.oldPriceUsd, newPriceUsd: product.newPriceUsd, aliExpressProductUrl: product.aliExpressProductUrl,
+      demo: product.demo === true,
       badge: product.badge, featured: product.featured !== false, visibleInDeals: product.visibleInDeals !== false,
       benefitLabel: product.benefitLabel ?? null, ctaText: product.ctaText ?? null, merchantTag: product.merchantTag ?? null,
       categoryKeys: product.categoryKeys,

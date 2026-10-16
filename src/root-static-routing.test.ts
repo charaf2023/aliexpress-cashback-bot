@@ -51,7 +51,7 @@ describe('session-hinted public root routing', () => {
     expect(hasNamedCookie(new Request('https://cash-ly.com/', { headers: { cookie: 'other=1' } }), '__Host-cashly_session')).toBe(false)
     expect(hasNamedCookie(new Request('https://cash-ly.com/', { headers: { cookie: '__Host-cashly_session=' } }), '__Host-cashly_session')).toBe(false)
     const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8')) as { assets: { run_worker_first: string[] } }
-    expect(config.assets.run_worker_first).toEqual(['/', '/health', '/auth/*', '/api/*', '/telegram/*'])
+    expect(config.assets.run_worker_first).toEqual(['/', '/health', '/auth/*', '/api/*', '/media/promotions/*', '/telegram/*'])
     expect(config.assets.run_worker_first).not.toContain('/*')
   })
 })

@@ -46,4 +46,40 @@ describe('Admin Home Promotions authorization', () => {
     expect((await owner.request('https://admin.test/api/admin/actions/home-promotions', { method: 'POST', headers: { ...headers, 'content-length': '102401' }, body }, env)).status).toBe(413)
     expect(services.save).not.toHaveBeenCalled()
   })
+  it('permits Owner raster upload only with Access and CSRF', async () => {
+    const put = vi.fn(async () => ({}))
+    const mediaEnv = { ...env, PROMO_MEDIA: { put } as unknown as R2Bucket }
+    const png = new Uint8Array([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0])
+    const uploadHeaders = { ...headers, 'content-type': 'image/png', 'x-promo-media-kind': 'hero' }
+    const owner = appFor('owner')
+    const url = 'https://admin.test/api/admin/actions/promotion-media'
+    const result = await owner.request(url, { method: 'POST', headers: uploadHeaders, body: png }, mediaEnv)
+    expect(result.status).toBe(201)
+    expect((await result.json() as { path: string }).path).toMatch(/^\/media\/promotions\/[0-9a-f-]{36}\.png$/)
+    expect(put).toHaveBeenCalledTimes(1)
+    for (const role of ['finance','operations','support','read_only'] as const) {
+      expect((await appFor(role).request(url, { method: 'POST', headers: uploadHeaders, body: png }, mediaEnv)).status).toBe(403)
+    }
+    expect((await owner.request(url, { method: 'POST', headers: { ...uploadHeaders, 'x-csrf-token': 'wrong' }, body: png }, mediaEnv)).status).toBe(403)
+    expect((await owner.request(url, { method: 'POST', headers: { ...uploadHeaders, 'content-type': 'image/svg+xml' }, body: '<svg/>' }, mediaEnv)).status).toBe(403)
+    expect(put).toHaveBeenCalledTimes(1)
+  })
+  it('issues a draft preview capability only to an authenticated Owner', async () => {
+    const campaign = { ...JSON.parse(body) as Record<string, unknown>, id: 1, version: 1, updatedAt: '2026-11-01T00:00:00.000Z' }
+    services.list.mockResolvedValue({ campaigns: [campaign] } as never)
+    const put = vi.fn(async () => ({}))
+    const previewEnv = { ...env, PROMO_MEDIA: { put } as unknown as R2Bucket }
+    const url = 'https://admin.test/api/admin/actions/home-promotions/1/preview'
+    const owner = appFor('owner')
+    const result = await owner.request(url, { method: 'POST', headers, body: '{}' }, previewEnv)
+    expect(result.status).toBe(200)
+    expect((await result.json() as { token: string }).token).toMatch(/^[0-9a-f]{64}$/)
+    expect(put).toHaveBeenCalledTimes(1)
+    for (const role of ['finance','operations','support','read_only'] as const) {
+      expect((await appFor(role).request(url, { method: 'POST', headers, body: '{}' }, previewEnv)).status).toBe(403)
+    }
+    expect((await owner.request(url, { method: 'POST', headers: { ...headers, 'x-csrf-token': 'invalid' }, body: '{}' }, previewEnv)).status).toBe(403)
+    expect((await owner.request('https://admin.test/api/admin/actions/home-promotions/999/preview', { method: 'POST', headers, body: '{}' }, previewEnv)).status).toBe(404)
+    expect((await owner.request(url, { method: 'POST', headers: { ...headers, 'Cf-Access-Jwt-Assertion': '' }, body: '{}' }, previewEnv)).status).toBe(401)
+  })
 })

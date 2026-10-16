@@ -51,6 +51,23 @@ describe('signed-in promotional Home', () => {
     expect(html).toContain('data-deals-sort')
     expect(html).toContain('data-deal-item')
     expect(html).toContain('USD $34.90')
-    expect(html).toContain('data-featured-product=')
+    expect(html).not.toContain('data-featured-product=')
+    expect(html.match(/data-deal-item/g)).toHaveLength(12)
+  })
+  it('marks Owner preview clearly and never gives demo cards a shopping-offer action', () => {
+    const fixture = promotionPreviewData('/app') as Parameters<typeof renderPromotionsHome>[1]
+    const preview = { ...fixture, preview: true, campaign: fixture.campaign && { content: {
+      ...fixture.campaign.content,
+      products: fixture.campaign.content.products.map(product => ({ ...product, demo: true, aliExpressProductUrl: null })),
+    } } }
+    const home = renderPromotionsHome('en', preview)
+    const deals = renderDealsPage('en', preview)
+    expect(home).toContain('Owner preview')
+    expect(home).toContain('shopping disabled')
+    expect(home).not.toContain('data-featured-product=')
+    expect(deals).toContain('data-deals-search')
+    expect(deals).toContain('data-deals-category')
+    expect(deals).toContain('data-deals-sort')
+    expect(deals).not.toContain('data-featured-product=')
   })
 })

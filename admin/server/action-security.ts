@@ -210,10 +210,11 @@ export function validateActionRequest(
 export function validateActionHttpRequest(
   request: Request,
   expectedOrigin: string,
+  allowedContentTypes: readonly string[] = ['application/json'],
 ): { ok: true } | { ok: false; error: string } {
   if (!['POST', 'PATCH', 'DELETE'].includes(request.method)) return { ok: false, error: 'invalid_method' }
-  if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
-    return { ok: false, error: 'json_required' }
+  if (!allowedContentTypes.includes(request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() ?? '')) {
+    return { ok: false, error: allowedContentTypes.length === 1 && allowedContentTypes[0] === 'application/json' ? 'json_required' : 'unsupported_media_type' }
   }
   const origin = request.headers.get('origin')
   if (!origin || origin !== expectedOrigin) return { ok: false, error: 'origin_required' }
