@@ -47,7 +47,7 @@ function status(campaign: StoredCampaign, at: number) {
   if (!campaign.published) return 'Draft'
   if (campaign.startsAt && Date.parse(campaign.startsAt) > at) return 'Scheduled'
   if (campaign.endsAt && Date.parse(campaign.endsAt) <= at) return 'Expired'
-  return 'Active'
+  return 'Live'
 }
 function LocalizedFields({ value, onChange, label }: { value: LocalizedPromoText; onChange(value: LocalizedPromoText): void; label: string }) {
   return <div className="promo-admin-locales"><strong>{label}</strong>{(['en','ar','fr'] as const).map(locale=><label key={locale}>{locale.toUpperCase()}<input lang={locale} dir={locale==='ar'?'rtl':'ltr'} value={value[locale]} onChange={event=>onChange({...value,[locale]:event.target.value})}/></label>)}</div>
@@ -88,19 +88,21 @@ function EditProduct({ product, change, remove }: { product: PromotionProduct; c
 export function HomePromotionsPage() {
   const [campaigns,setCampaigns]=useState<StoredCampaign[]>([])
   const [draft,setDraft]=useState<PromotionCampaignInput>(blankCampaign)
-  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[message,setMessage]=useState('')
+  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[dirty,setDirty]=useState(false),[publishIntent,setPublishIntent]=useState<boolean|null>(null),[message,setMessage]=useState('')
   const refresh=async()=>{setLoading(true);try{const result=await adminGet<{campaigns:StoredCampaign[]}>('/api/admin/home-promotions');setCampaigns(result.campaigns)}catch{setMessage('Promotions are temporarily unavailable.')}finally{setLoading(false)}}
   useEffect(()=>{void refresh()},[])
-  const set = <K extends keyof PromotionCampaignInput>(key: K, value: PromotionCampaignInput[K]) => setDraft(current=>({...current,[key]:value}))
-  const setContent = <K extends keyof PromotionContent>(key: K, value: PromotionContent[K]) => setDraft(current=>({...current,content:{...current.content,[key]:value}}))
+  useEffect(()=>{setDirty(false);setPublishIntent(null)},[draft.id])
+  const set = <K extends keyof PromotionCampaignInput>(key: K, value: PromotionCampaignInput[K]) => { setDirty(true);setDraft(current=>({...current,[key]:value})) }
+  const setContent = <K extends keyof PromotionContent>(key: K, value: PromotionContent[K]) => { setDirty(true);setDraft(current=>({...current,content:{...current.content,[key]:value}})) }
   const save=async(event:React.FormEvent)=>{event.preventDefault();setBusy(true);setMessage('');try{
     const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
     const saved=await adminPost<{id:number;version:number}>('/api/admin/actions/home-promotions',draft,csrf.csrfToken)
     setDraft(current=>({...current,id:saved.id,expectedVersion:saved.version}))
-    setMessage('Campaign saved.');await refresh()
+    setDirty(false);setMessage('Campaign saved.');await refresh()
   }catch(error){setMessage(error instanceof Error?error.message:'Unable to save campaign.')}finally{setBusy(false)}}
   const preview=async()=>{
     if (!draft.id) return
+    if (dirty) { setMessage('Save changes before previewing.');return }
     setBusy(true);setMessage('')
     try {
       const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
@@ -111,6 +113,19 @@ export function HomePromotionsPage() {
       const token=document.createElement('input');token.type='hidden';token.name='token';token.value=grant.token
       form.appendChild(token);document.body.appendChild(form);form.submit()
     } catch(error) { setMessage(error instanceof Error?error.message:'Unable to start preview.');setBusy(false) }
+  }
+  const publish=async()=>{
+    if (!draft.id || dirty || publishIntent===null) return
+    setBusy(true);setMessage('')
+    try {
+      const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
+      const result=await adminPost<{id:number;version:number;published:boolean}>(`/api/admin/actions/home-promotions/${draft.id}/publication`,{published:publishIntent},csrf.csrfToken)
+      setDraft(current=>({...current,published:result.published,expectedVersion:result.version}))
+      setDirty(false);setPublishIntent(null)
+      setMessage(result.published?'Campaign published. Demo products remain excluded from customers.':'Campaign unpublished. Customers will see the safe fallback; campaign content was retained.')
+      await refresh()
+    } catch(error) { setMessage(error instanceof Error?error.message:'Unable to change campaign publication.');setPublishIntent(null) }
+    finally { setBusy(false) }
   }
   const hero=draft.content.hero
   return <div className="promo-admin"><header><h1>Homepage Promotions</h1><p>Curate the signed-in customer Home. Drafts and unpublished products are never shown to customers. Upload PNG, JPEG or WebP images, or choose an existing /assets/ image.</p></header>
@@ -123,7 +138,7 @@ export function HomePromotionsPage() {
       <label>Start UTC<input type="datetime-local" value={dateInput(draft.startsAt)} onChange={event=>set('startsAt',dateValue(event.target.value))}/></label>
       <label>End UTC<input type="datetime-local" value={dateInput(draft.endsAt)} onChange={event=>set('endsAt',dateValue(event.target.value))}/></label>
       <label><input type="checkbox" checked={draft.enabled} onChange={event=>set('enabled',event.target.checked)}/> Enabled</label>
-      <label><input type="checkbox" checked={draft.published} onChange={event=>set('published',event.target.checked)}/> Published</label>
+      <div className={`promo-campaign-current-status promo-status-${status({...draft,id:draft.id??0,version:draft.expectedVersion??1,updatedAt:''},Date.now()).toLowerCase()}`} role="status">Status: {status({...draft,id:draft.id??0,version:draft.expectedVersion??1,updatedAt:''},Date.now())}</div>
     </div></section>
     <section><h2>Hero</h2><LocalizedFields label="Title" value={hero.title} onChange={value=>setContent('hero',{...hero,title:value})}/><LocalizedFields label="Subtitle" value={hero.subtitle} onChange={value=>setContent('hero',{...hero,subtitle:value})}/><LocalizedFields label="Eyebrow" value={hero.eyebrow} onChange={value=>setContent('hero',{...hero,eyebrow:value})}/><LocalizedFields label="CTA text" value={hero.ctaText} onChange={value=>setContent('hero',{...hero,ctaText:value})}/><LocalizedFields label="Coupon count label (optional; count is always derived)" value={hero.couponSummaryLabel??localized()} onChange={value=>setContent('hero',{...hero,couponSummaryLabel:nullableLocalized(value)})}/><div className="promo-admin-fields">
       <label>CTA destination<select value={hero.ctaPath} onChange={event=>setContent('hero',{...hero,ctaPath:event.target.value})}>{['/app','/app/deals','/app/shop','/app/orders','/app/balance','/app/cashback','/app/withdrawals','/how-it-works'].map(path=><option key={path}>{path}</option>)}</select></label>
@@ -144,5 +159,7 @@ export function HomePromotionsPage() {
       {hero.foregroundImage&&firstPartyPromoImage(hero.foregroundImage)&&<img src={imagePreview(hero.foregroundImage)} alt="" width="110" height="110"/>}
       </div><p>{draft.content.products.filter(product=>product.enabled&&product.published).length} published products · {draft.content.categories.filter(category=>category.enabled).length} visible categories · {draft.content.tiles.filter(tile=>tile.enabled).length} visible tiles</p></section>
     <button type="submit" disabled={busy}>{busy?'Saving…':'Save campaign'}</button>{draft.id&&<button type="button" disabled={busy} onClick={()=>void preview()}>Preview customer Home (Owner only)</button>}</form>
+    <div className="promo-campaign-actions"><button type="button" disabled={!draft.id||busy||dirty} onClick={()=>void preview()}>Preview customer Home</button>{draft.id&&<button type="button" className={draft.published?'promo-unpublish-button':'promo-publish-button'} disabled={busy||dirty} onClick={()=>setPublishIntent(!draft.published)}>{draft.published?'Unpublish':'Publish'}</button>}{dirty&&<span role="status">Save changes before previewing or changing publication.</span>}</div>
+    {publishIntent!==null&&<div className="promo-confirm-backdrop"><section className="promo-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="promo-confirm-title" aria-describedby="promo-confirm-description"><h2 id="promo-confirm-title">{publishIntent?'Publish this campaign?':'Unpublish this campaign?'}</h2><p id="promo-confirm-description">{publishIntent?'Customers can see this campaign when its schedule is active. Demo products are always excluded.':'Customers will fall back to the safe Home experience. Campaign content and media remain stored.'}</p><dl><div><dt>Campaign</dt><dd>{draft.campaignName}</dd></div><div><dt>Active dates (UTC)</dt><dd>{draft.startsAt??'No start'} – {draft.endsAt??'No end'}</dd></div><div><dt>Real published products</dt><dd>{draft.content.products.filter(product=>product.enabled&&product.published&&!product.demo).length}</dd></div><div><dt>Enabled categories</dt><dd>{draft.content.categories.filter(item=>item.enabled).length}</dd></div><div><dt>Enabled lower tiles</dt><dd>{draft.content.tiles.filter(item=>item.enabled).length}</dd></div><div><dt>Demo products excluded</dt><dd>{draft.content.products.filter(product=>product.enabled&&product.demo).length}</dd></div><div><dt>Hero banner</dt><dd>{draft.content.hero.backgroundImage?'Configured':'Not configured'}</dd></div></dl><div><button type="button" disabled={busy} onClick={()=>setPublishIntent(null)}>Cancel</button><button type="button" disabled={busy} onClick={()=>void publish()}>{busy?'Working...':publishIntent?'Confirm Publish':'Confirm Unpublish'}</button></div></section></div>}
   </div>
 }

@@ -62,12 +62,20 @@ describe('signed-in promotional Home', () => {
     } } }
     const home = renderPromotionsHome('en', preview)
     const deals = renderDealsPage('en', preview)
-    expect(home).toContain('Owner preview')
+    expect(home).toContain('Owner Preview · Unpublished content')
     expect(home).toContain('shopping disabled')
     expect(home).not.toContain('data-featured-product=')
     expect(deals).toContain('data-deals-search')
     expect(deals).toContain('data-deals-category')
     expect(deals).toContain('data-deals-sort')
     expect(deals).not.toContain('data-featured-product=')
+  })
+  it('uses the requested localized Owner Preview notice and omits it from normal customers', () => {
+    const fixture = promotionPreviewData('/app') as Parameters<typeof renderPromotionsHome>[1]
+    const preview = { ...fixture, preview: true }
+    expect(renderPromotionsHome('en', preview)).toContain('Owner Preview · Unpublished content')
+    expect(renderPromotionsHome('ar', preview)).toContain('معاينة المالك · محتوى غير منشور')
+    expect(renderPromotionsHome('fr', preview)).toContain('Aperçu propriétaire · contenu non publié')
+    expect(renderPromotionsHome('en', { ...fixture, preview: false })).not.toContain('Owner Preview')
   })
 })

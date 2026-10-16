@@ -31,7 +31,7 @@ import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminS
 import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketViewed}from'./server/read-state'
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
-import { listHomePromotions, parsePromotionCampaignInput, saveHomePromotion } from './server/home-promotions'
+import { listHomePromotions, parsePromotionCampaignInput, saveHomePromotion, setHomePromotionPublished } from './server/home-promotions'
 import { getPromoMedia, uploadPromoMedia } from '../src/promotions/media'
 import { issuePromotionPreview } from '../src/promotions/preview'
 import type { FeatureControlId } from '../src/feature-controls/registry'
@@ -310,9 +310,34 @@ export function createAdminApp(
     const parsed = parsePromotionCampaignInput(parseJsonObject(bounded.bytes))
     if (!parsed) return c.json({ error: 'invalid_request' }, 400)
     try {
+      const existing = parsed.id === null ? null : (await listHomePromotions(c.env)).campaigns.find((item) => item.id === parsed.id)
+      if (parsed.id !== null && !existing) return c.json({ error: 'not_found' }, 404)
+      if (parsed.published !== (existing?.published ?? false)) return c.json({ error: 'publication_action_required' }, 409)
       const saved = await saveHomePromotion(parsed, actor.subject, c.env)
       if (!saved) return c.json({ error: 'stale_promotion_version' }, 409)
       return c.json(saved)
+    } catch { return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.post('/api/admin/actions/home-promotions/:id/publication', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'promotions_manage') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const id = positiveId(c.req.param('id'))
+    if (id === null) return c.json({ error: 'invalid_request' }, 400)
+    const bounded = await readBoundedBody(c.req.raw, 4 * 1024).catch(() => null)
+    if (!bounded) return c.json({ error: 'invalid_request' }, 400)
+    if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
+    const body = parseJsonObject(bounded.bytes)
+    if (!body || Object.keys(body).length !== 1 || typeof body.published !== 'boolean') return c.json({ error: 'invalid_request' }, 400)
+    try {
+      const result = await setHomePromotionPublished(id, body.published, actor.subject, c.env, c.env.PROMO_MEDIA)
+      if (!result.ok) {
+        if (result.reason === 'not_found') return c.json({ error: 'not_found' }, 404)
+        if (result.reason === 'stale_version') return c.json({ error: 'stale_promotion_version' }, 409)
+        return c.json({ error: result.reason }, 400)
+      }
+      return c.json(result)
     } catch { return c.json({ error: 'unavailable' }, 503) }
   })
   app.post('/api/admin/actions/promotion-media', async (c) => {
@@ -323,7 +348,8 @@ export function createAdminApp(
     catch { return c.json({ error: 'media_unavailable' }, 503) }
   })
   app.post('/api/admin/actions/home-promotions/:id/preview', async (c) => {
-    if (!hasCapability(c.get('actionActor'), 'promotions_manage')) return c.json({ error: 'forbidden' }, 403)
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'promotions_manage') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
     const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
     if (!http.ok) return c.json({ error: http.error }, 403)
     const id = positiveId(c.req.param('id'))

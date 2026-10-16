@@ -34,6 +34,11 @@ const previewWords = {
   en: { notice: 'Owner preview · unpublished demo content · shopping disabled', action: 'Demo preview · shopping disabled' },
   fr: { notice: 'Aperçu propriétaire · contenu de démonstration non publié · achat désactivé', action: 'Aperçu démo · achat désactivé' },
 } as const
+const ownerPreviewLabels: Record<PublicLocale, string> = {
+  en: 'Owner Preview \u00b7 Unpublished content',
+  ar: '\u0645\u0639\u0627\u064a\u0646\u0629 \u0627\u0644\u0645\u0627\u0644\u0643 \u00b7 \u0645\u062d\u062a\u0648\u0649 \u063a\u064a\u0631 \u0645\u0646\u0634\u0648\u0631',
+  fr: 'Aper\u00e7u propri\u00e9taire \u00b7 contenu non publi\u00e9',
+}
 
 function renderProductCard(locale: PublicLocale, product: Product, index: number, deals = false, preview = false): string {
   const sale = discount(product.oldPriceUsd, product.newPriceUsd)
@@ -65,7 +70,7 @@ export function renderPromotionsHome(locale: PublicLocale, response: HomePromoti
   const products = (content?.products ?? []).filter(product => product.featured !== false)
   const categories = content?.categories ?? [], tiles = content?.tiles ?? []
   return `<div class="promo-home">
-    ${response.preview ? `<div class="promo-owner-preview" role="status">${previewWords[locale].notice}</div>` : ''}
+    ${response.preview ? `<div class="promo-owner-preview" role="status">${ownerPreviewLabels[locale]}</div>` : ''}
     ${renderHero(locale, content, 'promo-home-title')}
     <section class="promo-section promo-deals-section" aria-labelledby="promo-deals-title">
       <div class="promo-section-heading"><div><p class="customer-eyebrow">${labels[locale].fire}</p><h2 id="promo-deals-title"><span class="promo-fire" aria-hidden="true">🔥</span> ${w.deals}</h2></div><div class="promo-deals-toolbar">${products.length > 1 ? `<div class="promo-carousel-dots" role="group" aria-label="${labels[locale].page}">${[0,1,2,3].map(index => `<button type="button" data-promo-dot="${index}" aria-label="${labels[locale].page} ${index+1}" aria-current="${index===0}"></button>`).join('')}</div>` : ''}<a class="promo-view-all" href="/app/deals">${labels[locale].allDeals} <span aria-hidden="true">↗</span></a></div></div>
@@ -80,7 +85,7 @@ export function renderDealsPage(locale: PublicLocale, response: HomePromotionsRe
   const content = response.campaign?.content
   const products = (content?.products ?? []).filter(product => product.visibleInDeals !== false)
   const categories = content?.categories ?? []
-  return `<div class="promo-home promo-all-deals">${response.preview ? `<div class="promo-owner-preview" role="status">${previewWords[locale].notice}</div>` : ''}${renderHero(locale, content, 'promo-all-title')}
+  return `<div class="promo-home promo-all-deals">${response.preview ? `<div class="promo-owner-preview" role="status">${ownerPreviewLabels[locale]}</div>` : ''}${renderHero(locale, content, 'promo-all-title')}
     <section class="promo-section" aria-labelledby="promo-all-heading"><div class="promo-section-heading"><div><p class="customer-eyebrow">${labels[locale].fire}</p><h2 id="promo-all-heading"><span class="promo-fire" aria-hidden="true">🔥</span> ${labels[locale].allDeals}</h2><p>${labels[locale].dealsIntro}</p></div></div>
     ${products.length ? `<div class="promo-deals-filters"><label>${labels[locale].search}<input type="search" data-deals-search placeholder="${labels[locale].search}" autocomplete="off"></label><label>${labels[locale].filter}<select data-deals-category><option value="">${labels[locale].allCategories}</option>${categories.map(category => `<option value="${escape(category.key)}">${escape(category.name[locale])}</option>`).join('')}</select></label><label>${labels[locale].sort}<select data-deals-sort><option value="curated">${labels[locale].curated}</option><option value="low">${labels[locale].low}</option><option value="high">${labels[locale].high}</option></select></label></div><div class="promo-deals-grid" data-deals-grid>${products.map((product,index) => renderProductCard(locale,product,index,true,response.preview===true)).join('')}</div><p class="promo-empty customer-neon-card" data-deals-empty hidden>${labels[locale].noResults}</p>` : `<p class="promo-empty customer-neon-card">${words[locale].empty} <a href="/app/shop">${words[locale].cta}</a></p>`}</section>${shopDialog(locale)}</div>`
 }

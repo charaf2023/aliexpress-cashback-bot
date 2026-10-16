@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const services = vi.hoisted(() => ({
   list: vi.fn(async () => ({ campaigns: [] })),
   save: vi.fn(async () => ({ id: 1, version: 1 })),
+  publish: vi.fn(async (id: number, published: boolean) => ({ ok: true as const, id, version: 2, published, summary: { campaignName: '11.11', startsAt: null, endsAt: null, realPublishedProducts: 0, categories: 8, tiles: 3, demoExcluded: 12, heroImageConfigured: true } })),
 }))
 vi.mock('./server/home-promotions', async (importOriginal) => ({
   ...await importOriginal<typeof import('./server/home-promotions')>(),
-  listHomePromotions: services.list, saveHomePromotion: services.save,
+  listHomePromotions: services.list, saveHomePromotion: services.save, setHomePromotionPublished: services.publish,
 }))
 import { createAdminApp } from './worker'
 import type { AdminActor } from './server/action-security'
@@ -32,6 +33,7 @@ describe('Admin Home Promotions authorization', () => {
     expect((await owner.request('https://admin.test/api/admin/home-promotions', { headers }, env)).status).toBe(200)
     expect((await owner.request('https://admin.test/api/admin/actions/home-promotions', { method: 'POST', headers, body }, env)).status).toBe(200)
     expect(services.save).toHaveBeenCalledWith(expect.objectContaining({ campaignName: '11.11' }), 'owner-subject', expect.anything())
+    expect((await owner.request('https://admin.test/api/admin/actions/home-promotions', { method: 'POST', headers, body: body.replace('published":false','published":true') }, env)).status).toBe(409)
     for (const role of ['finance','operations','support','read_only'] as const) {
       const app = appFor(role)
       expect((await app.request('https://admin.test/api/admin/home-promotions', { headers }, env)).status).toBe(403)
@@ -81,5 +83,20 @@ describe('Admin Home Promotions authorization', () => {
     expect((await owner.request(url, { method: 'POST', headers: { ...headers, 'x-csrf-token': 'invalid' }, body: '{}' }, previewEnv)).status).toBe(403)
     expect((await owner.request('https://admin.test/api/admin/actions/home-promotions/999/preview', { method: 'POST', headers, body: '{}' }, previewEnv)).status).toBe(404)
     expect((await owner.request(url, { method: 'POST', headers: { ...headers, 'Cf-Access-Jwt-Assertion': '' }, body: '{}' }, previewEnv)).status).toBe(401)
+  })
+  it('publishes or unpublishes only through the explicit Owner-confirmed server action', async () => {
+    const url = 'https://admin.test/api/admin/actions/home-promotions/1/publication'
+    const owner = appFor('owner')
+    const response = await owner.request(url, { method: 'POST', headers, body: JSON.stringify({ published: true }) }, env)
+    expect(response.status).toBe(200)
+    expect(services.publish).toHaveBeenCalledWith(1, true, 'owner-subject', env, undefined)
+    const unpublish = await owner.request(url, { method: 'POST', headers, body: JSON.stringify({ published: false }) }, env)
+    expect(unpublish.status).toBe(200)
+    for (const role of ['finance','operations','support','read_only'] as const) {
+      expect((await appFor(role).request(url, { method: 'POST', headers, body: JSON.stringify({ published: true }) }, env)).status).toBe(403)
+    }
+    expect((await owner.request(url, { method: 'POST', headers: { ...headers, 'x-csrf-token': 'invalid' }, body: JSON.stringify({ published: true }) }, env)).status).toBe(403)
+    expect((await owner.request(url, { method: 'POST', headers, body: JSON.stringify({ published: 'yes' }) }, env)).status).toBe(400)
+    expect((await owner.request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ published: true }) }, env)).status).toBe(401)
   })
 })
