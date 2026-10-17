@@ -2,12 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const services = vi.hoisted(() => ({
   list: vi.fn(async () => ({ campaigns: [] })),
+  preview: vi.fn(async () => null),
   save: vi.fn(async () => ({ id: 1, version: 1 })),
-  publish: vi.fn(async (id: number, published: boolean) => ({ ok: true as const, id, version: 2, published, summary: { campaignName: '11.11', startsAt: null, endsAt: null, realPublishedProducts: 0, categories: 8, tiles: 3, demoExcluded: 12, heroImageConfigured: true } })),
+  publish: vi.fn(async (id: number, published: boolean) => ({ ok: true as const, id, version: 2, published, summary: { campaignName: '11.11', startsAt: null, endsAt: null, publishedProducts: 0, categories: 8, tiles: 3, heroImageConfigured: true } })),
 }))
 vi.mock('./server/home-promotions', async (importOriginal) => ({
   ...await importOriginal<typeof import('./server/home-promotions')>(),
-  listHomePromotions: services.list, saveHomePromotion: services.save, setHomePromotionPublished: services.publish,
+  listHomePromotions: services.list, readHomePromotionPreview: services.preview, saveHomePromotion: services.save, setHomePromotionPublished: services.publish,
 }))
 import { createAdminApp } from './worker'
 import type { AdminActor } from './server/action-security'
@@ -66,23 +67,21 @@ describe('Admin Home Promotions authorization', () => {
     expect((await owner.request(url, { method: 'POST', headers: { ...uploadHeaders, 'content-type': 'image/svg+xml' }, body: '<svg/>' }, mediaEnv)).status).toBe(403)
     expect(put).toHaveBeenCalledTimes(1)
   })
-  it('issues a draft preview capability only to an authenticated Owner', async () => {
+  it('serves explicit campaign content only through the authenticated Owner Admin preview route', async () => {
     const campaign = { ...JSON.parse(body) as Record<string, unknown>, id: 1, version: 1, updatedAt: '2026-11-01T00:00:00.000Z' }
     services.list.mockResolvedValue({ campaigns: [campaign] } as never)
-    const put = vi.fn(async () => ({}))
-    const previewEnv = { ...env, PROMO_MEDIA: { put } as unknown as R2Bucket }
-    const url = 'https://admin.test/api/admin/actions/home-promotions/1/preview'
+    services.preview.mockImplementation(async id => id === 1 ? ({ generatedAt: '2026-11-01T00:00:00.000Z', adminPreview: { campaignId: 1, campaignName: '11.11', state: 'DRAFT' }, campaign: { content: { products: [] } } } as never) : null)
+    const url = 'https://admin.test/api/admin/home-promotions/1/preview'
     const owner = appFor('owner')
-    const result = await owner.request(url, { method: 'POST', headers, body: '{}' }, previewEnv)
+    const result = await owner.request(url, { headers }, env)
     expect(result.status).toBe(200)
-    expect((await result.json() as { token: string }).token).toMatch(/^[0-9a-f]{64}$/)
-    expect(put).toHaveBeenCalledTimes(1)
+    expect(result.headers.get('cache-control')).toBe('private, no-store')
+    expect(await result.json()).toMatchObject({ adminPreview: { campaignId: 1, state: 'DRAFT' }, campaign: { content: { products: [] } } })
     for (const role of ['finance','operations','support','read_only'] as const) {
-      expect((await appFor(role).request(url, { method: 'POST', headers, body: '{}' }, previewEnv)).status).toBe(403)
+      expect((await appFor(role).request(url, { headers }, env)).status).toBe(403)
     }
-    expect((await owner.request(url, { method: 'POST', headers: { ...headers, 'x-csrf-token': 'invalid' }, body: '{}' }, previewEnv)).status).toBe(403)
-    expect((await owner.request('https://admin.test/api/admin/actions/home-promotions/999/preview', { method: 'POST', headers, body: '{}' }, previewEnv)).status).toBe(404)
-    expect((await owner.request(url, { method: 'POST', headers: { ...headers, 'Cf-Access-Jwt-Assertion': '' }, body: '{}' }, previewEnv)).status).toBe(401)
+    expect((await owner.request('https://admin.test/api/admin/home-promotions/999/preview', { headers }, env)).status).toBe(404)
+    expect((await owner.request(url, {}, env)).status).toBe(401)
   })
   it('publishes or unpublishes only through the explicit Owner-confirmed server action', async () => {
     const url = 'https://admin.test/api/admin/actions/home-promotions/1/publication'

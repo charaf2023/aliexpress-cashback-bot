@@ -26,12 +26,10 @@ describe('Homepage Promotions Owner workflow', () => {
     expect(page).toContain('Editing: Tile')
   })
 
-  it('keeps DEMO products out of ready-public states and supports product filtering', () => {
-    expect(page).toContain('product.demo===true')
-    expect(page).toContain('!product.demo&&product.aliExpressProductUrl')
+  it('uses only Draft/Published product states and supports product filtering', () => {
+    expect(page).not.toMatch(/demo/i)
+    expect(page).toContain("productFilter==='published'")
     expect(page).toContain('Search products')
-    expect(page).toContain('<option value="demo">Demo</option>')
-    expect(page).toContain('<option value="real">Real</option>')
     expect(page).toContain('Publish all ready content')
     expect(page).toContain('Unpublish all content')
   })

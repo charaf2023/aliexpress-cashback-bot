@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activePromotionContent, firstPartyPromoImage, parsePromotionCampaignInput, parsePromotionContent, promoCtaPath, promoDiscountPercent, usdPromoPrice } from './model'
+import { activePromotionContent, firstPartyPromoImage, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promoCtaPath, promoDiscountPercent, usdPromoPrice, validatePublishedPromotionContent } from './model'
 
 const local = (text: string) => ({ ar: text, en: text, fr: text })
 const product = (overrides: Record<string, unknown> = {}) => ({ id: 'phone', enabled: true, published: true, sortOrder: 1,
@@ -50,42 +50,57 @@ describe('signed-in Home promotion boundaries', () => {
     expect(promoDiscountPercent('79.00', '34.90')).toBe(55)
     expect(promoDiscountPercent('20.00', '30.00')).toBeNull()
   })
-  it('preserves legacy product visibility defaults and exposes only active curated display fields', () => {
+  it('ignores legacy product placement and schedule flags so Published is the sole item visibility state', () => {
     const parsed = parsePromotionContent({ ...content(), products: [
       product({ id: 'featured', featured: true, visibleInDeals: false, benefitLabel: local('Cashback available'), merchantTag: 'AliExpress' }),
       product({ id: 'listing', featured: false, visibleInDeals: true, coupons: [] }),
       product({ id: 'hidden', featured: false, visibleInDeals: false, coupons: [] }),
     ] })!
     const active = activePromotionContent(parsed, '2026-11-11T12:00:00.000Z')
-    expect(active.products).toHaveLength(2)
-    expect(active.products.map(item => [item.featured, item.visibleInDeals])).toEqual([[true,false],[false,true]])
+    expect(active.products).toHaveLength(3)
+    expect(active.products[0]).not.toHaveProperty('featured')
+    expect(active.products[0]).not.toHaveProperty('visibleInDeals')
     expect(active.products[0].benefitLabel?.en).toBe('Cashback available')
     expect(active.activeCouponCount).toBe(1)
   })
-  it('keeps demo records draft-only and keeps categories and tiles independent of products', () => {
-    const demo = product({ id: 'demo', demo: true, published: false, aliExpressProductUrl: null, coupons: [] })
-    const parsed = parsePromotionContent({ ...content(), products: [demo] })!
-    expect(parsed.products[0].demo).toBe(true)
-    expect(parsePromotionContent({ ...content(), products: [{ ...demo, published: true }] })).toBeNull()
-    const publicContent = activePromotionContent(parsed, '2026-11-11T12:00:00.000Z')
-    expect(publicContent.products).toHaveLength(0)
-    expect(publicContent.categories).toHaveLength(1)
-    expect(publicContent.tiles).toHaveLength(1)
-    const preview = activePromotionContent(parsed, '2026-11-11T12:00:00.000Z', true)
-    expect(preview.products).toHaveLength(1)
-    expect(preview.products[0].aliExpressProductUrl).toBeNull()
+  it('keeps Draft content exclusively in the explicit preview reader and ignores unknown legacy fields', () => {
+    const draft = product({ id: 'draft', published: false, aliExpressProductUrl: null, coupons: [] })
+    const parsed = parsePromotionContent({ ...content(), products: [product({ retiredField: true }), draft] })!
+    expect(parsed.products[0]).not.toHaveProperty('retiredField')
+    expect(activePromotionContent(parsed, '2026-11-11T12:00:00.000Z').products).toHaveLength(1)
+    const preview = previewPromotionContent(parsed, '2026-11-11T12:00:00.000Z')
+    expect(preview.products).toHaveLength(2)
+    const draftPreview = preview.products.find(item => item.published === false)!
+    expect(draftPreview.aliExpressProductUrl).toBeNull()
+    expect(draftPreview.published).toBe(false)
+    expect(preview.categories[0].published).toBe(true)
+    expect(preview.tiles[0].published).toBe(true)
     expect(firstPartyPromoImage('/media/promotions/123e4567-e89b-42d3-a456-426614174000.png')).toBe('/media/promotions/123e4567-e89b-42d3-a456-426614174000.png')
     expect(firstPartyPromoImage('/media/promotions/../secret.png')).toBeUndefined()
   })
-  it('allows incomplete real drafts but only exposes published, enabled, scheduled products publicly', () => {
+  it('uses campaign/item publication as visibility and ignores legacy enabled and schedule metadata', () => {
     const draft = product({ id: 'unfinished', published: false, aliExpressProductUrl: '', enabled: false, startsAt: '2027-01-01T00:00:00.000Z' })
-    const parsed = parsePromotionContent({ ...content(), products: [draft], categories: [{ ...content().categories[0], enabled: false }], tiles: [{ ...content().tiles[0], enabled: false }] })!
+    const ready = product({ id: 'ready', enabled: false, startsAt: '2027-01-01T00:00:00.000Z', endsAt: '2027-01-02T00:00:00.000Z' })
+    const parsed = parsePromotionContent({ ...content(), products: [draft, ready], categories: [{ ...content().categories[0], enabled: false }], tiles: [{ ...content().tiles[0], enabled: false }] })!
     expect(parsed.products[0].aliExpressProductUrl).toBeNull()
-    expect(activePromotionContent(parsed, '2026-11-11T12:00:00.000Z').products).toHaveLength(0)
-    const preview = activePromotionContent(parsed, '2026-11-11T12:00:00.000Z', true)
-    expect(preview.products).toHaveLength(1)
+    const publicContent = activePromotionContent(parsed, '2026-11-11T12:00:00.000Z')
+    expect(publicContent.products).toHaveLength(1)
+    expect(publicContent.products[0].title.en).toBe('Phone')
+    expect(publicContent.categories).toHaveLength(0)
+    expect(publicContent.tiles).toHaveLength(0)
+    const preview = previewPromotionContent(parsed, '2026-11-11T12:00:00.000Z')
+    expect(preview.products).toHaveLength(2)
     expect(preview.categories).toHaveLength(1)
     expect(preview.tiles).toHaveLength(1)
     expect(parsePromotionContent({ ...content(), products: [{ ...draft, published: true }] })).toBeNull()
+  })
+  it('campaign publishing validation ignores incomplete draft children but validates published children', () => {
+    const parsed = parsePromotionContent({ ...content(), products: [
+      product({ id: 'ready' }), product({ id: 'draft', published: false, newPriceUsd: '', aliExpressProductUrl: null }),
+    ] })!
+    expect(validatePublishedPromotionContent(parsed)).toBe(true)
+    const invalidReady = parsePromotionContent({ ...content(), products: [product()] })!
+    invalidReady.products[0].aliExpressProductUrl = null
+    expect(validatePublishedPromotionContent(invalidReady)).toBe(false)
   })
 })

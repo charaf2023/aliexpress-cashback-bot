@@ -13,6 +13,7 @@ import { TeamRolesPage } from './TeamRolesPage'
 import { AnalyticsPage } from './AnalyticsPage'
 import { ExecutiveDashboardPage } from './ExecutiveDashboardPage'
 import { HomePromotionsPage } from './HomePromotionsPage'
+import { HomePromotionPreviewPage } from './HomePromotionPreviewPage'
 import { TreasuryPage } from './TreasuryPage'
 import { ReconciliationCenterPage as FinancialReconciliationPage, ReconciliationFindingDetailPage as FinancialReconciliationDetailPage } from './ReconciliationCenterPage'
 import { ExceptionsPage } from './ExceptionsPage'
@@ -721,7 +722,7 @@ export function AdminApp(){
   const [open,setOpen]=useState(false)
   const [collapsed,setCollapsed]=useState(()=>readSidebarPreference(browserSidebarStorage()))
   const location=useLocation()
-   const identity=useApi<{identity:{email:string|null};roleLabel:string;capabilities:string[];unreadCounts:{notifications:number;support:number}}>('/api/admin/me')
+   const identity=useApi<{identity:{email:string|null};roleLabel:string;roles:string[];capabilities:string[];unreadCounts:{notifications:number;support:number}}>('/api/admin/me')
    const [unreadCounts,setUnreadCounts]=useState({notifications:0,support:0})
   const menuButtonRef=useRef<HTMLButtonElement>(null)
   const sidebarRef=useRef<HTMLElement>(null)
@@ -768,6 +769,12 @@ export function AdminApp(){
       <div className="sidebar-footer" tabIndex={0} aria-label={`Access protected. Current role: ${roleLabel}`} data-tooltip={`Access protected · ${roleLabel}`}><span className="role-icon"><AdminIcon name="shield"/></span><div className="sidebar-footer-copy"><span><i className="dot"/>Access protected</span><strong>{roleLabel}</strong></div></div>
     </aside>
     {open&&<button className="scrim" onClick={()=>{setOpen(false);menuButtonRef.current?.focus()}} aria-label="Close navigation"/>}
-    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes><Route path="/" element={identity.loading ? <LoadingState/> : canViewTreasury ? <ExecutiveDashboardPage/> : <Dashboard/>}/><Route path="/home-promotions" element={identity.loading?<LoadingState/>:canManagePromotions?<HomePromotionsPage/>:<NotFoundPage/>}/><Route path="/operations" element={<OperationsPage/>}/><Route path="/exceptions" element={<ExceptionsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/team" element={<TeamRolesPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/treasury" element={<TreasuryPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/></Routes></main>
+    <main className="content"><div className="topbar"><span>{title}</span><span className="identity">{identity.data?.identity.email?`Signed in as ${identity.data.identity.email}`:'Authenticated admin'}</span></div><Routes>
+      <Route path="/" element={identity.loading ? <LoadingState/> : canViewTreasury ? <ExecutiveDashboardPage/> : <Dashboard/>}/>
+      <Route path="/home-promotions/:campaignId/preview/deals" element={identity.loading?<LoadingState/>:canManagePromotions&&identity.data?.roles.includes('owner')?<HomePromotionPreviewPage deals/>:<NotFoundPage/>}/>
+      <Route path="/home-promotions/:campaignId/preview" element={identity.loading?<LoadingState/>:canManagePromotions&&identity.data?.roles.includes('owner')?<HomePromotionPreviewPage/>:<NotFoundPage/>}/>
+      <Route path="/home-promotions" element={identity.loading?<LoadingState/>:canManagePromotions?<HomePromotionsPage/>:<NotFoundPage/>}/>
+      <Route path="/operations" element={<OperationsPage/>}/><Route path="/exceptions" element={<ExceptionsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/team" element={<TeamRolesPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/treasury" element={<TreasuryPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/>
+    </Routes></main>
   </div>
 }

@@ -4,7 +4,6 @@ import {
 } from '../auth/http'
 import type { CustomerAuthEnv } from '../auth/config'
 import { readCustomerHomePromotion } from '../promotions/read-service'
-import { readPromotionPreview } from '../promotions/preview'
 import {
   applicationRateLimitResponse,
   applyApplicationRateLimit,
@@ -107,8 +106,6 @@ async function handleCustomerRead(
     }
     if (hasUnexpectedQuery(request)) return response({ error: 'invalid_request' }, 400)
     if (endpoint === 'home-promotions') {
-      const preview = await readPromotionPreview(request, env.PROMO_MEDIA)
-      if (preview) return response(preview, 200)
       return response(await (overrides.homePromotions ?? readCustomerHomePromotion)(env), 200)
     }
     if (endpoint === 'dashboard') {

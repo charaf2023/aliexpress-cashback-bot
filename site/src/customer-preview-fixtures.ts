@@ -1,8 +1,8 @@
 // Local visual-review data only. This module is loaded exclusively by Vite's DEV preview mode.
 import type { HomePromotionsResponse } from './customer-promotions'
 import type { CustomerOrdersResponse } from './customer-app-types'
-import { promotionDemoProducts } from '../../admin/app/promotion-demo-products'
-import { activePromotionContent } from '../../src/promotions/model'
+import { promotionPreviewProducts } from '../../admin/app/promotion-preview-products'
+import { previewPromotionContent } from '../../src/promotions/model'
 
 const localized = (ar: string, en: string, fr: string) => ({ ar, en, fr })
 const mascot = '/assets/cashly-mascot-medium.webp'
@@ -47,16 +47,16 @@ const home: HomePromotionsResponse = {
   } },
 }
 
-// Exercise the same safe demo content used by the Owner editor; Vite excludes this module in production.
+// Vite loads this fixture only for local development; it is not bundled as a production preview path.
 if (home.campaign) {
   const categories = home.campaign.content.categories.map((category, sortOrder) => ({ ...category, enabled: true, sortOrder }))
-  const demo = activePromotionContent({
+  const sample = previewPromotionContent({
     hero: home.campaign.content.hero,
-    products: promotionDemoProducts(categories), categories, tiles: [],
-  }, home.generatedAt, true)
-  home.preview = true
-  home.campaign.content.products = demo.products
-  home.campaign.content.activeCouponCount = demo.activeCouponCount
+    products: promotionPreviewProducts(categories), categories, tiles: [],
+  }, home.generatedAt)
+  home.developmentFixture = true
+  home.campaign.content.products = sample.products
+  home.campaign.content.activeCouponCount = sample.activeCouponCount
 }
 
 const orders: CustomerOrdersResponse = {

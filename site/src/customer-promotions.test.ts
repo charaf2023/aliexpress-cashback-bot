@@ -54,15 +54,14 @@ describe('signed-in promotional Home', () => {
     expect(html).not.toContain('data-featured-product=')
     expect(html.match(/data-deal-item/g)).toHaveLength(12)
   })
-  it('marks Owner preview clearly and never gives demo cards a shopping-offer action', () => {
+  it('renders draft items in the Admin preview without customer-app preview chrome or shopping actions', () => {
     const fixture = promotionPreviewData('/app') as Parameters<typeof renderPromotionsHome>[1]
-    const preview = { ...fixture, preview: true, campaign: fixture.campaign && { content: {
-      ...fixture.campaign.content,
-      products: fixture.campaign.content.products.map(product => ({ ...product, demo: true, aliExpressProductUrl: null })),
-    } } }
+    const preview = { ...fixture, adminPreview: { campaignId: 42, campaignName: '11.11', state: 'DRAFT' as const } }
     const home = renderPromotionsHome('en', preview)
     const deals = renderDealsPage('en', preview)
-    expect(home).toContain('Owner Preview · Unpublished content')
+    expect(home).not.toContain('Owner Preview')
+    expect(home).toContain('/home-promotions/42/preview/deals')
+    expect(home).toContain('DRAFT')
     expect(home).toContain('shopping disabled')
     expect(home).not.toContain('data-featured-product=')
     expect(deals).toContain('data-deals-search')
@@ -70,12 +69,12 @@ describe('signed-in promotional Home', () => {
     expect(deals).toContain('data-deals-sort')
     expect(deals).not.toContain('data-featured-product=')
   })
-  it('uses the requested localized Owner Preview notice and omits it from normal customers', () => {
+  it('renders no Admin preview banner in the public customer presentation for any locale', () => {
     const fixture = promotionPreviewData('/app') as Parameters<typeof renderPromotionsHome>[1]
-    const preview = { ...fixture, preview: true }
-    expect(renderPromotionsHome('en', preview)).toContain('Owner Preview · Unpublished content')
-    expect(renderPromotionsHome('ar', preview)).toContain('معاينة المالك · محتوى غير منشور')
-    expect(renderPromotionsHome('fr', preview)).toContain('Aperçu propriétaire · contenu non publié')
-    expect(renderPromotionsHome('en', { ...fixture, preview: false })).not.toContain('Owner Preview')
+    for (const locale of ['en', 'ar', 'fr'] as const) {
+      const preview = { ...fixture, adminPreview: { campaignId: 42, campaignName: '11.11', state: 'DRAFT' as const } }
+      expect(renderPromotionsHome(locale, preview)).not.toContain('Owner Preview')
+    }
+    expect(renderPromotionsHome('en', fixture)).not.toContain('Owner Preview')
   })
 })

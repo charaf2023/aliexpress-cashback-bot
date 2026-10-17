@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { createActionDatabase, type AdminActionDatabaseEnv } from './action-db'
-import { parsePromotionCampaignInput, parsePromotionContent, type PromotionCampaignInput, type PromotionContent } from '../../src/promotions/model'
+import { parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, validatePublishedPromotionContent, type PromotionCampaignInput, type PromotionContent } from '../../src/promotions/model'
 
 type PromotionRow = Record<string, unknown>
 const iso = (value: unknown): string | null => value == null ? null : new Date(String(value)).toISOString()
@@ -22,6 +22,17 @@ export async function listHomePromotions(env: DatabaseEnv) {
   return { campaigns: result.rows.map(safePromotionRow) }
 }
 
+export async function readHomePromotionPreview(id: number, env: DatabaseEnv, at = new Date()) {
+  const campaign = (await listHomePromotions(env)).campaigns.find((item) => item.id === id)
+  if (!campaign) return null
+  const generatedAt = at.toISOString()
+  return {
+    generatedAt,
+    adminPreview: { campaignId: campaign.id, campaignName: campaign.campaignName, state: campaign.published ? 'LIVE' as const : 'DRAFT' as const },
+    campaign: { content: previewPromotionContent(campaign.content, generatedAt) },
+  }
+}
+
 export async function saveHomePromotion(input: PromotionCampaignInput, actorSubject: string, env: AdminActionDatabaseEnv) {
   const result = await createActionDatabase(env).execute<{ id: string; version: number }>(sql`
     select * from admin_actions_api.save_home_promotion_campaign(
@@ -35,10 +46,10 @@ export async function saveHomePromotion(input: PromotionCampaignInput, actorSubj
 }
 
 export type PromotionPublicationResult =
-  | { ok: false; reason: 'not_found' | 'not_enabled' | 'expired' | 'invalid_campaign' | 'invalid_media' | 'stale_version' }
+  | { ok: false; reason: 'not_found' | 'invalid_campaign' | 'invalid_media' | 'stale_version' }
   | { ok: true; id: number; version: number; published: boolean; summary: {
-      campaignName: string; startsAt: string | null; endsAt: string | null; realPublishedProducts: number
-      categories: number; tiles: number; demoExcluded: number; heroImageConfigured: boolean
+      campaignName: string; startsAt: string | null; endsAt: string | null; publishedProducts: number
+      categories: number; tiles: number; heroImageConfigured: boolean
     } }
 
 function publicationSummary(campaign: ReturnType<typeof safePromotionRow>) {
@@ -46,16 +57,15 @@ function publicationSummary(campaign: ReturnType<typeof safePromotionRow>) {
     campaignName: campaign.campaignName,
     startsAt: campaign.startsAt,
     endsAt: campaign.endsAt,
-    realPublishedProducts: campaign.content.products.filter((product) => product.enabled && product.published && !product.demo).length,
+    publishedProducts: campaign.content.products.filter((product) => product.published).length,
     categories: campaign.content.categories.filter((category) => category.enabled).length,
     tiles: campaign.content.tiles.filter((tile) => tile.enabled).length,
-    demoExcluded: campaign.content.products.filter((product) => product.enabled && product.demo).length,
     heroImageConfigured: campaign.content.hero.backgroundImage !== null,
   }
 }
 
 async function hasValidUploadedMedia(content: PromotionContent, bucket?: R2Bucket): Promise<boolean> {
-  const readyProducts = content.products.filter((product) => product.enabled && product.published && !product.demo)
+  const readyProducts = content.products.filter((product) => product.published)
   const readyCategories = content.categories.filter((category) => category.enabled)
   const readyTiles = content.tiles.filter((tile) => tile.enabled)
   const paths = [content.hero.backgroundImage, content.hero.foregroundImage,
@@ -85,10 +95,9 @@ export async function setHomePromotionPublished(
 ): Promise<PromotionPublicationResult> {
   const current = (await listHomePromotions(env)).campaigns.find((campaign) => campaign.id === id)
   if (!current) return { ok: false, reason: 'not_found' }
-  if (published && current.endsAt !== null && Date.parse(current.endsAt) <= at.getTime()) return { ok: false, reason: 'expired' }
-
   const input = parsePromotionCampaignInput({ ...current, expectedVersion: current.version, published })
   if (!input) return { ok: false, reason: 'invalid_campaign' }
+  if (published && !validatePublishedPromotionContent(input.content)) return { ok: false, reason: 'invalid_campaign' }
   if (published && !(await hasValidUploadedMedia(input.content, mediaBucket))) return { ok: false, reason: 'invalid_media' }
 
   if (current.published === published) {

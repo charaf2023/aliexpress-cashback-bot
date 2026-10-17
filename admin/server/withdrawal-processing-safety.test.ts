@@ -11,7 +11,6 @@ describe('Phase 3C.7 static financial/security boundary', () => {
       '/api/admin/actions/home-promotions',
       '/api/admin/actions/home-promotions/:id/publication',
       '/api/admin/actions/promotion-media',
-      '/api/admin/actions/home-promotions/:id/preview',
       '/api/admin/actions/team',
       '/api/admin/actions/team/:id',
       '/api/admin/read-state/support/:reference',

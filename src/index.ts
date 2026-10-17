@@ -77,7 +77,6 @@ import { isUnexpectedServerError, safeRouteCategory } from './observability/runt
 import { captureWebAcquisitionHttp, appendAcquisitionCookie, captureWebAcquisitionRequest } from './acquisition/http'
 import type { AcquisitionEnv } from './acquisition/service'
 import { getPromoMedia } from './promotions/media'
-import { redeemPromotionPreview } from './promotions/preview'
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 export { FeatureControlCoordinator } from './feature-controls/coordinator'
@@ -241,7 +240,6 @@ app.get('/api/me/', (c) => getCustomerSession(c.req.raw, c.env,undefined,true))
 app.get('/api/customer/sign-in-methods', (c) => getConnectedProviders(c.req.raw, c.env))
 app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
 app.get('/api/customer/home-promotions', (c) => getCustomerHomePromotions(c.req.raw, c.env))
-app.post('/api/customer/promotions-preview', (c) => redeemPromotionPreview(c.req.raw, c.env.PROMO_MEDIA))
 app.get('/media/promotions/:image', (c) => getPromoMedia(c.req.path, c.env.PROMO_MEDIA))
 app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
 app.post('/api/customer/orders', (c) => postCustomerOrderClaim(c.req.raw, c.env))

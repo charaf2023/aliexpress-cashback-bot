@@ -21,7 +21,7 @@ describe('Phase 3C.11 static security boundary', () => {
     )
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     // Includes the Owner-only promotion publication action alongside the established Admin routes.
-    expect(literalRoutes).toHaveLength(33)
+    expect(literalRoutes).toHaveLength(32)
     expect(worker).toContain("for (const operation of ['create', 'update'] as const)")
     expect(worker).toContain("for (const enabled of [true, false] as const)")
   })
