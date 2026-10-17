@@ -463,6 +463,13 @@
       "when": 1793804400000,
       "tag": "0066_signed_in_home_promotions",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1793890800000,
+      "tag": "0067_single_live_home_promotion",
+      "breakpoints": true
     }
   ]
 }

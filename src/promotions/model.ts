@@ -176,7 +176,7 @@ function parseProduct(value: unknown): PromotionProduct | null {
   const categoryKeys = item.categoryKeys, coupons = item.coupons
   if (!id || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id) || image === undefined || !title || !description
     || oldPriceUsd === null && item.oldPriceUsd !== null || !newPriceUsd || !bool(demo)
-    || (demo ? item.published === true || item.aliExpressProductUrl !== null && item.aliExpressProductUrl !== '' : !productUrl)
+    || (demo ? item.published === true || item.aliExpressProductUrl !== null && item.aliExpressProductUrl !== '' : item.published === true && !productUrl)
     || startsAt === undefined || endsAt === undefined || !validPromoSchedule(startsAt, endsAt)
     || badge === null && item.badge !== null || badge !== null && /[%٪]/.test(badge)
     || item.benefitLabel != null && !benefitLabel
@@ -258,7 +258,7 @@ export function parsePromotionCampaignInput(value: unknown): PromotionCampaignIn
 
 export function activePromotionContent(content: PromotionContent, at: string, preview = false) {
   const inWindow = (start: string | null, end: string | null) => (start === null || start <= at) && (end === null || at < end)
-  const products = content.products.filter((product) => product.enabled && (preview || product.published && !product.demo && inWindow(product.startsAt, product.endsAt))
+  const products = content.products.filter((product) => preview || product.enabled && product.published && !product.demo && inWindow(product.startsAt, product.endsAt)
     && (product.featured !== false || product.visibleInDeals !== false))
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
     .map((product) => ({ title: product.title, description: product.description, image: product.image,
@@ -267,12 +267,12 @@ export function activePromotionContent(content: PromotionContent, at: string, pr
       badge: product.badge, featured: product.featured !== false, visibleInDeals: product.visibleInDeals !== false,
       benefitLabel: product.benefitLabel ?? null, ctaText: product.ctaText ?? null, merchantTag: product.merchantTag ?? null,
       categoryKeys: product.categoryKeys,
-      coupons: product.coupons.filter((coupon) => coupon.enabled && (coupon.expiresAt === null || at < coupon.expiresAt))
+      coupons: product.coupons.filter((coupon) => preview || coupon.enabled && (coupon.expiresAt === null || at < coupon.expiresAt))
         .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code)).slice(0, 3)
         .map((coupon) => ({ code: coupon.code, label: coupon.label, minimumSpendUsd: coupon.minimumSpendUsd, expiresAt: coupon.expiresAt })) }))
-  const categories = content.categories.filter((category) => category.enabled).sort((a, b) => a.sortOrder - b.sortOrder || a.key.localeCompare(b.key))
+  const categories = content.categories.filter((category) => preview || category.enabled).sort((a, b) => a.sortOrder - b.sortOrder || a.key.localeCompare(b.key))
     .map((category) => ({ key: category.key, name: category.name, image: category.image }))
-  const tiles = content.tiles.filter((tile) => tile.enabled).sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
+  const tiles = content.tiles.filter((tile) => preview || tile.enabled).sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
     .map((tile) => ({ title: tile.title, subtitle: tile.subtitle, image: tile.image, ctaText: tile.ctaText, ctaPath: tile.ctaPath }))
   return { hero: content.hero, products, categories, tiles, activeCouponCount: products.reduce((count, product) => count + product.coupons.length, 0) }
 }

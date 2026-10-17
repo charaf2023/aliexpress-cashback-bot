@@ -77,4 +77,15 @@ describe('signed-in Home promotion boundaries', () => {
     expect(firstPartyPromoImage('/media/promotions/123e4567-e89b-42d3-a456-426614174000.png')).toBe('/media/promotions/123e4567-e89b-42d3-a456-426614174000.png')
     expect(firstPartyPromoImage('/media/promotions/../secret.png')).toBeUndefined()
   })
+  it('allows incomplete real drafts but only exposes published, enabled, scheduled products publicly', () => {
+    const draft = product({ id: 'unfinished', published: false, aliExpressProductUrl: '', enabled: false, startsAt: '2027-01-01T00:00:00.000Z' })
+    const parsed = parsePromotionContent({ ...content(), products: [draft], categories: [{ ...content().categories[0], enabled: false }], tiles: [{ ...content().tiles[0], enabled: false }] })!
+    expect(parsed.products[0].aliExpressProductUrl).toBeNull()
+    expect(activePromotionContent(parsed, '2026-11-11T12:00:00.000Z').products).toHaveLength(0)
+    const preview = activePromotionContent(parsed, '2026-11-11T12:00:00.000Z', true)
+    expect(preview.products).toHaveLength(1)
+    expect(preview.categories).toHaveLength(1)
+    expect(preview.tiles).toHaveLength(1)
+    expect(parsePromotionContent({ ...content(), products: [{ ...draft, published: true }] })).toBeNull()
+  })
 })

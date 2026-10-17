@@ -2479,10 +2479,10 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set enable_seqscan=off; explain (costs off) select id from public.users where created_at>='2026-01-01' and created_at<'2026-01-02' order by created_at,id;").output).toContain('users_created_at_id_idx')
     expect(query("set enable_seqscan=off; explain (costs off) select id from public.withdrawal_requests where user_id=230065 order by requested_at,id limit 1;").output).toContain('withdrawal_requests_user_requested_id_idx')
   })
-  it('applies 0066 with Owner-editable drafts and least-privilege active customer reads', () => {
+  it('applies 0066/0067 with Owner-editable drafts, atomic single-live publication, and least-privilege reads', () => {
     expect(query("select pg_get_userbyid(relowner) from pg_class where oid='public.home_promotion_campaigns'::regclass;").output).toBe('admin_action_executor')
     expect(query("select pg_get_userbyid(relowner) from pg_class where oid='public.home_promotion_campaigns_id_seq'::regclass;").output).toBe('admin_action_executor')
-    expect(query("select count(*) from pg_proc where oid in ('cashly_runtime_api.read_active_home_promotion(timestamptz)'::regprocedure,'admin_actions_api.list_home_promotion_campaigns()'::regprocedure,'admin_actions_api.save_home_promotion_campaign(bigint,integer,text,integer,boolean,boolean,timestamptz,timestamptz,jsonb,text)'::regprocedure) and pg_get_userbyid(proowner)='admin_action_executor' and prosecdef;").output).toBe('3')
+    expect(query("select count(*) from pg_proc where oid in ('cashly_runtime_api.read_active_home_promotion(timestamptz)'::regprocedure,'admin_actions_api.list_home_promotion_campaigns()'::regprocedure,'admin_actions_api.save_home_promotion_campaign(bigint,integer,text,integer,boolean,boolean,timestamptz,timestamptz,jsonb,text)'::regprocedure,'admin_actions_api.set_home_promotion_publication(bigint,integer,boolean,text)'::regprocedure) and pg_get_userbyid(proowner)='admin_action_executor' and prosecdef;").output).toBe('4')
     expect(query("select has_schema_privilege('admin_action_executor','public','CREATE')::text;").output).toBe('false')
     expect(query("select count(*) from public.home_promotion_campaigns where campaign_name='11.11' and not published;").output).toBe('1')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-11T12:00:00Z'); reset role;").output).toBe('0')
@@ -2493,6 +2493,13 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role admin_readonly; select * from admin_actions_api.save_home_promotion_campaign(null,null,'x',1,true,true,null,null,'{}'::jsonb,'test'); reset role;", true).status).not.toBe(0)
     const saved = query("set role admin_actions; select id||'|'||version from admin_actions_api.save_home_promotion_campaign(null,null,'Synthetic preview',10,true,true,'2026-11-11T00:00:00Z','2026-11-12T00:00:00Z','{}'::jsonb,'test-actor'); reset role;").output
     expect(saved).toMatch(/^\d+\|1$/)
+    const secondDraft = query("set role admin_actions; select id||'|'||version from admin_actions_api.save_home_promotion_campaign(null,null,'Second campaign',11,true,false,'2026-11-11T00:00:00Z','2026-11-12T00:00:00Z','{}'::jsonb,'test-actor'); reset role;").output
+    const [secondId, secondVersion] = secondDraft.split('|')
+    const switched = query(`set role admin_actions; select id||'|'||version from admin_actions_api.set_home_promotion_publication(${secondId},${secondVersion},true,'test-actor'); reset role;`).output
+    expect(switched).toMatch(/^\d+\|2$/)
+    expect(query("select count(*) from public.home_promotion_campaigns where published;").output).toBe('1')
+    expect(query(`select published::text from public.home_promotion_campaigns where id=${saved.split('|')[0]};`).output).toBe('false')
+    expect(query("select has_function_privilege('admin_readonly','admin_actions_api.set_home_promotion_publication(bigint,integer,boolean,text)','EXECUTE')||'|'||has_function_privilege('admin_actions','admin_actions_api.set_home_promotion_publication(bigint,integer,boolean,text)','EXECUTE')||'|'||has_function_privilege('public','admin_actions_api.set_home_promotion_publication(bigint,integer,boolean,text)','EXECUTE');").output).toBe('false|true|false')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-10T23:59:59Z'); reset role;").output).toBe('0')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-11T12:00:00Z'); reset role;").output).toBe('1')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-12T00:00:00Z'); reset role;").output).toBe('0')

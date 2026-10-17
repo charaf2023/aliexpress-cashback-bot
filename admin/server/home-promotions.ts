@@ -55,10 +55,13 @@ function publicationSummary(campaign: ReturnType<typeof safePromotionRow>) {
 }
 
 async function hasValidUploadedMedia(content: PromotionContent, bucket?: R2Bucket): Promise<boolean> {
+  const readyProducts = content.products.filter((product) => product.enabled && product.published && !product.demo)
+  const readyCategories = content.categories.filter((category) => category.enabled)
+  const readyTiles = content.tiles.filter((tile) => tile.enabled)
   const paths = [content.hero.backgroundImage, content.hero.foregroundImage,
-    ...content.products.map((product) => product.image),
-    ...content.categories.map((category) => category.image),
-    ...content.tiles.map((tile) => tile.image)]
+    ...readyProducts.map((product) => product.image),
+    ...readyCategories.map((category) => category.image),
+    ...readyTiles.map((tile) => tile.image)]
   const uploadedPaths = [...new Set(paths.filter((path): path is string => typeof path === 'string' && path.startsWith('/media/promotions/')))]
   if (!uploadedPaths.length) return true
   if (!bucket) return false
@@ -82,7 +85,6 @@ export async function setHomePromotionPublished(
 ): Promise<PromotionPublicationResult> {
   const current = (await listHomePromotions(env)).campaigns.find((campaign) => campaign.id === id)
   if (!current) return { ok: false, reason: 'not_found' }
-  if (published && !current.enabled) return { ok: false, reason: 'not_enabled' }
   if (published && current.endsAt !== null && Date.parse(current.endsAt) <= at.getTime()) return { ok: false, reason: 'expired' }
 
   const input = parsePromotionCampaignInput({ ...current, expectedVersion: current.version, published })
@@ -92,9 +94,13 @@ export async function setHomePromotionPublished(
   if (current.published === published) {
     return { ok: true, id, version: current.version, published, summary: publicationSummary(current) }
   }
-  const saved = await saveHomePromotion(input, actorSubject, env)
+  const result = await createActionDatabase(env).execute<{ id: string; version: number }>(sql`
+    select * from admin_actions_api.set_home_promotion_publication(
+      ${id}::bigint, ${current.version}::integer, ${published}::boolean, ${actorSubject}::text)
+  `)
+  const saved = result.rows[0]
   if (!saved) return { ok: false, reason: 'stale_version' }
-  return { ok: true, id: saved.id, version: saved.version, published, summary: publicationSummary({ ...current, published }) }
+  return { ok: true, id: Number(saved.id), version: Number(saved.version), published, summary: publicationSummary({ ...current, enabled: published || current.enabled, published }) }
 }
 
 export { parsePromotionCampaignInput }

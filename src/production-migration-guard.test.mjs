@@ -10,10 +10,10 @@ import {
 } from '../scripts/production-migration-guard.mjs'
 
 function repositoryPlan(overrides = {}) {
-  return Array.from({ length: 66 }, (_, index) => ({
+  return Array.from({ length: 67 }, (_, index) => ({
     index,
-    tag: index === 65 ? '0066_signed_in_home_promotions' : `${String(index + 1).padStart(4, '0')}_migration`,
-    filename: index === 65 ? '0066_signed_in_home_promotions.sql' : `${String(index + 1).padStart(4, '0')}_migration.sql`,
+    tag: index === 66 ? '0067_single_live_home_promotion' : `${String(index + 1).padStart(4, '0')}_migration`,
+    filename: index === 66 ? '0067_single_live_home_promotion.sql' : `${String(index + 1).padStart(4, '0')}_migration.sql`,
     hash: `hash-${index}`,
     createdAt: String(1_700_000_000_000 + index),
     ...overrides[index],
@@ -52,32 +52,32 @@ describe('production migration count guard', () => {
       .rejects.toThrow('production_migration_blocked=migration_command_failed')
   })
 
-  it('recognizes the checked-in 66-migration repository plan', () => {
+  it('recognizes the checked-in 67-migration repository plan', () => {
     const plan = loadRepositoryMigrationPlan()
-    expect(plan).toHaveLength(66)
-    expect(plan.at(-1)?.index).toBe(65)
-    expect(plan.at(-1)?.tag).toBe('0066_signed_in_home_promotions')
-    expect(plan.at(-1)?.filename).toBe('0066_signed_in_home_promotions.sql')
+    expect(plan).toHaveLength(67)
+    expect(plan.at(-1)?.index).toBe(66)
+    expect(plan.at(-1)?.tag).toBe('0067_single_live_home_promotion')
+    expect(plan.at(-1)?.filename).toBe('0067_single_live_home_promotion.sql')
   })
 
-  it('allows 65 applied migrations with the real repository migration 0066 pending', () => {
+  it('allows 66 applied migrations with the real repository migration 0067 pending', () => {
     const plan = loadRepositoryMigrationPlan()
-    expect(verifyPreMigrationState(plan, appliedRows(plan, 65))).toEqual({
-      beforeCount: 65,
-      pendingMigration: '0066_signed_in_home_promotions.sql',
+    expect(verifyPreMigrationState(plan, appliedRows(plan, 66))).toEqual({
+      beforeCount: 66,
+      pendingMigration: '0067_single_live_home_promotion.sql',
     })
   })
 
-  it('allows only the exact 65 to 66 transition with migration 0066 pending', () => {
+  it('allows only the exact 66 to 67 transition with migration 0067 pending', () => {
     const plan = repositoryPlan()
-    expect(verifyPreMigrationState(plan, appliedRows(plan, 65))).toEqual({
-      beforeCount: 65,
-      pendingMigration: '0066_signed_in_home_promotions.sql',
+    expect(verifyPreMigrationState(plan, appliedRows(plan, 66))).toEqual({
+      beforeCount: 66,
+      pendingMigration: '0067_single_live_home_promotion.sql',
     })
-    expect(verifyPostMigrationState(plan, appliedRows(plan, 66))).toEqual({ afterCount: 66, pendingCount: 0 })
+    expect(verifyPostMigrationState(plan, appliedRows(plan, 67))).toEqual({ afterCount: 67, pendingCount: 0 })
   })
 
-  it.each([64, 66])('blocks an unexpected current production count of %s', (count) => {
+  it.each([65, 67])('blocks an unexpected current production count of %s', (count) => {
     const plan = repositoryPlan()
     expect(() => verifyPreMigrationState(plan, appliedRows(plan, count)))
       .toThrow('production_migration_blocked=unexpected_current_count')
@@ -85,15 +85,15 @@ describe('production migration count guard', () => {
 
   it('blocks multiple pending migrations', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 65)
-    rows[64] = { ...rows[64], created_at: plan[63].createdAt }
+    const rows = appliedRows(plan, 66)
+    rows[65] = { ...rows[65], created_at: plan[64].createdAt }
     expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_pending_set')
   })
 
-  it('blocks the wrong canonical 0066 identity', () => {
-    const plan = repositoryPlan({ 65: { tag: '0066_wrong', filename: '0066_wrong.sql' } })
-    expect(() => verifyPreMigrationState(plan, appliedRows(plan, 65)))
+  it('blocks the wrong canonical 0067 identity', () => {
+    const plan = repositoryPlan({ 66: { tag: '0067_wrong', filename: '0067_wrong.sql' } })
+    expect(() => verifyPreMigrationState(plan, appliedRows(plan, 66)))
       .toThrow('production_migration_blocked=unexpected_pending_set')
   })
 
@@ -102,18 +102,18 @@ describe('production migration count guard', () => {
     const output = []
     await expect(executeCountGuardedMigration({
       repositoryMigrations: plan,
-      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 65)),
+      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 66)),
       runMigration: vi.fn().mockRejectedValue(new Error('production_migration_blocked=migration_failed')),
       emit: (line) => output.push(line),
     })).rejects.toThrow('production_migration_blocked=migration_failed')
-    expect(output).not.toContain('migration_0066=applied')
+    expect(output).not.toContain('migration_0067_applied=true')
   })
 
-  it('blocks a post-migration count other than 66', async () => {
+  it('blocks a post-migration count other than 67', async () => {
     const plan = repositoryPlan()
     const readRows = vi.fn()
-      .mockResolvedValueOnce(appliedRows(plan, 65))
-      .mockResolvedValueOnce(appliedRows(plan, 65))
+      .mockResolvedValueOnce(appliedRows(plan, 66))
+      .mockResolvedValueOnce(appliedRows(plan, 66))
     await expect(executeCountGuardedMigration({
       repositoryMigrations: plan,
       readRows,
@@ -124,17 +124,17 @@ describe('production migration count guard', () => {
 
   it('blocks repository journal divergence at the latest applied boundary', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 65)
-    rows[64] = { ...rows[64], created_at: '1700000009999' }
+    const rows = appliedRows(plan, 66)
+    rows[65] = { ...rows[65], created_at: '1700000009999' }
     expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_pending_set')
   })
 
   it('uses Drizzle timestamp semantics instead of unstable historical file hashes', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 65).map((row, index) => ({ ...row, hash: `historical-${index}` }))
+    const rows = appliedRows(plan, 66).map((row, index) => ({ ...row, hash: `historical-${index}` }))
     expect(verifyPreMigrationState(plan, rows).pendingMigration)
-      .toBe('0066_signed_in_home_promotions.sql')
+      .toBe('0067_single_live_home_promotion.sql')
   })
 
   it('redacts arbitrary errors and secret-bearing diagnostics', () => {
