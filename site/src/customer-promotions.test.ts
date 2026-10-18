@@ -23,17 +23,19 @@ describe('signed-in promotional Home', () => {
       expect(html).not.toMatch(/coupon-count|promo-product-cta|USD \$/)
     }
   })
-  it('keeps USD prices, coupons, first-party images, canonical product-click input and accessible controls', () => {
+  it('keeps USD prices and coupon controls while linking directly to the exact approved destination', () => {
     const local = { en: 'Deal', ar: 'عرض', fr: 'Offre' }
     const html = renderPromotionsHome('en', { generatedAt: '2026-11-11T00:00:00.000Z', campaign: { content: {
       hero: { title: local, subtitle: local, eyebrow: local, ctaText: local, ctaPath: '/app/shop', backgroundImage: null, foregroundImage: null, couponSummary: true, autoplay: true, autoplayIntervalSeconds: 5 },
-      products: [{ title: local, description: local, image: '/assets/cashly-mascot-medium.webp', oldPriceUsd: '79.00', newPriceUsd: '34.90', aliExpressProductUrl: 'https://www.aliexpress.com/item/1005000000000000.html', badge: null, categoryKeys: ['phones'], coupons: [{ code: 'SAVE5', label: 'Save five', minimumSpendUsd: null, expiresAt: null }] }],
+      products: [{ title: local, description: local, image: '/assets/cashly-mascot-medium.webp', oldPriceUsd: '79.00', newPriceUsd: '34.90', aliExpressProductUrl: 'https://s.click.aliexpress.com/e/_AbCdEf?aff_fcid=keep&aff_fsk=keep-too', badge: null, categoryKeys: ['phones'], coupons: [{ code: 'SAVE5', label: 'Save five', minimumSpendUsd: null, expiresAt: null }] }],
       categories: [{ key: 'phones', name: local, image: null }], tiles: [], activeCouponCount: 1,
     } } })
     expect(html).toContain('USD $79.00')
     expect(html).toContain('USD $34.90')
     expect(html).toContain('1 coupons available')
-    expect(html).toContain('data-featured-product="https://www.aliexpress.com/item/1005000000000000.html"')
+    expect(html).toContain('href="https://s.click.aliexpress.com/e/_AbCdEf?aff_fcid=keep&amp;aff_fsk=keep-too" target="_blank" rel="noopener noreferrer"')
+    expect(html).not.toContain('data-featured-product=')
+    expect(html).not.toContain('data-promo-shop-dialog')
     expect(html).toContain('href="/app/deals?category=phones"')
     expect(html).toContain('loading="lazy"')
     expect(html).not.toMatch(/DZD|affiliate|reconciliation/i)

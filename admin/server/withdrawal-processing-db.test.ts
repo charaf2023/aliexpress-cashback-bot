@@ -2590,12 +2590,14 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     const destinationContent = JSON.stringify({ products: [
       { id: 'watch-one', aliExpressProductUrl: 'https://www.aliexpress.com/item/1005001234567890.html' },
       { id: 'watch-two', aliExpressProductUrl: 'https://a.aliexpress.com/_AbCdEf?aff_fcid=test' },
+      { id: 'watch-three', aliExpressProductUrl: 'https://s.click.aliexpress.com/e/_AbCdEf?aff_fcid=provider-value&aff_fsk=preserve' },
     ] })
     const destinationCampaign = query(`set role admin_actions; select id from admin_actions_api.save_home_promotion_campaign(null,null,'Promotion destination persistence',12,true,false,null,null,$cashly_destination$${destinationContent}$cashly_destination$::jsonb,'test-actor'); reset role;`).output
     expect(destinationCampaign).toMatch(/^\d+$/)
     const destinationCampaignId = destinationCampaign
     expect(query(`select content #>> '{products,0,aliExpressProductUrl}' from public.home_promotion_campaigns where id=${destinationCampaignId};`).output).toBe('https://www.aliexpress.com/item/1005001234567890.html')
     expect(query(`select content #>> '{products,1,aliExpressProductUrl}' from public.home_promotion_campaigns where id=${destinationCampaignId};`).output).toBe('https://a.aliexpress.com/_AbCdEf?aff_fcid=test')
+    expect(query(`select content #>> '{products,2,aliExpressProductUrl}' from public.home_promotion_campaigns where id=${destinationCampaignId};`).output).toBe('https://s.click.aliexpress.com/e/_AbCdEf?aff_fcid=provider-value&aff_fsk=preserve')
     const switched = query(`set role admin_actions; select id||'|'||version from admin_actions_api.set_home_promotion_publication(${secondId},${secondVersion},true,'test-actor'); reset role;`).output
     expect(switched).toMatch(/^\d+\|2$/)
     expect(query("select count(*) from public.home_promotion_campaigns where published;").output).toBe('1')

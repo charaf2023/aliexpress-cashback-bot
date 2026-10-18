@@ -1,4 +1,4 @@
-import { isCashlyAliExpressDestination, normalizeCashlyAliExpressDestination } from '../aliexpress/url'
+import { isCashlyAliExpressDestination, preserveCashlyAliExpressDestination } from '../aliexpress/url'
 
 export type PromoLocale = 'ar' | 'en' | 'fr'
 export type LocalizedPromoText = Record<PromoLocale, string>
@@ -190,7 +190,7 @@ function parseProduct(value: unknown): PromotionProduct | null {
   const rawProductUrl = typeof item.aliExpressProductUrl === 'string' ? item.aliExpressProductUrl.trim() : ''
   // Keep unsupported Owner input visible in Admin so it can be corrected; it
   // is never customer-ready or exposed by the public catalog reader.
-  const productUrl = rawProductUrl ? normalizeCashlyAliExpressDestination(rawProductUrl) ?? rawProductUrl : null
+  const productUrl = rawProductUrl ? preserveCashlyAliExpressDestination(rawProductUrl) ?? rawProductUrl : null
   const badge = item.badge === null ? null : text(item.badge, 40)
   const benefitLabel = item.benefitLabel == null ? null : localized(item.benefitLabel, 80)
   const ctaText = item.ctaText == null ? null : localized(item.ctaText, 60, true)

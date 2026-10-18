@@ -23,25 +23,33 @@ describe('signed-in Home promotion boundaries', () => {
     expect(input?.content.products[0].aliExpressProductUrl).toContain('/item/1005000000000000.html')
     expect(parsePromotionCampaignInput({ ...input, startsAt: '2026-11-12T00:00:00.000Z', endsAt: '2026-11-11T00:00:00.000Z' })).toBeNull()
   })
-  it('normalizes Cashly-supported AliExpress destinations and keeps unsupported input visible for correction', () => {
-    const direct = 'http://www.aliexpress.com/item/1005001234567890.html?spm=tracked'
+  it('preserves approved AliExpress destinations exactly and keeps unsupported input visible for correction', () => {
+    const direct = 'https://www.aliexpress.com/item/1005001234567890.html?spm=tracked&aff_fcid=OwnerValue'
     const short = 'https://a.aliexpress.com/_AbCdEf?aff_fcid=tracked'
+    const affiliate = 'https://s.click.aliexpress.com/e/_AbCdEf?aff_fcid=tracked&aff_fsk=KeepThis'
     const parsed = parsePromotionContent({ ...content(), products: [
       product({ id: 'direct-url', aliExpressProductUrl: `  ${direct}  ` }),
       product({ id: 'short-url', aliExpressProductUrl: short }),
-      product({ id: 'unsupported-url', aliExpressProductUrl: 'https://s.click.aliexpress.com/e/_AbCdEf' }),
+      product({ id: 'affiliate-url', aliExpressProductUrl: affiliate }),
       product({ id: 'foreign-url', aliExpressProductUrl: 'https://example.com/item/1005001234567890.html' }),
+      product({ id: 'script-url', aliExpressProductUrl: 'javascript:alert(1)' }),
+      product({ id: 'malformed-url', aliExpressProductUrl: 'https://[malformed' }),
     ] })!
     expect(parsed.products.map(item => item.aliExpressProductUrl)).toEqual([
-      'https://www.aliexpress.com/item/1005001234567890.html',
+      direct,
       short,
-      'https://s.click.aliexpress.com/e/_AbCdEf',
+      affiliate,
       'https://example.com/item/1005001234567890.html',
+      'javascript:alert(1)',
+      'https://[malformed',
     ])
     expect(promotionProductReadinessIssues(parsed.products[0])).toEqual([])
     expect(promotionProductReadinessIssues(parsed.products[1])).toEqual([])
-    expect(promotionProductReadinessIssues(parsed.products[2]).map(issue => issue.code)).toContain('invalid_destination')
+    expect(promotionProductReadinessIssues(parsed.products[2])).toEqual([])
     expect(promotionProductReadinessIssues(parsed.products[3]).map(issue => issue.code)).toContain('invalid_destination')
+    expect(promotionProductReadinessIssues(parsed.products[4]).map(issue => issue.code)).toContain('invalid_destination')
+    expect(promotionProductReadinessIssues(parsed.products[5]).map(issue => issue.code)).toContain('invalid_destination')
+    expect(promotionProductReadinessIssues(parsed.products[0]).some(issue => issue.code === 'invalid_destination')).toBe(false)
     const reread = parsePromotionContent(parsed)!
     expect(reread.products.map(item => item.aliExpressProductUrl)).toEqual(parsed.products.map(item => item.aliExpressProductUrl))
   })

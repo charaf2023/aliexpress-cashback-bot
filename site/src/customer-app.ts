@@ -659,31 +659,6 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       status.textContent = promoWords(locale).copyManually
     }
   }))
-  const promoDialog = root.querySelector<HTMLDialogElement>('[data-promo-shop-dialog]')
-  root.querySelector('[data-promo-shop-close]')?.addEventListener('click', () => promoDialog?.close())
-  root.querySelectorAll<HTMLButtonElement>('[data-featured-product]').forEach((button) => button.addEventListener('click', async () => {
-    const status = root.querySelector<HTMLElement>('[data-promo-shop-status]')
-    const result = root.querySelector<HTMLElement>('[data-promo-shop-result]')
-    if (!status || !result || !button.dataset.featuredProduct || button.disabled) return
-    button.disabled = true; status.textContent = promoWords(locale).loading
-    try {
-      const response = await postCustomerJson('/api/customer/shop', { productUrl: button.dataset.featuredProduct })
-      if (!response.ok) { status.textContent = await actionFailureText(locale, response); return }
-      const payload = await response.json() as { offers: CustomerShopOffer[] }
-      const safeOffers = payload.offers.flatMap((offer) => {
-        try {
-          const url = new URL(offer.url)
-          if (url.protocol !== 'https:' || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) return []
-          return [`<a class="customer-button customer-button--primary" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(offer.label || appText(locale, 'openOffer'))}</a>`]
-        } catch { return [] }
-      })
-      if (!safeOffers.length) { status.textContent = promoWords(locale).unavailable; return }
-      result.innerHTML = safeOffers.join('')
-      status.textContent = ''
-      promoDialog?.showModal()
-    } catch { status.textContent = promoWords(locale).unavailable }
-    finally { button.disabled = false }
-  }))
   const menu = root.querySelector<HTMLButtonElement>('[data-customer-menu]')
   const mobile = root.querySelector<HTMLElement>('[data-customer-mobile-nav]')
   const mobileBackdrop = root.querySelector<HTMLElement>('.customer-mobile-nav-backdrop')

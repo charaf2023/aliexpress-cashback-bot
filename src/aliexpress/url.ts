@@ -38,6 +38,13 @@ export function canonicalAliExpressProductUrl(productId: string): string {
   return `https://www.aliexpress.com/item/${productId}.html`
 }
 
+const CASHLY_PROMOTION_DESTINATION_HOSTS = new Set([
+  'aliexpress.com',
+  'www.aliexpress.com',
+  'a.aliexpress.com',
+  's.click.aliexpress.com',
+])
+
 export function extractAliExpressProduct(value: string): ResolvedAliExpressProduct | null {
   const url = parseSafeUrl(value)
   if (!url) return null
@@ -47,30 +54,28 @@ export function extractAliExpressProduct(value: string): ResolvedAliExpressProdu
 }
 
 /**
- * Normalize the product destinations supported by Cashly's canonical shopping
- * flow. Direct detail links become a stable product URL; AliExpress's `a.`
- * short links are retained for the existing bounded redirect resolver.
+ * Validate and retain an Owner/provider-approved AliExpress destination.
+ * Promotion destinations intentionally do not use the product-ID resolver:
+ * short and affiliate URLs (including their query parameters) are meaningful
+ * customer destinations and must remain unchanged.
  */
-export function normalizeCashlyAliExpressDestination(value: string): string | null {
+export function preserveCashlyAliExpressDestination(value: string): string | null {
+  const destination = value.trim()
+  if (!destination || destination.length > 2048 || /[\u0000-\u001f\u007f]/.test(destination)) return null
   let url: URL
   try {
-    url = new URL(value.trim())
+    url = new URL(destination)
   } catch {
     return null
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
-  if (!isAliExpressHostname(url.hostname) || url.username || url.password || url.port) return null
-  // AliExpress links copied with http are safe to upgrade because the host is
-  // allowlisted and the customer flow only uses HTTPS.
-  url.protocol = 'https:'
-  const direct = extractAliExpressProduct(url.href)
-  if (direct) return direct.canonicalUrl
-  if (url.hostname.toLowerCase().startsWith('a.')) return url.href
-  return null
+  if (url.protocol !== 'https:'
+    || !CASHLY_PROMOTION_DESTINATION_HOSTS.has(url.hostname.toLowerCase())
+    || url.username || url.password || url.port) return null
+  return destination
 }
 
 export function isCashlyAliExpressDestination(value: string): boolean {
-  return normalizeCashlyAliExpressDestination(value) !== null
+  return preserveCashlyAliExpressDestination(value) !== null
 }
 
 export function parseAliExpressProductUrl(value: string): URL | null {

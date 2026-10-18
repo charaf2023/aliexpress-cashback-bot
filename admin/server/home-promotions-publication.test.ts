@@ -36,13 +36,14 @@ describe('Home Promotions publication validation', () => {
   it('round-trips distinct AliExpress destinations through the Admin save payload and server reader', async () => {
     const direct = 'https://www.aliexpress.com/item/1005001234567890.html'
     const short = 'https://a.aliexpress.com/_AbCdEf?aff_fcid=private-tracking'
+    const promotion = 'https://s.click.aliexpress.com/e/_AbCdEf?aff_fcid=provider-value&aff_fsk=preserve'
     const input = parsePromotionCampaignInput({
       id: 7, expectedVersion: 1, campaignName: '11.11', priority: 100, enabled: true, published: false,
       startsAt: null, endsAt: null,
-      content: { ...content(), products: [product('watch-one', { aliExpressProductUrl: direct }), product('watch-two', { aliExpressProductUrl: short })] },
+      content: { ...content(), products: [product('watch-one', { aliExpressProductUrl: direct }), product('watch-two', { aliExpressProductUrl: short }), product('watch-three', { aliExpressProductUrl: promotion })] },
     })!
-    const beforeSave = safePromotionRow({ ...stored(), content: { ...content(), products: [product('watch-one', { aliExpressProductUrl: null }), product('watch-two', { aliExpressProductUrl: null })] } })
-    expect(beforeSave.readiness.blockers.filter(issue => issue.code === 'invalid_destination')).toHaveLength(2)
+    const beforeSave = safePromotionRow({ ...stored(), content: { ...content(), products: [product('watch-one', { aliExpressProductUrl: null }), product('watch-two', { aliExpressProductUrl: null }), product('watch-three', { aliExpressProductUrl: null })] } })
+    expect(beforeSave.readiness.blockers.filter(issue => issue.code === 'invalid_destination')).toHaveLength(3)
     expect(input).not.toBeNull()
     await saveHomePromotion(input, 'owner', { ADMIN_ACTIONS_DATABASE_URL: 'unused' })
     const statement = state.saveExecute.mock.calls[0]?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
@@ -50,10 +51,10 @@ describe('Home Promotions publication validation', () => {
       .find((value): value is string => typeof value === 'string' && value.includes('"aliExpressProductUrl"'))
     expect(serializedContent).toBeDefined()
     const persistedContent = JSON.parse(serializedContent!)
-    expect(persistedContent.products.map((item: { aliExpressProductUrl: string }) => item.aliExpressProductUrl)).toEqual([direct, short])
+    expect(persistedContent.products.map((item: { aliExpressProductUrl: string }) => item.aliExpressProductUrl)).toEqual([direct, short, promotion])
 
     const reread = safePromotionRow({ ...stored(), content: persistedContent, version: 2 })
-    expect(reread.content.products.map(item => item.aliExpressProductUrl)).toEqual([direct, short])
+    expect(reread.content.products.map(item => item.aliExpressProductUrl)).toEqual([direct, short, promotion])
     expect(reread.readiness).toMatchObject({ ready: true, blockers: [] })
   })
 

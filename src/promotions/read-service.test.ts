@@ -7,7 +7,7 @@ import { readCustomerDealsCatalog, readCustomerHomePromotion } from './read-serv
 
 const local = { en: 'Sale', ar: 'عرض', fr: 'Offre' }
 const hero = { title: local, subtitle: local, eyebrow: local, ctaText: local, ctaPath: '/app/deals', backgroundImage: '/assets/cashly-1111-hero.webp', foregroundImage: null, couponSummary: false, autoplay: true, autoplayIntervalSeconds: 5 }
-const content = { hero, products: [{ id: 'phone', published: true, sortOrder: 1, image: null, title: local, description: local, oldPriceUsd: '79.00', newPriceUsd: '34.90', aliExpressProductUrl: 'https://www.aliexpress.com/item/1005000000000000.html', categoryKeys: [], badge: null, coupons: [] }], categories: [], tiles: [] }
+const content = { hero, products: [{ id: 'phone', published: true, sortOrder: 1, image: null, title: local, description: local, oldPriceUsd: '79.00', newPriceUsd: '34.90', aliExpressProductUrl: 'https://s.click.aliexpress.com/e/_AbCdEf?aff_fcid=preserve&aff_fsk=tracking', categoryKeys: [], badge: null, coupons: [] }], categories: [], tiles: [] }
 
 class FakeCache {
   private readonly entries = new Map<string, Response>()
@@ -69,6 +69,7 @@ describe('shared promotion read cache', () => {
     expect(first.campaign?.content.products).toHaveLength(1)
     const second = await readCustomerDealsCatalog({ DATABASE_URL: 'unused' }, new Date('2026-10-18T00:00:01.000Z'), options)
     expect(second.cacheState).toBe('CACHE_HIT')
+    expect(second.campaign?.content.products[0].aliExpressProductUrl).toBe(content.products[0].aliExpressProductUrl)
     expect(state.execute).toHaveBeenCalledTimes(1)
     expect(cache.keys[0]).toContain('/deals?format=1')
 
