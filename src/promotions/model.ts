@@ -71,6 +71,19 @@ export interface PromotionContent {
   tiles: PromotionTile[]
 }
 
+export function setPromotionProductsPublished(
+  products: PromotionProduct[],
+  productIds: readonly string[],
+  published: boolean,
+): PromotionProduct[] {
+  const selected = new Set(productIds)
+  return products.map((product) => selected.has(product.id) ? { ...product, published } : product)
+}
+
+export function publishedPromotionProductCount(products: readonly PromotionProduct[]): number {
+  return products.reduce((count, product) => count + Number(product.published), 0)
+}
+
 export interface PromotionCampaignInput {
   id: number | null
   expectedVersion: number | null
@@ -157,7 +170,10 @@ function parseProduct(value: unknown): PromotionProduct | null {
   const id = text(item.id, 40, true), image = firstPartyPromoImage(item.image)
   const published = item.published
   if (!bool(published)) return null
-  const title = localized(item.title, 120, published) ?? (published ? null : { ar: '', en: '', fr: '' })
+  // Item publication is an editorial state, not proof that the product is
+  // customer-ready. Campaign publication validates the required commercial
+  // fields; this lets Owners mark products Published while a campaign is Draft.
+  const title = localized(item.title, 120) ?? (published ? null : { ar: '', en: '', fr: '' })
   const description = localized(item.description, 220) ?? (published ? null : { ar: '', en: '', fr: '' })
   const oldPriceUsd = item.oldPriceUsd === null ? null : usdPromoPrice(item.oldPriceUsd)
   const newPriceUsd = usdPromoPrice(item.newPriceUsd) ?? (published ? null : '')
@@ -168,7 +184,6 @@ function parseProduct(value: unknown): PromotionProduct | null {
   const merchantTag = item.merchantTag == null ? null : text(item.merchantTag, 40)
   const categoryKeys = item.categoryKeys, coupons = item.coupons
   if (!id || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id) || image === undefined || !title || !description
-    || published && (oldPriceUsd === null && item.oldPriceUsd !== null || !newPriceUsd || !productUrl)
     || badge === null && item.badge !== null || badge !== null && /[%٪]/.test(badge)
     || item.benefitLabel != null && !benefitLabel
     || item.ctaText != null && !ctaText || item.merchantTag != null && merchantTag === null
@@ -177,7 +192,6 @@ function parseProduct(value: unknown): PromotionProduct | null {
     || !Array.isArray(categoryKeys) || categoryKeys.length > 8 || categoryKeys.some((key) => typeof key !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(key))
     || !Array.isArray(coupons) || coupons.length > 3) return null
   const parsedCoupons = coupons.map(parseCoupon)
-  if (published && parsedCoupons.some((coupon) => coupon === null)) return null
   return { id, image, title, description, oldPriceUsd, newPriceUsd: newPriceUsd ?? '', aliExpressProductUrl: productUrl,
     badge, benefitLabel, ctaText, merchantTag,
     categoryKeys, coupons: parsedCoupons.filter((coupon): coupon is PromotionCoupon => coupon !== null).slice(0, 3),
@@ -254,7 +268,7 @@ export function parsePromotionCampaignInput(value: unknown): PromotionCampaignIn
 }
 
 function presentationContent(content: PromotionContent, at: string, includeDrafts: boolean) {
-  const products = content.products.filter((product) => includeDrafts || product.published)
+  const products = content.products.filter((product) => includeDrafts || product.published && isValidPublishedPromotionProduct(product))
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
     .map((product) => ({ title: product.title, description: product.description, image: product.image,
       oldPriceUsd: product.oldPriceUsd, newPriceUsd: product.newPriceUsd, aliExpressProductUrl: product.aliExpressProductUrl,
@@ -280,14 +294,19 @@ export function previewPromotionContent(content: PromotionContent, at: string) {
   return presentationContent(content, at, true)
 }
 
+export function isValidPublishedPromotionProduct(product: PromotionProduct): boolean {
+  const localizedTextIsComplete = (value: LocalizedPromoText, max: number) => (['ar', 'en', 'fr'] as const)
+    .every((locale) => text(value[locale], max, true) !== null)
+  return localizedTextIsComplete(product.title, 120) && usdPromoPrice(product.newPriceUsd) !== null
+    && (product.oldPriceUsd === null || usdPromoPrice(product.oldPriceUsd) !== null)
+    && product.aliExpressProductUrl !== null && extractAliExpressProduct(product.aliExpressProductUrl) !== null
+    && product.coupons.length <= 3 && product.coupons.every((coupon) => parseCoupon(coupon) !== null)
+}
+
 export function validatePublishedPromotionContent(content: PromotionContent): boolean {
   const localizedTextIsComplete = (value: LocalizedPromoText, max: number) => (['ar', 'en', 'fr'] as const)
     .every((locale) => text(value[locale], max, true) !== null)
-  return content.products.filter((product) => product.published).every((product) =>
-    localizedTextIsComplete(product.title, 120) && usdPromoPrice(product.newPriceUsd) !== null
-    && (product.oldPriceUsd === null || usdPromoPrice(product.oldPriceUsd) !== null)
-    && product.aliExpressProductUrl !== null && extractAliExpressProduct(product.aliExpressProductUrl) !== null
-    && product.coupons.length <= 3 && product.coupons.every((coupon) => parseCoupon(coupon) !== null))
+  return content.products.filter((product) => product.published).every(isValidPublishedPromotionProduct)
     && content.categories.filter((category) => category.enabled).every((category) => localizedTextIsComplete(category.name, 80))
     && content.tiles.filter((tile) => tile.enabled).every((tile) => localizedTextIsComplete(tile.title, 100)
       && localizedTextIsComplete(tile.subtitle, 200) && localizedTextIsComplete(tile.ctaText, 60)

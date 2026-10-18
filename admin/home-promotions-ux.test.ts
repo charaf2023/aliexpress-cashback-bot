@@ -33,4 +33,11 @@ describe('Homepage Promotions Owner workflow', () => {
     expect(page).toContain('Publish all ready content')
     expect(page).toContain('Unpublish all content')
   })
+
+  it('persists product state through the same campaign save path and refreshes authoritative state', () => {
+    expect(page).toContain('setPromotionProductsPublished(values as PromotionProduct[],ids,action===\'publish\')')
+    expect(page).toContain("adminPost<{id:number;version:number}>('/api/admin/actions/home-promotions'")
+    expect(page).toContain('await refresh(true)')
+    expect(page).toContain("disabled={busy} onClick={event=>{event.preventDefault();event.stopPropagation();onPublish()}}")
+  })
 })

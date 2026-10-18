@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activePromotionContent, firstPartyPromoImage, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promoCtaPath, promoDiscountPercent, usdPromoPrice, validatePublishedPromotionContent } from './model'
+import { activePromotionContent, firstPartyPromoImage, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promoCtaPath, promoDiscountPercent, publishedPromotionProductCount, setPromotionProductsPublished, usdPromoPrice, validatePublishedPromotionContent } from './model'
 
 const local = (text: string) => ({ ar: text, en: text, fr: text })
 const product = (overrides: Record<string, unknown> = {}) => ({ id: 'phone', enabled: true, published: true, sortOrder: 1,
@@ -33,7 +33,9 @@ describe('signed-in Home promotion boundaries', () => {
     expect(usdPromoPrice('-1')).toBeNull()
     expect(usdPromoPrice('1.999')).toBeNull()
     expect(usdPromoPrice('100000000')).toBeNull()
-    expect(parsePromotionContent({ ...content(), products: [product({ aliExpressProductUrl: 'https://evil.example/item/1005000000000000.html' })] })).toBeNull()
+    const unsafeProductContent = parsePromotionContent({ ...content(), products: [product({ aliExpressProductUrl: 'https://evil.example/item/1005000000000000.html' })] })!
+    expect(unsafeProductContent.products[0].aliExpressProductUrl).toBeNull()
+    expect(validatePublishedPromotionContent(unsafeProductContent)).toBe(false)
     expect(parsePromotionContent({ ...content(), products: [product({ coupons: Array.from({ length: 4 }, (_, index) => ({ code: `C${index}`, label: 'Coupon', minimumSpendUsd: null, expiresAt: null, enabled: true, sortOrder: index })) })] })).toBeNull()
     expect(parsePromotionContent({ ...content(), products: [product({ merchantTag: '<script>' })] })).not.toBeNull()
     expect(parsePromotionContent({ ...content(), products: [product({ ctaText: local('') })] })).toBeNull()
@@ -92,7 +94,28 @@ describe('signed-in Home promotion boundaries', () => {
     expect(preview.products).toHaveLength(2)
     expect(preview.categories).toHaveLength(1)
     expect(preview.tiles).toHaveLength(1)
-    expect(parsePromotionContent({ ...content(), products: [{ ...draft, published: true }] })).toBeNull()
+    const publishedIncomplete = parsePromotionContent({ ...content(), products: [{ ...draft, published: true }] })!
+    expect(publishedIncomplete.products[0].published).toBe(true)
+    expect(activePromotionContent(publishedIncomplete, '2026-11-11T12:00:00.000Z').products).toHaveLength(0)
+    expect(validatePublishedPromotionContent(publishedIncomplete)).toBe(false)
+  })
+  it('persists Published state independently from customer readiness and counts the same canonical state', () => {
+    const products = Array.from({ length: 12 }, (_, index) => product({ id: `product-${index + 1}`, published: false, newPriceUsd: '', aliExpressProductUrl: null, coupons: [] }))
+    const first = setPromotionProductsPublished(products, ['product-1'], true)
+    expect(first[0].published).toBe(true)
+    expect(first.slice(1).every((item) => !item.published)).toBe(true)
+    expect(publishedPromotionProductCount(first)).toBe(1)
+    const savedContent = parsePromotionContent({ ...content(), products: first })!
+    expect(savedContent.products[0].published).toBe(true)
+    expect(publishedPromotionProductCount(savedContent.products)).toBe(1)
+    expect(previewPromotionContent(savedContent, '2026-11-11T12:00:00.000Z').products).toHaveLength(12)
+    expect(activePromotionContent(savedContent, '2026-11-11T12:00:00.000Z').products).toHaveLength(0)
+    expect(validatePublishedPromotionContent(savedContent)).toBe(false)
+    const all = setPromotionProductsPublished(savedContent.products, savedContent.products.map((item) => item.id), true)
+    expect(publishedPromotionProductCount(all)).toBe(12)
+    const completed = parsePromotionContent({ ...content(), products: all.map((item) => ({ ...item, title: local('DEMO — Smart watch'), newPriceUsd: '34.90', aliExpressProductUrl: 'https://www.aliexpress.com/item/1005000000000000.html' })) })!
+    expect(validatePublishedPromotionContent(completed)).toBe(true)
+    expect(activePromotionContent(completed, '2026-11-11T12:00:00.000Z').products).toHaveLength(12)
   })
   it('campaign publishing validation ignores incomplete draft children but validates published children', () => {
     const parsed = parsePromotionContent({ ...content(), products: [

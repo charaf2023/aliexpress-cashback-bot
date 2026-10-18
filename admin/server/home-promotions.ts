@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { createActionDatabase, type AdminActionDatabaseEnv } from './action-db'
-import { parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, validatePublishedPromotionContent, type PromotionCampaignInput, type PromotionContent } from '../../src/promotions/model'
+import { parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, publishedPromotionProductCount, validatePublishedPromotionContent, type PromotionCampaignInput, type PromotionContent } from '../../src/promotions/model'
 
 type PromotionRow = Record<string, unknown>
 const iso = (value: unknown): string | null => value == null ? null : new Date(String(value)).toISOString()
@@ -57,7 +57,7 @@ function publicationSummary(campaign: ReturnType<typeof safePromotionRow>) {
     campaignName: campaign.campaignName,
     startsAt: campaign.startsAt,
     endsAt: campaign.endsAt,
-    publishedProducts: campaign.content.products.filter((product) => product.published).length,
+    publishedProducts: publishedPromotionProductCount(campaign.content.products),
     categories: campaign.content.categories.filter((category) => category.enabled).length,
     tiles: campaign.content.tiles.filter((tile) => tile.enabled).length,
     heroImageConfigured: campaign.content.hero.backgroundImage !== null,
