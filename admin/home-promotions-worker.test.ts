@@ -5,17 +5,26 @@ const services = vi.hoisted(() => ({
   preview: vi.fn(async () => null),
   save: vi.fn(async () => ({ id: 1, version: 1 })),
   publish: vi.fn(async (id: number, published: boolean) => ({ ok: true as const, id, version: 2, published, summary: { campaignName: '11.11', startsAt: null, endsAt: null, publishedProducts: 0, categories: 8, tiles: 3, heroImageConfigured: true } })),
+  fetchFeatured: vi.fn(async () => ({ items: [{ providerProductId: '1234567890', title: 'Watch', image: 'https://ae01.alicdn.com/kf/watch.jpg', salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90', destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=x', rating: null, volume: 10, categoryId: '12', couponCode: null, promotionName: '11.11', providerRank: 1 }], pagesFetched: 2 })),
+  importFeatured: vi.fn(async () => ({ ok: true as const, importedNew: 1, updated: 0, unchanged: 0, rejected: [], version: 2, campaignLive: false })),
+  deleteCampaign: vi.fn(async () => ({ ok: true as const, campaignName: '11.11', products: 12, categories: 8, tiles: 3 })),
 }))
 vi.mock('./server/home-promotions', async (importOriginal) => ({
   ...await importOriginal<typeof import('./server/home-promotions')>(),
   listHomePromotions: services.list, readHomePromotionPreview: services.preview, saveHomePromotion: services.save, setHomePromotionPublished: services.publish,
+  fetchFeaturedPromoProducts: services.fetchFeatured, importAliExpressPromotionProducts: services.importFeatured,
+  deleteDraftHomePromotion: services.deleteCampaign,
+}))
+vi.mock('../src/aliexpress/featured-promo', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/aliexpress/featured-promo')>(),
+  fetchFeaturedPromoProducts: services.fetchFeatured,
 }))
 import { createAdminApp } from './worker'
 import type { AdminActor } from './server/action-security'
 
 const env = { ASSETS: { fetch: async () => new Response('asset') } as unknown as Fetcher,
   DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'postgres://unit-fixture',
-  CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com', CF_ACCESS_AUD: 'test-audience', MAIN_WORKER: {} as never }
+  CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com', CF_ACCESS_AUD: 'test-audience', MAIN_WORKER: { fetchFeaturedPromoProducts: services.fetchFeatured } as never }
 const verified = async () => ({ email: 'owner@example.test', subject: 'owner-subject', groups: [], issuedAt: null })
 const identity = async (_request: Request, value: Awaited<ReturnType<typeof verified>>) => value
 const actor = (role: AdminActor['roles'][number]): AdminActor => ({ subject: `${role}-subject`, email: null, roles: [role], authenticatedAt: null })
@@ -97,5 +106,29 @@ describe('Admin Home Promotions authorization', () => {
     expect((await owner.request(url, { method: 'POST', headers: { ...headers, 'x-csrf-token': 'invalid' }, body: JSON.stringify({ published: true }) }, env)).status).toBe(403)
     expect((await owner.request(url, { method: 'POST', headers, body: JSON.stringify({ published: 'yes' }) }, env)).status).toBe(400)
     expect((await owner.request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ published: true }) }, env)).status).toBe(401)
+  })
+  it('keeps AliExpress fetch read-only and restricts fetch, import, and campaign deletion to Owner', async () => {
+    const owner=appFor('owner')
+    const fetchUrl='https://admin.test/api/admin/actions/home-promotions/featured-promo/fetch'
+    const fetchBody={promotionName:'11.11',categoryId:'',country:'DZ',currency:'USD',language:'EN',sort:'volumeDesc',pageCount:2,pageSize:50}
+    const fetched=await owner.request(fetchUrl,{method:'POST',headers,body:JSON.stringify(fetchBody)},env)
+    expect(fetched.status).toBe(200)
+    expect(fetched.headers.get('cache-control')).toBe('private, no-store')
+    expect(services.fetchFeatured).toHaveBeenCalledOnce()
+    const importUrl='https://admin.test/api/admin/actions/home-promotions/7/featured-promo/import'
+    const item=(await fetched.json() as {items:unknown[]}).items[0]
+    expect((await owner.request(importUrl,{method:'POST',headers,body:JSON.stringify({expectedVersion:1,items:[item]})},env)).status).toBe(200)
+    expect(services.importFeatured).toHaveBeenCalledWith(7,1,[item],'owner-subject',env)
+    const deleteUrl='https://admin.test/api/admin/actions/home-promotions/7/delete'
+    expect((await owner.request(deleteUrl,{method:'POST',headers,body:JSON.stringify({expectedVersion:1,confirmationName:'11.11'})},env)).status).toBe(200)
+    expect(services.deleteCampaign).toHaveBeenCalledWith(7,1,'11.11','owner-subject',env)
+    for(const role of ['finance','operations','support','read_only'] as const){
+      const app=appFor(role)
+      expect((await app.request(fetchUrl,{method:'POST',headers,body:JSON.stringify(fetchBody)},env)).status).toBe(403)
+      expect((await app.request(importUrl,{method:'POST',headers,body:JSON.stringify({expectedVersion:1,items:[item]})},env)).status).toBe(403)
+      expect((await app.request(deleteUrl,{method:'POST',headers,body:JSON.stringify({expectedVersion:1,confirmationName:'11.11'})},env)).status).toBe(403)
+    }
+    expect((await owner.request(fetchUrl,{method:'POST',headers,body:JSON.stringify({...fetchBody,pageSize:51})},env)).status).toBe(400)
+    expect((await owner.request(fetchUrl,{method:'POST',headers:{...headers,'x-csrf-token':'bad'},body:JSON.stringify(fetchBody)},env)).status).toBe(403)
   })
 })

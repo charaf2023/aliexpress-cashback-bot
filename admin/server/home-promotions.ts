@@ -2,7 +2,9 @@ import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { createActionDatabase, type AdminActionDatabaseEnv } from './action-db'
 import { promoMediaContentType, promoMediaObjectKey } from '../../src/promotions/media'
+import type { FeaturedPromoItem } from '../../src/aliexpress/featured-promo'
 import { firstPartyPromoImage, isValidPublishedPromotionProduct, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promotionCampaignReadinessIssues, publishedPromotionProductCount, type PromotionCampaignInput, type PromotionContent, type PromotionReadinessIssue } from '../../src/promotions/model'
+import { preserveCashlyAliExpressDestination } from '../../src/aliexpress/url'
 
 type PromotionRow = Record<string, unknown>
 const iso = (value: unknown): string | null => value == null ? null : new Date(String(value)).toISOString()
@@ -76,6 +78,89 @@ export async function saveHomePromotion(input: PromotionCampaignInput, actorSubj
   `)
   const row = result.rows[0]
   return row ? { id: Number(row.id), version: Number(row.version) } : null
+}
+
+export type PromotionDeleteResult = { ok: true; campaignName: string; products: number; categories: number; tiles: number }
+  | { ok: false; reason: 'not_found' | 'live_campaign' | 'stale_version' | 'name_mismatch' }
+
+export async function deleteDraftHomePromotion(
+  id: number, expectedVersion: number, confirmationName: string, actorSubject: string, env: AdminActionDatabaseEnv,
+): Promise<PromotionDeleteResult> {
+  const result = await createActionDatabase(env).execute<{
+    deleted: boolean; reason: string | null; campaign_name: string | null; products: number | null; categories: number | null; tiles: number | null
+  }>(sql`select * from admin_actions_api.delete_draft_home_promotion_campaign(
+    ${id}::bigint, ${expectedVersion}::integer, ${confirmationName}::text, ${actorSubject}::text
+  )`)
+  const row = result.rows[0]
+  if (!row?.deleted) {
+    const reason = row?.reason
+    return { ok: false, reason: reason === 'live_campaign' || reason === 'stale_version' || reason === 'name_mismatch' ? reason : 'not_found' }
+  }
+  return { ok: true, campaignName: row.campaign_name ?? confirmationName, products: Number(row.products ?? 0), categories: Number(row.categories ?? 0), tiles: Number(row.tiles ?? 0) }
+}
+
+export type PromotionImportResult = { ok: true; importedNew: number; updated: number; unchanged: number; rejected: Array<{ providerProductId: string; reason: string }>; version: number; campaignLive: boolean }
+  | { ok: false; reason: 'not_found' | 'stale_version' | 'campaign_full' }
+
+export async function importAliExpressPromotionProducts(
+  id: number, expectedVersion: number, selected: FeaturedPromoItem[], actorSubject: string, env: AdminActionDatabaseEnv & DatabaseEnv,
+): Promise<PromotionImportResult> {
+  const current = (await listHomePromotions(env)).campaigns.find((campaign) => campaign.id === id)
+  if (!current) return { ok: false, reason: 'not_found' }
+  if (current.version !== expectedVersion) return { ok: false, reason: 'stale_version' }
+  const products = [...current.content.products]
+  let importedNew = 0, updated = 0, unchanged = 0
+  const rejected: Array<{ providerProductId: string; reason: string }> = []
+  const unique = new Map<string, FeaturedPromoItem>()
+  for (const item of selected) {
+    if (unique.has(item.providerProductId)) { unchanged += 1; continue }
+    unique.set(item.providerProductId, item)
+  }
+  for (const item of unique.values()) {
+    const existingIndex = products.findIndex((product) => product.providerProductId === item.providerProductId)
+    const destination = preserveDestination(item.destinationUrl)
+    if (products.some(product => product.source !== 'aliexpress_auto'
+      && (product.providerProductId === item.providerProductId || destination !== null && product.aliExpressProductUrl === destination))) { unchanged += 1; continue }
+    if (item.priceCurrency !== 'USD') { rejected.push({ providerProductId: item.providerProductId.slice(0, 80), reason: 'price_currency_must_be_USD' }); continue }
+    if (!/^\d{1,30}$/.test(item.providerProductId) || !destination || !/^[0-9]+(?:\.[0-9]{1,2})?$/.test(item.salePrice)) {
+      rejected.push({ providerProductId: item.providerProductId.slice(0, 80), reason: 'invalid_provider_product' }); continue
+    }
+    const parsedImage = firstPartyPromoImage(item.image)
+    const image = parsedImage ?? null
+    const couponCode = item.couponCode && /^[A-Za-z0-9_-]{1,40}$/.test(item.couponCode) ? item.couponCode : null
+    const base = existingIndex >= 0 ? products[existingIndex] : null
+    const product: PromotionContent['products'][number] = {
+      id: `ae-${item.providerProductId}`, published: false, sortOrder: Math.max(0, Math.min(1000, item.providerRank)),
+      image, title: { en: item.title, ar: item.title, fr: item.title }, description: { en: '', ar: '', fr: '' },
+      oldPriceUsd: item.originalPriceUsd, newPriceUsd: item.salePrice, aliExpressProductUrl: destination,
+      categoryKeys: [], badge: null, benefitLabel: null, ctaText: null, merchantTag: null,
+      coupons: couponCode ? [{ code: couponCode, label: couponCode, minimumSpendUsd: null, expiresAt: null, enabled: true, sortOrder: 0 }] : [],
+      source: 'aliexpress_auto', providerProductId: item.providerProductId,
+      providerPromotionName: item.promotionName, providerRank: item.providerRank,
+      providerLastSyncedAt: new Date().toISOString(), providerRating: item.rating, providerVolume: item.volume,
+    }
+    const candidate = { ...product, published: true }
+    product.published = isValidPublishedPromotionProduct(candidate)
+    if (base) {
+      const comparable = (value: typeof product) => JSON.stringify(value, (key, entry) => key === 'providerLastSyncedAt' ? undefined
+        : entry && typeof entry === 'object' && !Array.isArray(entry)
+          ? Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right)))
+          : entry)
+      if (comparable(base) === comparable(product)) { unchanged += 1; continue }
+      products[existingIndex] = product; updated += 1
+    } else if (products.length < 30) { products.push(product); importedNew += 1 }
+    else { rejected.push({ providerProductId: item.providerProductId, reason: 'campaign_product_limit' }) }
+  }
+  if (!importedNew && !updated) return { ok: true, importedNew, updated, unchanged, rejected, version: current.version, campaignLive: current.published }
+  const input = parsePromotionCampaignInput({ ...current, expectedVersion, content: { ...current.content, products } })
+  if (!input) throw new Error('Imported promotion content failed validation.')
+  const saved = await saveHomePromotion(input, actorSubject, env)
+  if (!saved) return { ok: false, reason: 'stale_version' }
+  return { ok: true, importedNew, updated, unchanged, rejected, version: saved.version, campaignLive: current.published }
+}
+
+function preserveDestination(value: string): string | null {
+  return preserveCashlyAliExpressDestination(value)
 }
 
 export type PromotionPublicationResult =

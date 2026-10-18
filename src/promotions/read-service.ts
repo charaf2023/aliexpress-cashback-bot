@@ -46,6 +46,16 @@ async function sharedRead<T>(options: CacheOptions, kind: string, ttl: number, l
   return { value, state: 'CACHE_MISS' }
 }
 
+/** Best-effort invalidation for public shared campaign responses only. This never touches personal API caches. */
+export async function invalidateCustomerPromotionCaches(options: CacheOptions = {}): Promise<{ home: boolean; deals: boolean }> {
+  const cache = localEdgeCache(options)
+  if (!cache) return { home: false, deals: false }
+  const outcomes = await Promise.all(['home', 'deals'].map(async kind => {
+    try { return await cache.delete(cacheRequest(options, kind)) } catch { return false }
+  }))
+  return { home: outcomes[0] === true, deals: outcomes[1] === true }
+}
+
 export async function readCustomerHomePromotion(env: DatabaseEnv, at = new Date(), options: CacheOptions = {}): Promise<HomePromotionHeroResponse> {
   const generatedAt = at.toISOString()
   const cached = await sharedRead(options, 'home', HOME_HERO_TTL, async () => {

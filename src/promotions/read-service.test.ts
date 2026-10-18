@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const state = vi.hoisted(() => ({ execute: vi.fn() }))
 vi.mock('../db/client', () => ({ createDatabase: () => ({ execute: state.execute }) }))
 
-import { readCustomerDealsCatalog, readCustomerHomePromotion } from './read-service'
+import { invalidateCustomerPromotionCaches, readCustomerDealsCatalog, readCustomerHomePromotion } from './read-service'
 
 const local = { en: 'Sale', ar: 'عرض', fr: 'Offre' }
 const hero = { title: local, subtitle: local, eyebrow: local, ctaText: local, ctaPath: '/app/deals', backgroundImage: '/assets/cashly-1111-hero.webp', foregroundImage: null, couponSummary: false, autoplay: true, autoplayIntervalSeconds: 5 }
@@ -13,6 +13,7 @@ class FakeCache {
   private readonly entries = new Map<string, Response>()
   async match(request: Request): Promise<Response | undefined> { return this.entries.get(request.url)?.clone() }
   async put(request: Request, response: Response): Promise<void> { this.entries.set(request.url, response.clone()) }
+  async delete(request: Request): Promise<boolean> { return this.entries.delete(request.url) }
   get keys(): string[] { return [...this.entries.keys()] }
   expire(kind: string): void { for (const key of this.entries.keys()) if (key.includes(`/${kind}?`)) this.entries.delete(key) }
   maxAge(kind: string): string | null { return [...this.entries.entries()].find(([key]) => key.includes(`/${kind}?`))?.[1].headers.get('Cache-Control') ?? null }
@@ -34,6 +35,18 @@ describe('shared promotion read cache', () => {
     const published = await readCustomerHomePromotion({ DATABASE_URL: 'unused' }, new Date(), options)
     expect(published.campaign?.content.hero.title.en).toBe('Sale')
     expect(published.cacheState).toBe('CACHE_MISS')
+    expect(state.execute).toHaveBeenCalledTimes(2)
+  })
+
+  it('invalidates only shared Home and Deals promotion entries without querying Neon', async () => {
+    const cache = new FakeCache()
+    const options = { cache: cache as unknown as Cache, requestUrl: 'https://cashly.test/api/customer/deals' }
+    state.execute.mockResolvedValue({ rows: [{ content }] })
+    await readCustomerHomePromotion({ DATABASE_URL: 'unused' }, new Date(), options)
+    await readCustomerDealsCatalog({ DATABASE_URL: 'unused' }, new Date(), options)
+    expect(cache.keys).toHaveLength(2)
+    expect(await invalidateCustomerPromotionCaches(options)).toEqual({ home: true, deals: true })
+    expect(cache.keys).toHaveLength(0)
     expect(state.execute).toHaveBeenCalledTimes(2)
   })
 

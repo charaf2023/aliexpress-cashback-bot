@@ -76,7 +76,7 @@ function command(name: string, args: string[]) {
   const result = spawnSync(join(bin!, name + executable), args, {
     ...(ignoreOutput ? { stdio: 'ignore' as const } : { encoding: 'utf8' as const }),
     windowsHide: true,
-    timeout: name === 'pg_ctl' ? 25000 : 30000,
+    timeout: name === 'pg_ctl' ? 60000 : name === 'initdb' ? 60000 : 30000,
   })
   if (result.error || result.status !== 0) {
     const detail = result.error?.message ?? (typeof result.stderr === 'string' ? result.stderr.trim() : '')
@@ -113,6 +113,15 @@ async function waitForPostgresReady(timeoutMs = 20000): Promise<boolean> {
 function postgresServerRunning(): boolean {
   const result = spawnSync(join(bin!, 'pg_ctl' + executable), ['status', '-D', directory], { stdio: 'ignore', windowsHide: true, timeout: 5000 })
   return result.status === 0
+}
+function stopDisposablePostgres(timeoutSeconds: number): void {
+  if (!postgresServerRunning()) return
+  try { command('pg_ctl', ['-D', directory, '-m', 'fast', '-w', '-t', String(timeoutSeconds), 'stop']) }
+  catch (error) {
+    // Windows may finish shutdown between the status probe and pg_ctl stop.
+    // Accept that race only when this exact disposable data directory is now stopped.
+    if (postgresServerRunning()) throw error
+  }
 }
 async function cleanupTempCluster(): Promise<void> {
   if (!directory || !existsSync(directory)) return
@@ -289,7 +298,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
         const detail = attemptLog.split(/\r?\n/).slice(-20).join('\n') || '(no PostgreSQL startup log was produced)'
         throw new Error(`Disposable PostgreSQL did not become ready on its verified loopback cluster within 20 seconds.\n${detail}`)
       }
-      if (postgresServerRunning()) command('pg_ctl', ['-D', directory, '-m', 'fast', '-w', '-t', '10', 'stop'])
+      stopDisposablePostgres(10)
       const stopDeadline = Date.now() + 3000
       while (postgresServerRunning() && Date.now() < stopDeadline) await new Promise(resolve => setTimeout(resolve, 100))
       if (postgresServerRunning()) throw new Error('PostgreSQL port-collision retry could not stop its disposable server safely.')
@@ -425,8 +434,8 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
   }, 240000)
   afterAll(async () => {
-    if (started && postgresServerRunning()) {
-      command('pg_ctl', ['-D', directory, '-m', 'fast', '-w', '-t', '20', 'stop'])
+    if (started) {
+      stopDisposablePostgres(20)
       const stoppedByDeadline = Date.now() + 5000
       while (postgresServerRunning() && Date.now() < stoppedByDeadline) await new Promise(resolve => setTimeout(resolve, 100))
       if (postgresServerRunning()) throw new Error('Disposable PostgreSQL remained active after its bounded stop attempt; refusing to delete its cluster directory.')
@@ -2570,7 +2579,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set enable_seqscan=off; explain (costs off) select id from public.users where created_at>='2026-01-01' and created_at<'2026-01-02' order by created_at,id;").output).toContain('users_created_at_id_idx')
     expect(query("set enable_seqscan=off; explain (costs off) select id from public.withdrawal_requests where user_id=230065 order by requested_at,id limit 1;").output).toContain('withdrawal_requests_user_requested_id_idx')
   })
-  it('applies 0066/0067/0068 with Owner-editable drafts, atomic single-live publication, and least-privilege reads', () => {
+  it('applies 0066–0069 with Owner-editable drafts, atomic publication, and safe draft deletion', () => {
     expect(query("select pg_get_userbyid(relowner) from pg_class where oid='public.home_promotion_campaigns'::regclass;").output).toBe('admin_action_executor')
     expect(query("select pg_get_userbyid(relowner) from pg_class where oid='public.home_promotion_campaigns_id_seq'::regclass;").output).toBe('admin_action_executor')
     expect(query("select has_schema_privilege('admin_action_executor','cashly_runtime_api','CREATE')::text;").output).toBe('true')
@@ -2607,6 +2616,16 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-11T12:00:00Z'); reset role;").output).toBe('1')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion('2026-11-12T00:00:00Z'); reset role;").output).toBe('1')
     expect(query("set role cashly_runtime; select count(*) from cashly_runtime_api.read_active_home_promotion(null); reset role;").output).toBe('0')
+    expect(query("select count(*) from pg_proc where oid='admin_actions_api.delete_draft_home_promotion_campaign(bigint,integer,text,text)'::regprocedure and pg_get_userbyid(proowner)='admin_action_executor' and prosecdef;").output).toBe('1')
+    expect(query("select has_function_privilege('admin_readonly','admin_actions_api.delete_draft_home_promotion_campaign(bigint,integer,text,text)','EXECUTE')||'|'||has_function_privilege('admin_actions','admin_actions_api.delete_draft_home_promotion_campaign(bigint,integer,text,text)','EXECUTE')||'|'||has_function_privilege('public','admin_actions_api.delete_draft_home_promotion_campaign(bigint,integer,text,text)','EXECUTE');").output).toBe('false|true|false')
+    const deleteContent = JSON.stringify({ products: [{id:'p1'}], categories: [{key:'c1'},{key:'c2'}], tiles: [{id:'t1'}] })
+    const deleteDraft = query(`set role admin_actions; select id||'|'||version from admin_actions_api.save_home_promotion_campaign(null,null,'Typed delete target',13,true,false,null,null,$cashly_delete$${deleteContent}$cashly_delete$::jsonb,'test-actor'); reset role;`).output
+    const [deleteId, deleteVersion] = deleteDraft.split('|')
+    expect(query(`set role admin_actions; select deleted::text||'|'||reason from admin_actions_api.delete_draft_home_promotion_campaign(${deleteId},${deleteVersion},'wrong name','test-actor'); reset role;`).output).toBe('false|name_mismatch')
+    expect(query(`set role admin_actions; select deleted::text||'|'||products||'|'||categories||'|'||tiles from admin_actions_api.delete_draft_home_promotion_campaign(${deleteId},${deleteVersion},'Typed delete target','test-actor'); reset role;`).output).toBe('true|1|2|1')
+    expect(query(`select count(*) from public.home_promotion_campaigns where id=${deleteId};`).output).toBe('0')
+    expect(query(`set role admin_actions; select deleted::text||'|'||reason from admin_actions_api.delete_draft_home_promotion_campaign(${secondId},2,'Second campaign','test-actor'); reset role;`).output).toBe('false|live_campaign')
+    expect(query(`select published::text from public.home_promotion_campaigns where id=${secondId};`).output).toBe('true')
   }, 30000)
   it('preserves a pre-existing executor CREATE privilege when the 0066 ownership block runs', () => {
     const migration=readFileSync(resolve('drizzle/0066_signed_in_home_promotions.sql'),'utf8')

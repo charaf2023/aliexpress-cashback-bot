@@ -15,6 +15,8 @@ export class AdminApiError extends Error {
             ? 'The admin request was invalid.'
             : status === 422
               ? 'The admin request could not be validated.'
+            : code === 'featured_promo_fetch_failed'
+              ? 'AliExpress product fetch failed. No campaign content was changed.'
             : status === 409
               ? 'The record no longer meets the action preconditions. Current status will be reloaded.'
             : code === 'publication_blocked'

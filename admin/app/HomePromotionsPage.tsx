@@ -5,6 +5,7 @@ import { PromoImageField, imagePreview } from './PromoImageField'
 import { firstPartyPromoImage, isValidPublishedPromotionProduct, promotionProductReadinessIssues, setPromotionProductsPublished } from '../../src/promotions/model'
 import type { LocalizedPromoText, PromotionCampaignInput, PromotionCategory, PromotionCoupon, PromotionContent, PromotionProduct, PromotionTile } from '../../src/promotions/model'
 import { AdminApiError } from './api'
+import type { FeaturedPromoItem, FeaturedPromoSort } from '../../src/aliexpress/featured-promo'
 
 type ReadinessIssue = { code: string; path: string; message: string }
 type StoredCampaign = PromotionCampaignInput & { id: number; version: number; updatedAt: string; readiness: { ready: boolean; blockers: ReadinessIssue[] } }
@@ -49,7 +50,7 @@ function LocalizedFields({ value, onChange, label }: { value: LocalizedPromoText
   return <div className="promo-admin-locales"><strong>{label}</strong>{(['en','ar','fr'] as const).map(locale=><label key={locale}>{locale.toUpperCase()}<input lang={locale} dir={locale==='ar'?'rtl':'ltr'} value={value[locale]} onChange={event=>onChange({...value,[locale]:event.target.value})}/></label>)}</div>
 }
 function EditProduct({ product, change, remove, open, onOpen, number, selected, busy, onSelect, onPublish }: { product: PromotionProduct; change(value: PromotionProduct): void; remove(): void; open: boolean; onOpen(open: boolean): void; number: number; selected: boolean; busy: boolean; onSelect(): void; onPublish(): void }) {
-  const set = <K extends keyof PromotionProduct>(key: K, value: PromotionProduct[K]) => change({ ...product, [key]: value })
+  const set = <K extends keyof PromotionProduct>(key: K, value: PromotionProduct[K]) => change({ ...product, [key]: value, ...(product.source === 'aliexpress_auto' && key !== 'source' ? { source: 'manual' as const } : {}) })
   const ready = isValidPublishedPromotionProduct(product)
   const readiness = product.published && !ready ? promotionProductReadinessIssues(product)[0]?.message : null
   return <details className={`promo-admin-item promo-admin-editing${open?' is-open':''}`} open={open} onToggle={event=>onOpen(event.currentTarget.open)}><summary><input aria-label={`Select product ${product.title.en||number}`} type="checkbox" checked={selected} onClick={event=>event.stopPropagation()} onChange={onSelect}/><b className="promo-item-number">{number}</b>{product.image&&<img className="promo-item-thumb" src={imagePreview(product.image)} alt=""/>}<strong>{product.title.en || 'New product'}</strong><small className={`promo-admin-status ${product.published?'promo-status-live':'promo-status-draft'}`}>{product.published?'PUBLISHED':'DRAFT'}</small><small>{product.categoryKeys.join(', ')||'No category'}</small><small>{product.oldPriceUsd?`$${product.oldPriceUsd} → `:''}${product.newPriceUsd?`$${product.newPriceUsd}`:'Price not set'}</small><small>Order {product.sortOrder}</small>{readiness&&<small className="promo-readiness-warning" role="status">Needs attention: {readiness}</small>}<button type="button" disabled={busy} onClick={event=>{event.preventDefault();event.stopPropagation();onPublish()}}>{busy?'Saving…':product.published?'Unpublish':'Publish'}</button></summary><div className="promo-admin-fields">
@@ -85,6 +86,9 @@ export function HomePromotionsPage() {
   const [selected,setSelected]=useState<{products:string[];categories:string[];tiles:string[]}>({products:[],categories:[],tiles:[]})
   const [expanded,setExpanded]=useState<{products:string[];categories:string[];tiles:string[]}>({products:[],categories:[],tiles:[]})
   const [activeContext,setActiveContext]=useState('Campaign details')
+  const [promoFetch,setPromoFetch]=useState({promotionName:'',categoryId:'',country:'DZ',currency:'USD',language:'EN',sort:'volumeDesc' as FeaturedPromoSort,pageCount:2,pageSize:50})
+  const [fetchedPromo,setFetchedPromo]=useState<FeaturedPromoItem[]>([]),[selectedProviderItems,setSelectedProviderItems]=useState<string[]>([]),[fetchBusy,setFetchBusy]=useState(false)
+  const [deleteTarget,setDeleteTarget]=useState<StoredCampaign|null>(null),[deleteConfirmation,setDeleteConfirmation]=useState('')
   const [productSearch,setProductSearch]=useState(''),[productFilter,setProductFilter]=useState('all'),[categoryFilter,setCategoryFilter]=useState('all')
   const refresh=async(syncDraft=false,selectedId=draft.id)=>{setLoading(true);try{const result=await adminGet<{campaigns:StoredCampaign[]}>('/api/admin/home-promotions');setCampaigns(result.campaigns);if(syncDraft&&selectedId){const current=result.campaigns.find(item=>item.id===selectedId);if(current)setDraft({...current,expectedVersion:current.version})}}catch{setMessage('Promotions are temporarily unavailable.')}finally{setLoading(false)}}
   useEffect(()=>{void refresh()},[])
@@ -135,6 +139,42 @@ export function HomePromotionsPage() {
       await refresh(true)
     }
     finally { setBusy(false) }
+  }
+  const fetchProviderPromos=async()=>{
+    setFetchBusy(true);setMessage('');setFetchedPromo([]);setSelectedProviderItems([])
+    try{
+      const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
+      const result=await adminPost<{items:FeaturedPromoItem[];pagesFetched:number}>('/api/admin/actions/home-promotions/featured-promo/fetch',promoFetch,csrf.csrfToken)
+      setFetchedPromo(result.items);setMessage(`Fetched ${result.items.length} products from ${result.pagesFetched} page(s). Nothing has been imported yet.`)
+    }catch(error){setMessage(error instanceof Error?error.message:'AliExpress promo fetch failed. No campaign content was changed.')}
+    finally{setFetchBusy(false)}
+  }
+  const importProviderPromos=async(items:FeaturedPromoItem[])=>{
+    if(!draft.id){setMessage('Select and save a campaign before importing products.');return}
+    if(dirty){setMessage('Save campaign changes before importing provider products.');return}
+    if(items.length<1||items.length>30){setMessage('Select between 1 and 30 products for this campaign.');return}
+    setBusy(true);setMessage('')
+    try{
+      const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
+      const result=await adminPost<{importedNew:number;updated:number;unchanged:number;rejected:Array<{providerProductId:string;reason:string}>;cacheNote:string;cacheInvalidated:boolean}>(`/api/admin/actions/home-promotions/${draft.id}/featured-promo/import`,{expectedVersion:draft.expectedVersion,items},csrf.csrfToken)
+      const rejectionDetails=result.rejected.map(item=>`${item.providerProductId}: ${item.reason}`).join('; ')
+      setMessage(`Fetched ${fetchedPromo.length} · Selected ${items.length} · Imported new ${result.importedNew} · Updated ${result.updated} · Unchanged ${result.unchanged} · Rejected/needs attention ${result.rejected.length}${rejectionDetails?`: ${rejectionDetails}`:''}. ${result.cacheNote}`)
+      setSelectedProviderItems([]);await refresh(true,draft.id)
+    }catch(error){setMessage(error instanceof Error?error.message:'AliExpress products could not be imported. Refresh and try again.')}
+    finally{setBusy(false)}
+  }
+  const deleteCampaign=async()=>{
+    if(!deleteTarget||deleteConfirmation!==deleteTarget.campaignName)return
+    setBusy(true);setMessage('')
+    try{
+      const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
+      await adminPost(`/api/admin/actions/home-promotions/${deleteTarget.id}/delete`,{expectedVersion:deleteTarget.version,confirmationName:deleteConfirmation},csrf.csrfToken)
+      const remaining=campaigns.filter(item=>item.id!==deleteTarget.id)
+      setCampaigns(remaining)
+      if(draft.id===deleteTarget.id){const next=remaining[0];setDraft(next?{...next,expectedVersion:next.version}:blankCampaign())}
+      setDeleteTarget(null);setDeleteConfirmation('');setMessage('Campaign deleted. Its database-owned campaign content was removed; referenced R2 media was retained.')
+    }catch(error){setMessage(error instanceof Error?error.message:'Campaign deletion failed. It remains unchanged.')}
+    finally{setBusy(false)}
   }
   const sectionItems=(section:'products'|'categories'|'tiles')=>draft.content[section]
   const toggleSelected=(section:'products'|'categories'|'tiles',id:string)=>setSelected(value=>({...value,[section]:value[section].includes(id)?value[section].filter(item=>item!==id):[...value[section],id]}))
@@ -196,6 +236,10 @@ export function HomePromotionsPage() {
   }
   const hero=draft.content.hero
   const selectedCampaign=campaigns.find(item=>item.id===draft.id)
+  const availableProductSlots=Math.max(0,30-draft.content.products.length)
+  const autoProviderIds=new Set(draft.content.products.filter(product=>product.source==='aliexpress_auto').map(product=>product.providerProductId))
+  const selectedNewCount=fetchedPromo.filter(item=>selectedProviderItems.includes(item.providerProductId)&&!autoProviderIds.has(item.providerProductId)).length
+  const allNewCount=fetchedPromo.filter(item=>!autoProviderIds.has(item.providerProductId)).length
   const readiness=selectedCampaign?.readiness ?? { ready: false, blockers: [] as ReadinessIssue[] }
   return <div className="promo-admin"><div className="promo-sticky-context" role="status"><span><b>{draft.campaignName||'New campaign'}</b> · {draft.published?'LIVE':'DRAFT'} · {activeContext}{selected.products.length+selected.categories.length+selected.tiles.length?` · ${selected.products.length+selected.categories.length+selected.tiles.length} selected`:''}</span><span>{dirty?'Unsaved changes':'All changes saved'}</span><button type="button" disabled={!dirty||busy} onClick={event=>{const form=event.currentTarget.closest('.promo-admin')?.querySelector('form');if(form)void save({preventDefault:()=>{}} as React.FormEvent)}}>Save changes</button></div><header><h1>Homepage Promotions</h1><p>Curate the signed-in customer Home. Draft items stay private until Published and their campaign is LIVE.</p></header>
     {message&&<p role="status">{message}</p>}
@@ -206,6 +250,7 @@ export function HomePromotionsPage() {
       </button>
       {!campaign.readiness.ready&&<details className="promo-readiness-details"><summary>View issues</summary><ul>{campaign.readiness.blockers.map(issue=><li key={`${issue.path}:${issue.code}`}>{issue.message}</li>)}</ul></details>}
       <button type="button" disabled={busy||dirty} onClick={()=>void preview(campaign.id)}>Preview</button>
+      <button type="button" disabled={busy||dirty||campaign.published} title={campaign.published?'This campaign is LIVE. Unpublish it before deleting.':'Delete this draft campaign'} onClick={()=>{setDeleteTarget(campaign);setDeleteConfirmation('')}}>Delete campaign</button>
     </article>)}</div>}
       <button type="button" onClick={()=>{if(dirty&&!window.confirm('Discard unsaved changes and create a campaign?'))return;setDraft(blankCampaign());setMessage('')}}>Create campaign</button></section>
     <form onSubmit={event=>void save(event)}><datalist id="promo-assets">{['/assets/cashly-1111-hero.webp','/assets/cashly-promo-coupons.webp','/assets/cashly-promo-cashback.webp','/assets/cashly-promo-shopping.webp','/assets/cashly-mascot-medium.webp','/assets/cashly-mark.svg'].map(path=><option key={path} value={path}/>)}</datalist><section><h2>{draft.id?'Edit campaign':'New campaign'}</h2><div className="promo-admin-fields">
@@ -223,6 +268,23 @@ export function HomePromotionsPage() {
       <div className="promo-bulk-toolbar" aria-label="Campaign content actions"><button type="button" onClick={publishReadyContent}>Publish all ready content</button><button type="button" onClick={unpublishAllContent}>Unpublish all content</button></div>
       <label><input type="checkbox" checked={hero.autoplay} onChange={event=>setContent('hero',{...hero,autoplay:event.target.checked})}/> Carousel autoplay</label>
     </div></section>
+    <section aria-labelledby="featured-promo-import-heading">
+      <h2 id="featured-promo-import-heading">AliExpress Promo Import</h2>
+      <p>Fetch is read-only. Products are not added until you explicitly import them into the selected campaign.</p>
+      <p><strong>Import into:</strong> {draft.id?draft.campaignName:'Select a campaign first.'} {draft.published?'· LIVE':'· DRAFT'}</p>
+      <div className="promo-admin-fields">
+        <label>Promotion name<input maxLength={100} value={promoFetch.promotionName} onChange={event=>setPromoFetch({...promoFetch,promotionName:event.target.value})}/></label>
+        <label>Category ID (optional)<input inputMode="numeric" value={promoFetch.categoryId} onChange={event=>setPromoFetch({...promoFetch,categoryId:event.target.value})}/></label>
+        <label>Country<input maxLength={2} value={promoFetch.country} onChange={event=>setPromoFetch({...promoFetch,country:event.target.value.toUpperCase()})}/></label>
+        <label>Currency<select value={promoFetch.currency} onChange={event=>setPromoFetch({...promoFetch,currency:event.target.value})}>{['USD','EUR','GBP','CAD','AUD','JPY','INR'].map(value=><option key={value}>{value}</option>)}</select></label>
+        <label>Language<select value={promoFetch.language} onChange={event=>setPromoFetch({...promoFetch,language:event.target.value})}>{['EN','AR','FR'].map(value=><option key={value}>{value}</option>)}</select></label>
+        <label>Sort<select value={promoFetch.sort} onChange={event=>setPromoFetch({...promoFetch,sort:event.target.value as FeaturedPromoSort})}>{['volumeDesc','volumeAsc','discountDesc','discountAsc','priceAsc','priceDesc','ratingDesc','ratingAsc','commissionDesc','commissionAsc'].map(value=><option key={value}>{value}</option>)}</select></label>
+        <label>Pages (1–10)<input type="number" min="1" max="10" value={promoFetch.pageCount} onChange={event=>setPromoFetch({...promoFetch,pageCount:Number(event.target.value)})}/></label>
+        <label>Products per page (max 50)<input type="number" min="1" max="50" value={promoFetch.pageSize} onChange={event=>setPromoFetch({...promoFetch,pageSize:Number(event.target.value)})}/></label>
+      </div>
+      <button type="button" disabled={fetchBusy||busy||dirty} onClick={()=>void fetchProviderPromos()}>{fetchBusy?'Fetching…':'Fetch AliExpress products'}</button>
+      {fetchedPromo.length>0&&<><p>{fetchedPromo.length} fetched · {selectedProviderItems.length} selected · {availableProductSlots} of 30 product slots remaining in the current campaign. Updates to existing AliExpress records do not use a new slot.</p><div className="promo-admin-provider-results"><table><thead><tr><th>Select</th><th>Product</th><th>Sale</th><th>Original</th><th>Rating / volume</th><th>Category</th><th>Destination</th><th>Provider ID</th></tr></thead><tbody>{fetchedPromo.map(item=><tr key={item.providerProductId}><td><input aria-label={`Select provider product ${item.providerProductId}`} type="checkbox" checked={selectedProviderItems.includes(item.providerProductId)} onChange={event=>setSelectedProviderItems(current=>event.target.checked?[...current,item.providerProductId]:current.filter(id=>id!==item.providerProductId))}/></td><td>{item.image&&<img src={item.image} alt="" width="48" height="48" loading="lazy"/>} {item.title}</td><td>{item.priceCurrency} {item.salePrice}</td><td>{item.originalPriceUsd?`${item.priceCurrency} ${item.originalPriceUsd}`:'—'}</td><td>{item.rating??'—'} / {item.volume??'—'}</td><td>{item.categoryId??'—'}</td><td><a href={item.destinationUrl} target="_blank" rel="noreferrer">Open AliExpress</a></td><td>{item.providerProductId}</td></tr>)}</tbody></table></div><div className="promo-bulk-toolbar"><button type="button" disabled={!draft.id||dirty||busy||!selectedProviderItems.length||selectedNewCount>availableProductSlots} onClick={()=>void importProviderPromos(fetchedPromo.filter(item=>selectedProviderItems.includes(item.providerProductId)))}>Import selected ({selectedProviderItems.length})</button><button type="button" disabled={!draft.id||dirty||busy||!fetchedPromo.length||allNewCount>availableProductSlots} onClick={()=>void importProviderPromos(fetchedPromo)}>Import all ({fetchedPromo.length})</button><button type="button" onClick={()=>setSelectedProviderItems(fetchedPromo.map(item=>item.providerProductId))}>Select all</button><button type="button" onClick={()=>setSelectedProviderItems([])}>Clear selection</button></div>{allNewCount>availableProductSlots&&<p role="status">This campaign can store at most 30 products. Select up to {availableProductSlots} new products, or delete existing Draft campaign products first.</p>}</>}
+    </section>
     <section onFocusCapture={()=>setActiveContext('Products')}>
       <h2>Featured products</h2>
       {itemToolbar('products','Products',()=>setContent('products',[...draft.content.products,blankProduct()]))}
@@ -245,5 +307,6 @@ export function HomePromotionsPage() {
     <button type="submit" disabled={busy}>{busy?'Saving…':dirty?'Save changes':'Save campaign'}</button></form>
     <div className="promo-campaign-actions"><button type="button" disabled={!draft.id||busy||dirty} onClick={()=>void preview()}>Preview</button>{draft.id&&<button type="button" className={draft.published?'promo-unpublish-button':'promo-publish-button'} disabled={busy||dirty} onClick={()=>{setServerBlockers([]);setPublishIntent(!draft.published)}}>{draft.published?'Unpublish campaign':'Publish campaign'}</button>}{dirty&&<span role="status">Unsaved changes · Save before Preview or campaign publication.</span>}</div>
     {publishIntent!==null&&<div className="promo-confirm-backdrop"><section className="promo-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="promo-confirm-title" aria-describedby="promo-confirm-description"><h2 id="promo-confirm-title">{publishIntent?'Publish this campaign?':'Unpublish this campaign?'}</h2><p id="promo-confirm-description">{publishIntent?`This will make ${draft.campaignName} the only LIVE campaign and move any current LIVE campaign to DRAFT. Draft items remain hidden.`:'Customers will see the normal fallback. Campaign content and child Published/Draft states remain stored.'}</p><dl><div><dt>Campaign</dt><dd>{draft.campaignName}</dd></div><div><dt>Published products</dt><dd>{draft.content.products.filter(product=>product.published).length}</dd></div><div><dt>Customer-ready products</dt><dd>{draft.content.products.filter(product=>product.published&&isValidPublishedPromotionProduct(product)).length}</dd></div><div><dt>Published categories</dt><dd>{draft.content.categories.filter(item=>item.enabled).length}</dd></div><div><dt>Published promotional tiles</dt><dd>{draft.content.tiles.filter(item=>item.enabled).length}</dd></div><div><dt>Hero banner</dt><dd>{draft.content.hero.backgroundImage?'Configured':'Not configured'}</dd></div></dl>{publishIntent&&(!readiness.ready||serverBlockers.length>0)&&<div className="promo-readiness-details" role="alert"><strong>{serverBlockers.length?serverBlockers.length:readiness.blockers.length} issues must be fixed</strong><ul>{(serverBlockers.length?serverBlockers:readiness.blockers).map(issue=><li key={`${issue.path}:${issue.code}`}>{issue.message}</li>)}</ul></div>}<div><button type="button" disabled={busy} onClick={()=>{setPublishIntent(null);setServerBlockers([])}}>Cancel</button><button type="button" disabled={busy||Boolean(publishIntent&&(!readiness.ready||serverBlockers.length>0))} onClick={()=>void publish()}>{busy?'Working...':publishIntent?'Publish':'Unpublish'}</button></div></section></div>}
+    {deleteTarget&&<div className="promo-confirm-backdrop"><section className="promo-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-promo-title"><h2 id="delete-promo-title">Delete campaign “{deleteTarget.campaignName}”?</h2><p>This will permanently delete {deleteTarget.content.products.length} products, {deleteTarget.content.categories.length} categories, {deleteTarget.content.tiles.length} promotional tiles, and its hero configuration. R2 media objects will not be deleted.</p><p>This cannot be undone. Type the exact campaign name to confirm.</p><label>Campaign name<input autoComplete="off" value={deleteConfirmation} onChange={event=>setDeleteConfirmation(event.target.value)}/></label><div><button type="button" disabled={busy} onClick={()=>{setDeleteTarget(null);setDeleteConfirmation('')}}>Cancel</button><button type="button" className="promo-admin-remove" disabled={busy||deleteConfirmation!==deleteTarget.campaignName} onClick={()=>void deleteCampaign()}>{busy?'Deleting…':'Delete permanently'}</button></div></section></div>}
   </div>
 }

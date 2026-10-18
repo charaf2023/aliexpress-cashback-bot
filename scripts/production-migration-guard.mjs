@@ -5,9 +5,9 @@ import { spawn } from 'node:child_process'
 import { neon } from '@neondatabase/serverless'
 
 export const EXPECTED_PRODUCTION_MIGRATION_BEFORE = 68
-export const EXPECTED_REPOSITORY_MIGRATION_COUNT = 68
-export const EXPECTED_PENDING_MIGRATION_TAG = null
-export const EXPECTED_PENDING_MIGRATION = null
+export const EXPECTED_REPOSITORY_MIGRATION_COUNT = 69
+export const EXPECTED_PENDING_MIGRATION_TAG = '0069_safe_draft_promotion_delete'
+export const EXPECTED_PENDING_MIGRATION = '0069_safe_draft_promotion_delete.sql'
 
 function blocked(category) {
   return new Error(`production_migration_blocked=${category}`)

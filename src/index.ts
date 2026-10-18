@@ -78,6 +78,8 @@ import { isUnexpectedServerError, safeRouteCategory } from './observability/runt
 import { captureWebAcquisitionHttp, appendAcquisitionCookie, captureWebAcquisitionRequest } from './acquisition/http'
 import type { AcquisitionEnv } from './acquisition/service'
 import { getPromoMedia } from './promotions/media'
+import { invalidateCustomerPromotionCaches } from './promotions/read-service'
+import { fetchFeaturedPromoProducts, type FeaturedPromoInput, type FeaturedPromoFetchResult } from './aliexpress/featured-promo'
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 export { FeatureControlCoordinator } from './feature-controls/coordinator'
@@ -420,6 +422,14 @@ async function executeScheduledOrderSync(
 }
 
 export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
+  async invalidatePromotionCaches(): Promise<{ home: boolean; deals: boolean }> {
+    return invalidateCustomerPromotionCaches()
+  }
+
+  async fetchFeaturedPromoProducts(input: FeaturedPromoInput): Promise<FeaturedPromoFetchResult> {
+    return fetchFeaturedPromoProducts(input, this.env)
+  }
+
   async fetchAliExpressOrderById(orderId: string): Promise<AffiliateOrderGetResponse> {
     if (!/^\d{10,30}$/.test(orderId)) throw new Error('Invalid parent order identifier.')
     if (!(await checkFeatureControl('SINGLE_ORDER_RECHECK', this.env, 'admin_order_recheck')).enabled) {

@@ -43,6 +43,14 @@ export interface PromotionProduct {
   ctaText?: LocalizedPromoText | null
   merchantTag?: string | null
   coupons: PromotionCoupon[]
+  /** Internal ownership fields; deliberately omitted by public presentation mappers. */
+  source?: 'manual' | 'aliexpress_auto'
+  providerProductId?: string | null
+  providerPromotionName?: string | null
+  providerRank?: number | null
+  providerLastSyncedAt?: string | null
+  providerRating?: string | null
+  providerVolume?: number | null
 }
 
 export interface PromotionReadinessIssue {
@@ -126,11 +134,19 @@ export function validPromoSchedule(start: string | null, end: string | null): bo
 
 export function firstPartyPromoImage(value: unknown): string | null | undefined {
   if (value === null) return null
-  if (typeof value !== 'string' || value.length > 200) return undefined
+  if (typeof value !== 'string' || value.length > 2048) return undefined
   const builtIn = /^\/assets\/[A-Za-z0-9_./-]+\.(?:png|webp|svg)$/.test(value)
-    && !value.includes('..') && !value.includes('//')
+    && value.length <= 200 && !value.includes('..') && !value.includes('//')
   const uploaded = /^\/media\/promotions\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(?:jpg|png|webp)$/.test(value)
-  if (!builtIn && !uploaded) return undefined
+  let approvedProviderImage = false
+  if (/^https:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value)
+      approvedProviderImage = parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'ae01.alicdn.com'
+        && !parsed.username && !parsed.password && !parsed.port && value.length <= 2048
+    } catch { /* invalid provider URL */ }
+  }
+  if (!builtIn && !uploaded && !approvedProviderImage) return undefined
   return value
 }
 
@@ -195,11 +211,25 @@ function parseProduct(value: unknown): PromotionProduct | null {
   const benefitLabel = item.benefitLabel == null ? null : localized(item.benefitLabel, 80)
   const ctaText = item.ctaText == null ? null : localized(item.ctaText, 60, true)
   const merchantTag = item.merchantTag == null ? null : text(item.merchantTag, 40)
+  const source = item.source === undefined ? 'manual' : item.source
+  const providerProductId = item.providerProductId == null ? null : text(item.providerProductId, 80)
+  const providerPromotionName = item.providerPromotionName == null ? null : text(item.providerPromotionName, 100)
+  const providerRank = item.providerRank == null ? null : item.providerRank
+  const providerLastSyncedAt = item.providerLastSyncedAt == null ? null : parseUtcInstant(item.providerLastSyncedAt)
+  const providerRating = item.providerRating == null ? null : text(item.providerRating, 20)
+  const providerVolume = item.providerVolume == null ? null : item.providerVolume
   const categoryKeys = item.categoryKeys, coupons = item.coupons
   if (!id || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id)
     || badge === null && item.badge !== null || badge !== null && /[%٪]/.test(badge)
     || item.benefitLabel != null && !benefitLabel
     || item.ctaText != null && !ctaText || item.merchantTag != null && merchantTag === null
+    || source !== 'manual' && source !== 'aliexpress_auto'
+    || item.providerProductId != null && (!providerProductId || !/^[A-Za-z0-9_-]{1,80}$/.test(providerProductId))
+    || item.providerPromotionName != null && providerPromotionName === null
+    || providerRank !== null && (!Number.isSafeInteger(providerRank) || Number(providerRank) < 1 || Number(providerRank) > 500)
+    || item.providerLastSyncedAt != null && providerLastSyncedAt === undefined
+    || item.providerRating != null && providerRating === null
+    || providerVolume !== null && (!Number.isSafeInteger(providerVolume) || Number(providerVolume) < 0)
     || benefitLabel !== null && Object.values(benefitLabel).some(value => /[%٪]/.test(value))
     || !bool(item.published) || !order(item.sortOrder)
     || !Array.isArray(categoryKeys) || categoryKeys.length > 8 || categoryKeys.some((key) => typeof key !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(key))
@@ -210,7 +240,9 @@ function parseProduct(value: unknown): PromotionProduct | null {
     aliExpressProductUrl: productUrl,
     badge, benefitLabel, ctaText, merchantTag,
     categoryKeys, coupons: parsedCoupons.slice(0, 3),
-    published: item.published as boolean, sortOrder: item.sortOrder as number }
+    published: item.published as boolean, sortOrder: item.sortOrder as number, source,
+    providerProductId, providerPromotionName, providerRank: providerRank as number | null,
+    providerLastSyncedAt: providerLastSyncedAt as string | null, providerRating, providerVolume: providerVolume as number | null }
 }
 
 function parseCategory(value: unknown): PromotionCategory | null {
@@ -295,7 +327,8 @@ export function parsePromotionCampaignInput(value: unknown): PromotionCampaignIn
 
 function presentationContent(content: PromotionContent, at: string, includeDrafts: boolean) {
   const products = content.products.filter((product) => includeDrafts || product.published && isValidPublishedPromotionProduct(product))
-    .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
+    .sort((a, b) => (a.source === 'aliexpress_auto' ? 1 : 0) - (b.source === 'aliexpress_auto' ? 1 : 0)
+      || a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
     .map((product) => ({ title: product.title, description: product.description, image: product.image,
       oldPriceUsd: product.oldPriceUsd, newPriceUsd: product.newPriceUsd, aliExpressProductUrl: product.aliExpressProductUrl,
       badge: product.badge,

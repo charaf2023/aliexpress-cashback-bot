@@ -4,7 +4,7 @@ import { firstPartyPromoImage } from '../../src/promotions/model'
 import type { PromoMediaKind } from '../../src/promotions/media'
 
 export function imagePreview(path: string): string {
-  return path.startsWith('/media/promotions/')
+  return path.startsWith('https://') ? path : path.startsWith('/media/promotions/')
     ? path.replace('/media/promotions/', '/api/admin/promotion-media/')
     : `https://cash-ly.com${path}`
 }

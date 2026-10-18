@@ -59,7 +59,7 @@ describe('Phase 3C.9 exact split withdrawal foundation',()=>{
     expect(migration).toContain('REVOKE ALL ON FUNCTION')
     expect(migration).toContain('TO admin_actions')
     expect(worker).toContain("hasCapability(actor, 'withdrawal_method_manage')")
-    expect(worker).not.toContain('/delete')
+    expect(worker).not.toMatch(/app\.post\(['"][^'"]*withdrawals[^'"]*\/delete/)
   })
 
   it('keeps guarded method-specific paid actions plus one generic allocation-failure action',()=>{

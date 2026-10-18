@@ -4,17 +4,20 @@ import { describe, expect, it } from 'vitest'
 const migration = readFileSync('drizzle/0066_signed_in_home_promotions.sql', 'utf8')
 const singleLiveMigration = readFileSync('drizzle/0067_single_live_home_promotion.sql', 'utf8')
 const publicationVisibilityMigration = readFileSync('drizzle/0068_promotion_publication_visibility.sql', 'utf8')
+const safeDeleteMigration = readFileSync('drizzle/0069_safe_draft_promotion_delete.sql', 'utf8')
 describe('signed-in Home migration 0066', () => {
   it('is the only 0066 migration and preserves prior migration identities', () => {
     expect(readdirSync('drizzle').filter(name => name.startsWith('0066_'))).toEqual(['0066_signed_in_home_promotions.sql'])
     const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as { entries: Array<{ idx: number; tag: string }> }
-    expect(journal.entries).toHaveLength(68)
+    expect(journal.entries).toHaveLength(69)
     expect(journal.entries[64]).toMatchObject({ idx: 64, tag: '0065_channel_funnel_analytics' })
     expect(journal.entries[65]).toMatchObject({ idx: 65, tag: '0066_signed_in_home_promotions' })
     expect(journal.entries[66]).toMatchObject({ idx: 66, tag: '0067_single_live_home_promotion' })
     expect(journal.entries[67]).toMatchObject({ idx: 67, tag: '0068_promotion_publication_visibility' })
+    expect(journal.entries[68]).toMatchObject({ idx: 68, tag: '0069_safe_draft_promotion_delete' })
     expect(readdirSync('drizzle').filter(name => name.startsWith('0067_'))).toEqual(['0067_single_live_home_promotion.sql'])
     expect(readdirSync('drizzle').filter(name => name.startsWith('0068_'))).toEqual(['0068_promotion_publication_visibility.sql'])
+    expect(readdirSync('drizzle').filter(name => name.startsWith('0069_'))).toEqual(['0069_safe_draft_promotion_delete.sql'])
   })
   it('keeps content private by default, with narrow read and mutation functions', () => {
     expect(migration).toContain('CREATE TABLE public.home_promotion_campaigns')
@@ -44,5 +47,15 @@ describe('signed-in Home migration 0066', () => {
     expect(publicationVisibilityMigration).toContain('p_at IS NOT NULL AND c.published')
     expect(publicationVisibilityMigration).not.toMatch(/c\.enabled|starts_at|ends_at|DROP\s/i)
     expect(publicationVisibilityMigration).toContain('RESET ROLE')
+  })
+  it('deletes only a confirmed Draft campaign and leaves shared R2 media alone', () => {
+    expect(safeDeleteMigration).toContain('SECURITY DEFINER SET search_path = pg_catalog, public')
+    expect(safeDeleteMigration).toContain('FOR UPDATE')
+    expect(safeDeleteMigration).toContain('current_row.published')
+    expect(safeDeleteMigration).toContain('current_row.campaign_name <> p_confirmation_name')
+    expect(safeDeleteMigration).toContain('current_row.version <> p_expected_version')
+    expect(safeDeleteMigration).toContain('TO admin_actions')
+    expect(safeDeleteMigration).toMatch(/REVOKE ALL ON FUNCTION .* FROM PUBLIC, admin_readonly, cashly_runtime, bot_replacement_actions, neondb_owner/s)
+    expect(safeDeleteMigration).not.toMatch(/DROP\s+(?:TABLE|OBJECT)|PROMO_MEDIA|r2|DELETE FROM public\.(?:users|cashback_items|withdrawal_requests)/i)
   })
 })

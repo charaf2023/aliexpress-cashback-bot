@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({
 }))
 vi.mock('../../src/db/client', () => ({ createDatabase: () => ({ execute: async () => ({ rows: state.campaign ? [state.campaign] : [] }) }) }))
 vi.mock('./action-db', () => ({ createActionDatabase: () => ({ execute: state.saveExecute }) }))
-import { listHomePromotions, safePromotionRow, saveHomePromotion, setHomePromotionPublished } from './home-promotions'
+import { importAliExpressPromotionProducts, listHomePromotions, safePromotionRow, saveHomePromotion, setHomePromotionPublished } from './home-promotions'
 import { parsePromotionCampaignInput, parsePromotionContent } from '../../src/promotions/model'
 import { promoMediaContentType, promoMediaObjectKey } from '../../src/promotions/media'
 
@@ -149,5 +149,50 @@ describe('Home Promotions publication validation', () => {
     const result = await setHomePromotionPublished(7, true, 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
     expect(result).toMatchObject({ ok: true, version: 2, published: true })
     expect(state.saveExecute).toHaveBeenCalledOnce()
+  })
+
+  it('upserts provider identity without overwriting manual products and keeps campaign publication unchanged', async () => {
+    const manual = product('manual-watch', { title: { ...local, en: 'Owner watch' }, source: 'manual', providerProductId: '1234567890' })
+    state.campaign = stored({ content: { ...content(), products: [manual] } })
+    const providerItem = {
+      providerProductId: '1234567890', title: 'Provider watch', image: 'https://ae01.alicdn.com/kf/watch.jpg',
+      salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90',
+      destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=exact', rating: '4.8', volume: 90,
+      categoryId: '4', couponCode: null, promotionName: '11.11', providerRank: 1,
+    }
+    const protectedResult = await importAliExpressPromotionProducts(7, 1, [providerItem], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    expect(protectedResult).toMatchObject({ ok: true, importedNew: 0, updated: 0, unchanged: 1, version: 1 })
+    expect(state.saveExecute).not.toHaveBeenCalled()
+
+    state.campaign = stored({ content: { ...content(), products: [] } })
+    const imported = await importAliExpressPromotionProducts(7, 1, [providerItem], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    expect(imported).toMatchObject({ ok: true, importedNew: 1, updated: 0, unchanged: 0, version: 2 })
+    const query = state.saveExecute.mock.calls.at(-1)?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const serialized = new PgDialect().sqlToQuery(query).params.find((value): value is string => typeof value === 'string' && value.includes('providerProductId'))
+    const saved = JSON.parse(serialized!).products[0]
+    expect(saved).toMatchObject({ id: 'ae-1234567890', source: 'aliexpress_auto', providerProductId: '1234567890', providerRating: '4.8', providerVolume: 90, published: true, aliExpressProductUrl: providerItem.destinationUrl, image: providerItem.image })
+    expect(saved.coupons).toEqual([])
+    expect(state.saveExecute).toHaveBeenCalledOnce()
+  })
+
+  it('does not rewrite an unchanged provider product on a later manual import', async () => {
+    state.campaign = stored({ content: { ...content(), products: [] } })
+    const providerItem = {
+      providerProductId: '9876543210', title: 'Provider keyboard', image: 'https://ae01.alicdn.com/kf/keyboard.jpg',
+      salePrice: '19.90', priceCurrency: 'USD', originalPriceUsd: '29.90',
+      destinationUrl: 'https://s.click.aliexpress.com/e/_keyboard?aff=exact', rating: '4.7', volume: 75,
+      categoryId: '4', couponCode: 'PROMO', promotionName: '11.11', providerRank: 2,
+    }
+    await importAliExpressPromotionProducts(7, 1, [providerItem], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    const query = state.saveExecute.mock.calls.at(-1)?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const serialized = new PgDialect().sqlToQuery(query).params.find((value): value is string => typeof value === 'string' && value.includes('providerProductId'))
+    const savedProduct = JSON.parse(serialized!).products[0]
+    state.campaign = stored({ version: 2, content: { ...content(), products: [savedProduct] } })
+    state.saveExecute.mockClear()
+
+    const repeated = await importAliExpressPromotionProducts(7, 2, [providerItem], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+
+    expect(repeated).toMatchObject({ ok: true, importedNew: 0, updated: 0, unchanged: 1, version: 2 })
+    expect(state.saveExecute).not.toHaveBeenCalled()
   })
 })

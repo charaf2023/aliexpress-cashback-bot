@@ -31,7 +31,9 @@ import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminS
 import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketViewed}from'./server/read-state'
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
-import { listHomePromotions, parsePromotionCampaignInput, readHomePromotionPreview, saveHomePromotion, setHomePromotionPublished } from './server/home-promotions'
+import { deleteDraftHomePromotion, importAliExpressPromotionProducts, listHomePromotions, parsePromotionCampaignInput, readHomePromotionPreview, saveHomePromotion, setHomePromotionPublished } from './server/home-promotions'
+import { parseFeaturedPromoInput, parseFeaturedPromoItems, type FeaturedPromoFetchResult, type FeaturedPromoInput } from '../src/aliexpress/featured-promo'
+import { AliExpressClientError } from '../src/aliexpress/client'
 import { getPromoMedia, uploadPromoMedia } from '../src/promotions/media'
 import type { FeatureControlId } from '../src/feature-controls/registry'
 import { parseFinancialReconciliationPageInput } from './server/financial-reconciliation-query'
@@ -70,6 +72,8 @@ import {
 } from './server/read-service'
 
 interface MainWorkerSyncBinding {
+  invalidatePromotionCaches?(): Promise<{ home: boolean; deals: boolean }>
+  fetchFeaturedPromoProducts?(input: FeaturedPromoInput): Promise<FeaturedPromoFetchResult>
   fetchAliExpressOrderById(orderId: string): Promise<import('../src/aliexpress/affiliate-orders').AffiliateOrderGetResponse>
   syncNow(): Promise<{
     status:'completed'|'already_running'|'failed'|'disabled'
@@ -216,7 +220,7 @@ export function createAdminApp(
   const app: AdminApp = new Hono()
   app.use('*', async (c, next) => {
     await next()
-    c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cash-ly.com data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://cash-ly.com`)
+    c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cash-ly.com https://ae01.alicdn.com data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://cash-ly.com`)
     c.header('X-Content-Type-Options', 'nosniff')
     c.header('Referrer-Policy', 'no-referrer')
     c.header('X-Frame-Options', 'DENY')
@@ -353,6 +357,81 @@ export function createAdminApp(
       console.error(JSON.stringify({ event: 'promotion_publication_failed', campaign_id: id, reason: 'database_or_runtime_failure' }))
       return c.json({ error: 'publication_failed', message: 'The publication could not be saved. No campaign state was changed; refresh and try again.' }, 503)
     }
+  })
+  app.post('/api/admin/actions/home-promotions/featured-promo/fetch', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'promotions_manage') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const bounded = await readBoundedBody(c.req.raw, 8 * 1024).catch(() => null)
+    if (!bounded) return c.json({ error: 'invalid_request' }, 400)
+    if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
+    const input = parseFeaturedPromoInput(parseJsonObject(bounded.bytes))
+    if (!input) return c.json({ error: 'invalid_request' }, 400)
+    try {
+      const fetchProvider = c.env.MAIN_WORKER.fetchFeaturedPromoProducts
+      if (!fetchProvider) return c.json({ error: 'provider_unavailable', message: 'The Main Worker provider integration is unavailable. No campaign data was changed.' }, 503)
+      const result = await fetchProvider.call(c.env.MAIN_WORKER, input)
+      c.header('Cache-Control', 'private, no-store')
+      return c.json(result)
+    } catch (error) {
+      const code = error instanceof AliExpressClientError ? error.kind : 'provider_error'
+      const message = code === 'rate_limited' ? 'AliExpress rate limit reached. Wait before fetching again.'
+        : code === 'timeout' ? 'AliExpress did not respond in time. No campaign data was changed.'
+          : code === 'coordinator_unavailable' ? 'AliExpress coordination is unavailable. No campaign data was changed.'
+            : 'AliExpress could not return promotion products. Check the filter and provider configuration.'
+      return c.json({ error: 'featured_promo_fetch_failed', code, message }, 502)
+    }
+  })
+  app.post('/api/admin/actions/home-promotions/:id/featured-promo/import', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'promotions_manage') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const id = positiveId(c.req.param('id'))
+    if (id === null) return c.json({ error: 'invalid_request' }, 400)
+    const bounded = await readBoundedBody(c.req.raw, 100 * 1024).catch(() => null)
+    if (!bounded) return c.json({ error: 'invalid_request' }, 400)
+    if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
+    const body = parseJsonObject(bounded.bytes)
+    if (!body || Object.keys(body).some(key => !['expectedVersion','items'].includes(key))
+      || !Number.isSafeInteger(body.expectedVersion) || Number(body.expectedVersion) < 1) return c.json({ error: 'invalid_request' }, 400)
+    const items = parseFeaturedPromoItems(body.items)
+    if (!items || items.length < 1 || items.length > 30) return c.json({ error: 'invalid_request', message: 'Select between 1 and 30 products for this campaign.' }, 400)
+    try {
+      const result = await importAliExpressPromotionProducts(id, Number(body.expectedVersion), items, actor.subject, c.env)
+      if (!result.ok) return c.json({ error: result.reason }, result.reason === 'not_found' ? 404 : 409)
+      let cacheInvalidated = false
+      if (result.campaignLive && (result.importedNew > 0 || result.updated > 0)) {
+        try {
+          const cleared = await c.env.MAIN_WORKER.invalidatePromotionCaches?.()
+          cacheInvalidated = cleared?.deals === true
+        } catch { /* shared cache TTL remains the fallback */ }
+      }
+      return c.json({ ...result, cacheInvalidated, cacheNote: cacheInvalidated ? 'Shared campaign/deals cache invalidation requested.' : 'Existing shared cache expires within 5 minutes.' })
+    } catch {
+      return c.json({ error: 'promotion_import_failed', message: 'Products could not be imported. Refresh the campaign and try again.' }, 503)
+    }
+  })
+  app.post('/api/admin/actions/home-promotions/:id/delete', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'promotions_manage') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const id = positiveId(c.req.param('id'))
+    if (id === null) return c.json({ error: 'invalid_request' }, 400)
+    const bounded = await readBoundedBody(c.req.raw, 4 * 1024).catch(() => null)
+    if (!bounded) return c.json({ error: 'invalid_request' }, 400)
+    if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
+    const body = parseJsonObject(bounded.bytes)
+    if (!body || Object.keys(body).some(key => !['expectedVersion','confirmationName'].includes(key))
+      || !Number.isSafeInteger(body.expectedVersion) || Number(body.expectedVersion) < 1
+      || typeof body.confirmationName !== 'string' || body.confirmationName.length < 1 || body.confirmationName.length > 120) return c.json({ error: 'invalid_request' }, 400)
+    try {
+      const result = await deleteDraftHomePromotion(id, Number(body.expectedVersion), body.confirmationName, actor.subject, c.env)
+      if (!result.ok) return c.json({ error: result.reason }, result.reason === 'not_found' ? 404 : 409)
+      return c.json(result)
+    } catch { return c.json({ error: 'campaign_delete_failed', message: 'Campaign could not be deleted. No other campaign state was changed.' }, 503) }
   })
   app.post('/api/admin/actions/promotion-media', async (c) => {
     if (!hasCapability(c.get('actionActor'), 'promotions_manage')) return c.json({ error: 'forbidden' }, 403)

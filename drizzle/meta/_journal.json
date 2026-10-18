@@ -477,6 +477,13 @@
       "when": 1793977200000,
       "tag": "0068_promotion_publication_visibility",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1794063600000,
+      "tag": "0069_safe_draft_promotion_delete",
+      "breakpoints": true
     }
   ]
 }
