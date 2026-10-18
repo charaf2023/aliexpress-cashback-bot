@@ -1,6 +1,9 @@
 export class AdminApiError extends Error {
-  constructor(readonly status: number, readonly code?: string, readonly details?: unknown) {
+  constructor(readonly status: number, readonly code?: string, readonly details?: unknown, safeMessage?: string) {
     super(
+      code?.startsWith('featured_promo_') && safeMessage
+        ? safeMessage
+        :
       code === 'recent_auth_required'
         ? 'A fresh Cloudflare Access login is required for this sensitive financial action.'
         : code === 'feature_temporarily_unavailable'
@@ -75,14 +78,22 @@ export async function adminPost<T>(path: string, body: unknown, csrfToken: strin
   if (!response.ok) {
     let code: string | undefined
     let details: unknown
+    let safeMessage: string | undefined
     try {
-      const value = await response.json() as { error?: unknown; blockers?: unknown }
+      const value = await response.json() as { error?: unknown; message?: unknown; blockers?: unknown }
       if (typeof value.error === 'string') code = value.error
+      const errorCode = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
+        ? (value.error as { code?: unknown }).code : undefined
+      const errorMessage = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
+        ? (value.error as { message?: unknown }).message : value.message
+      if (typeof errorCode === 'string') code = errorCode
+      if (typeof value.blockers === 'undefined' && Array.isArray((value.error as { blockers?: unknown } | undefined)?.blockers)) details = (value.error as { blockers: unknown }).blockers
       if (Array.isArray(value.blockers)) details = value.blockers
+      if (typeof errorMessage === 'string') safeMessage = errorMessage
     } catch {
       // Error responses are deliberately reduced to status/code only.
     }
-    throw new AdminApiError(response.status, code, details)
+    throw new AdminApiError(response.status, code, details, safeMessage)
   }
   return response.json() as Promise<T>
 }

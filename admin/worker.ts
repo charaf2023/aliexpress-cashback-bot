@@ -32,7 +32,7 @@ import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketView
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
 import { deleteDraftHomePromotion, importAliExpressPromotionProducts, listHomePromotions, parsePromotionCampaignInput, readHomePromotionPreview, saveHomePromotion, setHomePromotionPublished } from './server/home-promotions'
-import { parseFeaturedPromoInput, parseFeaturedPromoItems, type FeaturedPromoFetchResult, type FeaturedPromoInput, type FeaturedPromotionsResult } from '../src/aliexpress/featured-promo'
+import { parseFeaturedPromoInput, parseFeaturedPromoItems, type FeaturedPromoDiscoveryOutcome, type FeaturedPromoFetchResult, type FeaturedPromoInput } from '../src/aliexpress/featured-promo'
 import { AliExpressClientError } from '../src/aliexpress/client'
 import { getPromoMedia, uploadPromoMedia } from '../src/promotions/media'
 import type { FeatureControlId } from '../src/feature-controls/registry'
@@ -74,7 +74,7 @@ import {
 interface MainWorkerSyncBinding {
   invalidatePromotionCaches?(): Promise<{ home: boolean; deals: boolean }>
   fetchFeaturedPromoProducts?(input: FeaturedPromoInput): Promise<FeaturedPromoFetchResult>
-  fetchFeaturedPromotions?(): Promise<FeaturedPromotionsResult>
+  fetchFeaturedPromotions?(): Promise<FeaturedPromoDiscoveryOutcome>
   fetchAliExpressOrderById(orderId: string): Promise<import('../src/aliexpress/affiliate-orders').AffiliateOrderGetResponse>
   syncNow(): Promise<{
     status:'completed'|'already_running'|'failed'|'disabled'
@@ -370,17 +370,33 @@ export function createAdminApp(
     if (parseJsonObject(bounded.bytes) === null) return c.json({ error: 'invalid_request' }, 400)
     try {
       const discover = c.env.MAIN_WORKER.fetchFeaturedPromotions
-      if (!discover) return c.json({ error: 'provider_unavailable', message: 'The Main Worker provider integration is unavailable.' }, 503)
+      if (!discover) {
+        console.error(JSON.stringify({ event: 'featured_promo_discovery_failed', stage: 'service_binding_method_missing', provider_api: 'aliexpress.affiliate.featuredpromo.get' }))
+        c.header('Cache-Control', 'private, no-store')
+        return c.json({ ok: false, error: { code: 'featured_promo_service_unavailable', message: 'Featured Promotions service is unavailable. Try again later.' } }, 503)
+      }
       const result = await discover.call(c.env.MAIN_WORKER)
       c.header('Cache-Control', 'private, no-store')
-      return c.json({ ...result, refreshedAt: new Date().toISOString() })
+      if (!result.ok) {
+        console.warn(JSON.stringify({
+          event: 'featured_promo_discovery_failed', stage: result.error.stage,
+          provider_api: 'aliexpress.affiliate.featuredpromo.get', provider_response_code: result.error.providerResponseCode,
+          provider_response_message: result.error.providerResponseMessage, request_id: result.error.requestId,
+          error_code: result.error.code,
+        }))
+        return c.json({ ok: false, error: { code: result.error.code, message: result.error.message } }, 502)
+      }
+      console.info(JSON.stringify({
+        event: 'featured_promo_discovery_succeeded', stage: 'provider_response',
+        provider_api: 'aliexpress.affiliate.featuredpromo.get', provider_response_code: result.providerResponseCode,
+        request_id: result.requestId, promotion_count: result.promotions.length,
+      }))
+      return c.json({ ok: true, promotions: result.promotions, providerResponseCode: result.providerResponseCode, refreshedAt: new Date().toISOString() })
     } catch (error) {
-      const code = error instanceof AliExpressClientError ? error.kind : 'provider_error'
-      const message = code === 'rate_limited' ? 'AliExpress rate limit reached. Wait before refreshing promotions.'
-        : code === 'timeout' ? 'AliExpress did not respond in time.'
-          : code === 'coordinator_unavailable' ? 'AliExpress coordination is unavailable.'
-            : 'Unable to load Featured Promotions. Check the provider configuration and try again.'
-      return c.json({ error: 'featured_promo_discovery_failed', code, message }, 502)
+      const code = error instanceof AliExpressClientError ? error.kind : 'service_binding_error'
+      console.error(JSON.stringify({ event: 'featured_promo_discovery_failed', stage: 'admin_main_worker_binding', provider_api: 'aliexpress.affiliate.featuredpromo.get', error_code: code }))
+      c.header('Cache-Control', 'private, no-store')
+      return c.json({ ok: false, error: { code: 'featured_promo_service_unavailable', message: 'Featured Promotions service is unavailable. Try again later.' } }, 503)
     }
   })
   app.post('/api/admin/actions/home-promotions/featured-promo/fetch', async (c) => {

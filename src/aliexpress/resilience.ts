@@ -93,6 +93,8 @@ const LINK_GENERATE_METHOD = 'aliexpress.affiliate.link.generate'
 const ORDER_LIST_METHOD = 'aliexpress.affiliate.order.list'
 const ORDER_GET_METHOD = 'aliexpress.affiliate.order.get'
 const CATEGORY_GET_METHOD = 'aliexpress.affiliate.category.get'
+const FEATURED_PROMO_INFO_METHOD = 'aliexpress.affiliate.featuredpromo.get'
+const FEATURED_PROMO_PRODUCTS_METHOD = 'aliexpress.affiliate.featuredpromo.products.get'
 
 const SUPPORTED_METHODS = new Set([
   PRODUCT_QUERY_METHOD,
@@ -101,6 +103,8 @@ const SUPPORTED_METHODS = new Set([
   ORDER_LIST_METHOD,
   ORDER_GET_METHOD,
   CATEGORY_GET_METHOD,
+  FEATURED_PROMO_INFO_METHOD,
+  FEATURED_PROMO_PRODUCTS_METHOD,
 ])
 
 const DEFAULT_POLICIES: Record<string, MethodPolicy> = {
@@ -142,6 +146,20 @@ const DEFAULT_POLICIES: Record<string, MethodPolicy> = {
   [CATEGORY_GET_METHOD]: {
     maxConcurrency: 1,
     minimumSpacingMs: 250,
+    positiveCacheTtlMs: 0,
+    negativeCacheTtlMs: 0,
+    singleFlight: true,
+  },
+  [FEATURED_PROMO_INFO_METHOD]: {
+    maxConcurrency: 1,
+    minimumSpacingMs: 350,
+    positiveCacheTtlMs: 0,
+    negativeCacheTtlMs: 0,
+    singleFlight: true,
+  },
+  [FEATURED_PROMO_PRODUCTS_METHOD]: {
+    maxConcurrency: 1,
+    minimumSpacingMs: 350,
     positiveCacheTtlMs: 0,
     negativeCacheTtlMs: 0,
     singleFlight: true,
@@ -665,4 +683,6 @@ export const aliExpressProviderMethods = {
   orderList: ORDER_LIST_METHOD,
   orderGet: ORDER_GET_METHOD,
   categoryGet: CATEGORY_GET_METHOD,
+  featuredPromoInfo: FEATURED_PROMO_INFO_METHOD,
+  featuredPromoProducts: FEATURED_PROMO_PRODUCTS_METHOD,
 } as const

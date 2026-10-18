@@ -53,22 +53,62 @@ describe('AliExpress Featured Promo fetch', () => {
     const result = await fetchFeaturedPromotions({ ALIEXPRESS_TRACKING_ID: 'track' })
     expect(call).toHaveBeenCalledOnce()
     expect(call).toHaveBeenCalledWith('aliexpress.affiliate.featuredpromo.get', { tracking_id: 'track' }, expect.anything(), { retryTransientRead: true })
-    expect(result.promotions).toEqual([
+    expect(result).toMatchObject({ ok: true, providerResponseCode: '200', promotions: [
       { promoName: 'Promo A', promoDescription: 'Description A', productCount: 100 },
       { promoName: 'Promo B', promoDescription: 'Description B', productCount: 200 },
-    ])
+    ] })
   })
 
   it('accepts an empty promotions list, preserves exact promo_name pass-through, and rejects malformed provider data', async () => {
     expect(parseFeaturedPromotions({ aliexpress_affiliate_featuredpromo_get_response: {
       resp_result: { resp_code: 200, result: { current_record_count: 0, promos: { promo: [] } } },
-    } })).toEqual({ promotions: [] })
+    } })).toEqual({ promotions: [], providerResponseCode: '200', requestId: null })
     const exactName = 'Promo A  '
     expect(parseFeaturedPromoInput({ ...input, promotionName: exactName })?.promotionName).toBe(exactName)
     expect(featuredPromoPageParameters(parseFeaturedPromoInput({ ...input, promotionName: exactName })!, 1, 'track').promotion_name).toBe(exactName)
-    expect(() => parseFeaturedPromotions({})).toThrow(/unexpected Featured Promotions/)
+    expect(() => parseFeaturedPromotions({})).toThrow(/unexpected Featured Promo response/)
     expect(() => parseFeaturedPromotions({ aliexpress_affiliate_featuredpromo_get_response: {
       resp_result: { resp_code: 200, result: { promos: { promo: [{ promo_name: 'Bad', product_num: -1 }] } } },
-    } })).toThrow(/invalid Featured Promotion count/)
+    } })).toThrow(/unexpected Featured Promo response/)
+  })
+
+  it('normalizes a single provider promo object and returns a safe empty result for explicit No Data', () => {
+    expect(parseFeaturedPromotions({ aliexpress_affiliate_featuredpromo_get_response: {
+      request_id: 'provider-request-1',
+      resp_result: { resp_code: '200', result: { current_record_count: '1', promos: { promo: {
+        promo_name: 'Singles Day', promo_desc: 'Provider description', product_num: '1234',
+      } } } },
+    } })).toEqual({ promotions: [{ promoName: 'Singles Day', promoDescription: 'Provider description', productCount: 1234 }], providerResponseCode: '200', requestId: 'provider-request-1' })
+    expect(parseFeaturedPromotions({ error_response: { code: 'NO_DATA', msg: 'No Data' }, request_id: 'request-empty' })).toEqual({ promotions: [], providerResponseCode: 'NO_DATA', requestId: 'request-empty' })
+    expect(parseFeaturedPromotions({ aliexpress_affiliate_featuredpromo_get_response: {
+      resp_result: { resp_code: '200', resp_msg: 'No Data' },
+    } })).toEqual({ promotions: [], providerResponseCode: '200', requestId: null })
+  })
+
+  it('returns provider failure code/message safely and maps provider transport errors', async () => {
+    call.mockResolvedValue({ httpStatus: 200, data: { aliexpress_affiliate_featuredpromo_get_response: {
+      request_id: 'request-denied', resp_result: { resp_code: '12345', resp_msg: 'Permission denied', result: {} },
+    } } })
+    expect(await fetchFeaturedPromotions({})).toMatchObject({ ok: false, error: {
+      stage: 'provider_response', code: 'featured_promo_provider_rejected', providerResponseCode: '12345',
+      providerResponseMessage: 'Permission denied', requestId: 'request-denied',
+      message: 'AliExpress Featured Promotions request failed: provider code 12345 — Permission denied',
+    } })
+    call.mockRejectedValueOnce(new Error('opaque internal failure'))
+    expect(await fetchFeaturedPromotions({})).toMatchObject({ ok: false, error: {
+      stage: 'aliExpress_client', code: 'provider_error', message: 'Unable to reach AliExpress. Try again.',
+      providerResponseCode: null, providerResponseMessage: null, requestId: null,
+    } })
+  })
+
+  it('redacts credential-like values from provider messages before returning or logging diagnostics', async () => {
+    call.mockResolvedValueOnce({ httpStatus: 200, data: { error_response: {
+      code: '12345', msg: 'Rejected request ("app_secret":"do-not-leak", access_token=do-not-leak-either)',
+    } } })
+    const result = await fetchFeaturedPromotions({})
+    expect(result).toMatchObject({ ok: false, error: { providerResponseCode: '12345' } })
+    if (result.ok) throw new Error('Expected provider failure')
+    expect(result.error.providerResponseMessage).not.toContain('do-not-leak')
+    expect(result.error.message).not.toContain('do-not-leak')
   })
 })

@@ -79,6 +79,22 @@ const noWaitPolicy = {
 }
 
 describe('AliExpress shared resilience engine', () => {
+  it('permits Featured Promotion info and products methods through the shared provider controller', async () => {
+    const invoke = vi.fn(async (method: string) => ({ httpStatus: 200, data: { method } }))
+    const engine = new AliExpressResilienceEngine({ invoke, policyOverrides: {
+      [aliExpressProviderMethods.featuredPromoInfo]: { minimumSpacingMs: 0 },
+      [aliExpressProviderMethods.featuredPromoProducts]: { minimumSpacingMs: 0 },
+    } })
+    for (const method of [aliExpressProviderMethods.featuredPromoInfo, aliExpressProviderMethods.featuredPromoProducts]) {
+      const response = await engine.call({ method, businessParameters: { tracking_id: 'bot' } })
+      expect(response).toMatchObject({ ok: true, result: { httpStatus: 200, data: { method } } })
+    }
+    expect(invoke.mock.calls.map(([method]) => method)).toEqual([
+      'aliexpress.affiliate.featuredpromo.get',
+      'aliexpress.affiliate.featuredpromo.products.get',
+    ])
+  })
+
   it('recognizes ApiCallLimit and retries after a shared cooldown plus jitter', async () => {
     let now = 1_000
     const sleeps: number[] = []

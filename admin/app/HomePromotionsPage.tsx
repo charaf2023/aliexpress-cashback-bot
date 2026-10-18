@@ -160,7 +160,7 @@ export function HomePromotionsPage() {
       setFeaturedPromotions(result.promotions);setPromoDiscoveryCount(result.promotions.length);setPromoDiscoveryTime(result.refreshedAt)
       setPromoFetch(current=>({...current,promotionName:result.promotions.some(item=>item.promoName===current.promotionName)?current.promotionName:''}))
       setFetchedPromo([]);setSelectedProviderItems([])
-      setPromoDiscoveryMessage(result.promotions.length===0?'AliExpress returned no active Featured Promotions.':`${result.promotions.length} Featured Promotions found.`)
+      setPromoDiscoveryMessage(result.promotions.length===0?'No active Featured Promotions were returned by AliExpress.':`${result.promotions.length} Featured Promotions found.`)
     }catch(error){setFeaturedPromotions([]);setPromoFetch(current=>({...current,promotionName:''}));setPromoDiscoveryCount(null);setPromoDiscoveryTime(null);setPromoDiscoveryMessage(error instanceof Error?error.message:'Unable to load Featured Promotions.')}
     finally{setPromoDiscoveryBusy(false)}
   }

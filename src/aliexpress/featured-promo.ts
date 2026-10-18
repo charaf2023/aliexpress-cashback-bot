@@ -1,4 +1,4 @@
-import { callAliExpress, type AliExpressBusinessParameters, type AliExpressEnv } from './client'
+import { AliExpressClientError, callAliExpress, type AliExpressBusinessParameters, type AliExpressEnv } from './client'
 import { preserveCashlyAliExpressDestination } from './url'
 
 export const FEATURED_PROMO_METHOD = 'aliexpress.affiliate.featuredpromo.products.get'
@@ -67,51 +67,123 @@ export interface FeaturedPromotion {
   productCount: number
 }
 
-export type FeaturedPromotionsResult = { promotions: FeaturedPromotion[] }
+export type FeaturedPromotionsResult = { promotions: FeaturedPromotion[]; providerResponseCode: string | null; requestId: string | null }
+
+export interface FeaturedPromoDiscoveryErrorData {
+  stage: 'aliExpress_client' | 'provider_response' | 'response_parser'
+  code: string
+  message: string
+  providerResponseCode: string | null
+  providerResponseMessage: string | null
+  requestId: string | null
+}
+
+export type FeaturedPromoDiscoveryOutcome =
+  | ({ ok: true } & FeaturedPromotionsResult)
+  | { ok: false; error: FeaturedPromoDiscoveryErrorData }
+
+export class FeaturedPromoDiscoveryError extends Error {
+  constructor(readonly diagnostic: FeaturedPromoDiscoveryErrorData) {
+    super(diagnostic.message)
+    this.name = 'FeaturedPromoDiscoveryError'
+  }
+}
+
+function safeProviderText(value: unknown): string | null {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  const text = String(value).replace(/[\r\n\t]+/g, ' ').trim()
+  if (!text) return null
+  return text
+    .replace(/(["']?)(app[_ -]?secret|app[_ -]?key|access[_ -]?token|refresh[_ -]?token|authorization|sign(?:ature)?)(?:\1)\s*[:=]\s*(["']?)[^\s,;"'}]+\3/gi, '$2=[redacted]')
+    .slice(0, 300)
+}
+
+function providerResponseMetadata(data: unknown): { code: string | null; message: string | null; requestId: string | null; envelope: Record<string, unknown> | null; error: Record<string, unknown> | null } {
+  const root = asObject(data)
+  const response = asObject(root?.aliexpress_affiliate_featuredpromo_get_response)
+  const envelope = asObject(response?.resp_result)
+  const error = asObject(root?.error_response)
+  const code = safeProviderText(envelope?.resp_code ?? error?.code ?? error?.sub_code)
+  const message = safeProviderText(envelope?.resp_msg ?? error?.msg ?? error?.message ?? error?.sub_msg)
+  const requestId = safeProviderText(root?.request_id ?? root?.requestId ?? response?.request_id ?? response?.requestId ?? envelope?.request_id ?? error?.request_id)
+  return { code, message, requestId, envelope, error }
+}
+
+function discoveryError(
+  stage: FeaturedPromoDiscoveryErrorData['stage'], code: string, message: string,
+  providerResponseCode: string | null = null, providerResponseMessage: string | null = null, requestId: string | null = null,
+): FeaturedPromoDiscoveryError {
+  return new FeaturedPromoDiscoveryError({ stage, code, message, providerResponseCode, providerResponseMessage, requestId })
+}
 
 /** Parse only the public discovery fields; never retain or return the raw provider payload. */
 export function parseFeaturedPromotions(data: unknown): FeaturedPromotionsResult {
   const root = asObject(data)
   const response = asObject(root?.aliexpress_affiliate_featuredpromo_get_response)
-  if (root?.error_response || !response) throw new Error('AliExpress returned an unexpected Featured Promotions response.')
+  const metadata = providerResponseMetadata(data)
+  if (!response && root?.error_response) {
+    const noData = metadata.message && /^(?:no data(?: found)?|no active featured promotions?)$/i.test(metadata.message)
+    if (noData) return { promotions: [], providerResponseCode: metadata.code, requestId: metadata.requestId }
+    throw discoveryError('provider_response', 'featured_promo_provider_rejected', metadata.message
+      ? `AliExpress Featured Promotions request failed: provider code ${metadata.code ?? 'unknown'} — ${metadata.message}`
+      : 'AliExpress rejected the Featured Promotions request.', metadata.code, metadata.message, metadata.requestId)
+  }
+  if (!response) throw discoveryError('response_parser', 'featured_promo_unexpected_response', 'AliExpress returned an unexpected Featured Promo response.', metadata.code, metadata.message, metadata.requestId)
   const envelope = asObject(response.resp_result)
   if (!envelope || String(envelope.resp_code ?? '200') !== '200') {
-    const error = asObject(envelope?.result)
-    throw new Error(typeof error?.resp_msg === 'string' ? error.resp_msg : 'AliExpress could not load Featured Promotions.')
+    const noData = metadata.message && /^(?:no data(?: found)?|no active featured promotions?)$/i.test(metadata.message)
+    if (noData) return { promotions: [], providerResponseCode: metadata.code, requestId: metadata.requestId }
+    throw discoveryError('provider_response', 'featured_promo_provider_rejected', metadata.message
+      ? `AliExpress Featured Promotions request failed: provider code ${metadata.code ?? 'unknown'} — ${metadata.message}`
+      : 'AliExpress rejected the Featured Promotions request.', metadata.code, metadata.message, metadata.requestId)
   }
   const result = asObject(envelope.result)
+  const noData = metadata.message && /^(?:no data(?: found)?|no active featured promotions?)$/i.test(metadata.message)
+  if (!result && noData) return { promotions: [], providerResponseCode: metadata.code, requestId: metadata.requestId }
   const promosContainer = asObject(result?.promos)
   const recordCount = Number(result?.current_record_count ?? 0)
   if (!result || !Number.isSafeInteger(recordCount) || recordCount < 0) {
-    throw new Error('AliExpress returned an unexpected Featured Promotions response.')
+    throw discoveryError('response_parser', 'featured_promo_unexpected_response', 'AliExpress returned an unexpected Featured Promo response.', metadata.code, metadata.message, metadata.requestId)
   }
-  if (!promosContainer && recordCount === 0) return { promotions: [] }
-  if (!promosContainer || !('promo' in promosContainer)) throw new Error('AliExpress returned an unexpected Featured Promotions response.')
+  if (!promosContainer && recordCount === 0) return { promotions: [], providerResponseCode: metadata.code, requestId: metadata.requestId }
+  if (!promosContainer || !('promo' in promosContainer)) throw discoveryError('response_parser', 'featured_promo_unexpected_response', 'AliExpress returned an unexpected Featured Promo response.', metadata.code, metadata.message, metadata.requestId)
   const rawPromos = promosContainer.promo
   const values = Array.isArray(rawPromos) ? rawPromos : rawPromos === null || rawPromos === undefined ? [] : [rawPromos]
   const promotions: FeaturedPromotion[] = []
   for (const raw of values) {
     const promo = asObject(raw)
     if (!promo || typeof promo.promo_name !== 'string' || !promo.promo_name.trim() || promo.promo_name.length > 200) {
-      throw new Error('AliExpress returned an invalid Featured Promotion.')
+      throw discoveryError('response_parser', 'featured_promo_unexpected_response', 'AliExpress returned an unexpected Featured Promo response.', metadata.code, metadata.message, metadata.requestId)
     }
     const productCount = typeof promo.product_num === 'number' ? promo.product_num
       : typeof promo.product_num === 'string' && /^\d+$/.test(promo.product_num) ? Number(promo.product_num) : NaN
-    if (!Number.isSafeInteger(productCount) || productCount < 0) throw new Error('AliExpress returned an invalid Featured Promotion count.')
+    if (!Number.isSafeInteger(productCount) || productCount < 0) throw discoveryError('response_parser', 'featured_promo_unexpected_response', 'AliExpress returned an unexpected Featured Promo response.', metadata.code, metadata.message, metadata.requestId)
     const description = typeof promo.promo_desc === 'string' ? promo.promo_desc.slice(0, 1000) : null
     promotions.push({ promoName: promo.promo_name, promoDescription: description, productCount })
   }
-  return { promotions }
+  return { promotions, providerResponseCode: metadata.code, requestId: metadata.requestId }
 }
 
 export async function fetchFeaturedPromotions(
   env: AliExpressEnv & { ALIEXPRESS_TRACKING_ID?: string },
-): Promise<FeaturedPromotionsResult> {
-  const result = await callAliExpress(FEATURED_PROMO_INFO_METHOD, {
-    tracking_id: (env.ALIEXPRESS_TRACKING_ID ?? '').trim() || 'bot',
-  }, env, { retryTransientRead: true })
-  if (result.httpStatus < 200 || result.httpStatus >= 300) throw new Error('AliExpress Featured Promotions request failed.')
-  return parseFeaturedPromotions(result.data)
+): Promise<FeaturedPromoDiscoveryOutcome> {
+  try {
+    const result = await callAliExpress(FEATURED_PROMO_INFO_METHOD, {
+      tracking_id: (env.ALIEXPRESS_TRACKING_ID ?? '').trim() || 'bot',
+    }, env, { retryTransientRead: true })
+    if (result.httpStatus < 200 || result.httpStatus >= 300) {
+      return { ok: false, error: { stage: 'aliExpress_client', code: 'http_error', message: 'Unable to reach AliExpress. Try again.', providerResponseCode: null, providerResponseMessage: null, requestId: null } }
+    }
+    return { ok: true, ...parseFeaturedPromotions(result.data) }
+  } catch (error) {
+    if (error instanceof FeaturedPromoDiscoveryError) return { ok: false, error: error.diagnostic }
+    const kind = error instanceof AliExpressClientError ? error.kind : 'provider_error'
+    const message = kind === 'coordinator_unavailable' ? 'AliExpress provider coordination is unavailable.'
+      : kind === 'timeout' ? 'Unable to reach AliExpress. Try again.'
+        : kind === 'http_error' ? 'AliExpress rejected the Featured Promotions request.'
+          : 'Unable to reach AliExpress. Try again.'
+    return { ok: false, error: { stage: 'aliExpress_client', code: kind, message, providerResponseCode: null, providerResponseMessage: null, requestId: null } }
+  }
 }
 
 export function parseFeaturedPromoInput(value: unknown): FeaturedPromoInput | null {

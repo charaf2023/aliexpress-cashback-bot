@@ -45,6 +45,7 @@ describe('Homepage Promotions Owner workflow', () => {
   it('discovers provider Featured Promotions before fetching and keeps product import explicit', () => {
     expect(page).toContain("/api/admin/actions/home-promotions/featured-promo/discover")
     expect(page).toContain('Refresh promotions')
+    expect(page).toContain('No active Featured Promotions were returned by AliExpress.')
     expect(page).toContain('Featured promotion')
     expect(page).toContain('promoName===promoFetch.promotionName')
     expect(page).toContain('Select a Featured Promotion first.')

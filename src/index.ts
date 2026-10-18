@@ -79,7 +79,7 @@ import { captureWebAcquisitionHttp, appendAcquisitionCookie, captureWebAcquisiti
 import type { AcquisitionEnv } from './acquisition/service'
 import { getPromoMedia } from './promotions/media'
 import { invalidateCustomerPromotionCaches } from './promotions/read-service'
-import { fetchFeaturedPromoProducts, fetchFeaturedPromotions, type FeaturedPromoInput, type FeaturedPromoFetchResult, type FeaturedPromotionsResult } from './aliexpress/featured-promo'
+import { fetchFeaturedPromoProducts, fetchFeaturedPromotions, type FeaturedPromoDiscoveryOutcome, type FeaturedPromoInput, type FeaturedPromoFetchResult } from './aliexpress/featured-promo'
 
 export { AliExpressProviderController } from './aliexpress/provider-controller'
 export { FeatureControlCoordinator } from './feature-controls/coordinator'
@@ -430,7 +430,7 @@ export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
     return fetchFeaturedPromoProducts(input, this.env)
   }
 
-  async fetchFeaturedPromotions(): Promise<FeaturedPromotionsResult> {
+  async fetchFeaturedPromotions(): Promise<FeaturedPromoDiscoveryOutcome> {
     return fetchFeaturedPromotions(this.env)
   }
 
