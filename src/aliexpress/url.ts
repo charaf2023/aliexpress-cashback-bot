@@ -46,6 +46,33 @@ export function extractAliExpressProduct(value: string): ResolvedAliExpressProdu
   return { productId: match[1], canonicalUrl: canonicalAliExpressProductUrl(match[1]) }
 }
 
+/**
+ * Normalize the product destinations supported by Cashly's canonical shopping
+ * flow. Direct detail links become a stable product URL; AliExpress's `a.`
+ * short links are retained for the existing bounded redirect resolver.
+ */
+export function normalizeCashlyAliExpressDestination(value: string): string | null {
+  let url: URL
+  try {
+    url = new URL(value.trim())
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  if (!isAliExpressHostname(url.hostname) || url.username || url.password || url.port) return null
+  // AliExpress links copied with http are safe to upgrade because the host is
+  // allowlisted and the customer flow only uses HTTPS.
+  url.protocol = 'https:'
+  const direct = extractAliExpressProduct(url.href)
+  if (direct) return direct.canonicalUrl
+  if (url.hostname.toLowerCase().startsWith('a.')) return url.href
+  return null
+}
+
+export function isCashlyAliExpressDestination(value: string): boolean {
+  return normalizeCashlyAliExpressDestination(value) !== null
+}
+
 export function parseAliExpressProductUrl(value: string): URL | null {
   const resolved = extractAliExpressProduct(value)
   if (!resolved) return null

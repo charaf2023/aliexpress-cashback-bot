@@ -86,7 +86,7 @@ export function HomePromotionsPage() {
   const [expanded,setExpanded]=useState<{products:string[];categories:string[];tiles:string[]}>({products:[],categories:[],tiles:[]})
   const [activeContext,setActiveContext]=useState('Campaign details')
   const [productSearch,setProductSearch]=useState(''),[productFilter,setProductFilter]=useState('all'),[categoryFilter,setCategoryFilter]=useState('all')
-  const refresh=async(syncDraft=false)=>{setLoading(true);try{const result=await adminGet<{campaigns:StoredCampaign[]}>('/api/admin/home-promotions');setCampaigns(result.campaigns);if(syncDraft&&draft.id){const current=result.campaigns.find(item=>item.id===draft.id);if(current)setDraft({...current,expectedVersion:current.version})}}catch{setMessage('Promotions are temporarily unavailable.')}finally{setLoading(false)}}
+  const refresh=async(syncDraft=false,selectedId=draft.id)=>{setLoading(true);try{const result=await adminGet<{campaigns:StoredCampaign[]}>('/api/admin/home-promotions');setCampaigns(result.campaigns);if(syncDraft&&selectedId){const current=result.campaigns.find(item=>item.id===selectedId);if(current)setDraft({...current,expectedVersion:current.version})}}catch{setMessage('Promotions are temporarily unavailable.')}finally{setLoading(false)}}
   useEffect(()=>{void refresh()},[])
   useEffect(()=>{const id=Number(searchParams.get('campaign'));if(!draft.id&&Number.isSafeInteger(id)&&id>0){const campaign=campaigns.find(item=>item.id===id);if(campaign)setDraft({...campaign,expectedVersion:campaign.version})}},[campaigns,draft.id,searchParams])
   useEffect(()=>{setDirty(false);setPublishIntent(null);setSelected({products:[],categories:[],tiles:[]});setExpanded({products:[],categories:[],tiles:[]})},[draft.id])
@@ -98,7 +98,7 @@ export function HomePromotionsPage() {
     const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
     const saved=await adminPost<{id:number;version:number}>('/api/admin/actions/home-promotions',draft,csrf.csrfToken)
     setDraft(current=>({...current,id:saved.id,expectedVersion:saved.version}))
-    setDirty(false);setMessage('Campaign saved.');await refresh()
+    setDirty(false);setMessage('Campaign saved.');await refresh(true,saved.id)
   }catch(error){setMessage(error instanceof Error?error.message:'Unable to save campaign.')}finally{setBusy(false)}}
   const persistContent=async(content:PromotionContent,successMessage='Content state saved.')=>{
     if(!draft.id){setContent('products',content.products);setContent('categories',content.categories);setContent('tiles',content.tiles);return}

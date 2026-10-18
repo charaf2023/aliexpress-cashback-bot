@@ -23,6 +23,28 @@ describe('signed-in Home promotion boundaries', () => {
     expect(input?.content.products[0].aliExpressProductUrl).toContain('/item/1005000000000000.html')
     expect(parsePromotionCampaignInput({ ...input, startsAt: '2026-11-12T00:00:00.000Z', endsAt: '2026-11-11T00:00:00.000Z' })).toBeNull()
   })
+  it('normalizes Cashly-supported AliExpress destinations and keeps unsupported input visible for correction', () => {
+    const direct = 'http://www.aliexpress.com/item/1005001234567890.html?spm=tracked'
+    const short = 'https://a.aliexpress.com/_AbCdEf?aff_fcid=tracked'
+    const parsed = parsePromotionContent({ ...content(), products: [
+      product({ id: 'direct-url', aliExpressProductUrl: `  ${direct}  ` }),
+      product({ id: 'short-url', aliExpressProductUrl: short }),
+      product({ id: 'unsupported-url', aliExpressProductUrl: 'https://s.click.aliexpress.com/e/_AbCdEf' }),
+      product({ id: 'foreign-url', aliExpressProductUrl: 'https://example.com/item/1005001234567890.html' }),
+    ] })!
+    expect(parsed.products.map(item => item.aliExpressProductUrl)).toEqual([
+      'https://www.aliexpress.com/item/1005001234567890.html',
+      short,
+      'https://s.click.aliexpress.com/e/_AbCdEf',
+      'https://example.com/item/1005001234567890.html',
+    ])
+    expect(promotionProductReadinessIssues(parsed.products[0])).toEqual([])
+    expect(promotionProductReadinessIssues(parsed.products[1])).toEqual([])
+    expect(promotionProductReadinessIssues(parsed.products[2]).map(issue => issue.code)).toContain('invalid_destination')
+    expect(promotionProductReadinessIssues(parsed.products[3]).map(issue => issue.code)).toContain('invalid_destination')
+    const reread = parsePromotionContent(parsed)!
+    expect(reread.products.map(item => item.aliExpressProductUrl)).toEqual(parsed.products.map(item => item.aliExpressProductUrl))
+  })
   it('rejects unsafe links, untrusted images, invalid exact USD prices and oversized coupons', () => {
     expect(firstPartyPromoImage('https://tracker.example/pixel')).toBeUndefined()
     expect(firstPartyPromoImage('/assets/../secret.svg')).toBeUndefined()
@@ -34,7 +56,8 @@ describe('signed-in Home promotion boundaries', () => {
     expect(usdPromoPrice('1.999')).toBeNull()
     expect(usdPromoPrice('100000000')).toBeNull()
     const unsafeProductContent = parsePromotionContent({ ...content(), products: [product({ aliExpressProductUrl: 'https://evil.example/item/1005000000000000.html' })] })!
-    expect(unsafeProductContent.products[0].aliExpressProductUrl).toBeNull()
+    expect(unsafeProductContent.products[0].aliExpressProductUrl).toBe('https://evil.example/item/1005000000000000.html')
+    expect(activePromotionContent(unsafeProductContent, '2026-11-11T12:00:00.000Z').products).toHaveLength(0)
     expect(validatePublishedPromotionContent(unsafeProductContent)).toBe(false)
     expect(parsePromotionContent({ ...content(), products: [product({ coupons: Array.from({ length: 4 }, (_, index) => ({ code: `C${index}`, label: 'Coupon', minimumSpendUsd: null, expiresAt: null, enabled: true, sortOrder: index })) })] })).toBeNull()
     expect(parsePromotionContent({ ...content(), products: [product({ merchantTag: '<script>' })] })).not.toBeNull()

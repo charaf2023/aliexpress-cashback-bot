@@ -1,4 +1,4 @@
-import { extractAliExpressProduct } from '../aliexpress/url'
+import { isCashlyAliExpressDestination, normalizeCashlyAliExpressDestination } from '../aliexpress/url'
 
 export type PromoLocale = 'ar' | 'en' | 'fr'
 export type LocalizedPromoText = Record<PromoLocale, string>
@@ -186,7 +186,11 @@ function parseProduct(value: unknown): PromotionProduct | null {
   const oldPriceUsd = item.oldPriceUsd === null ? null : usdPromoPrice(item.oldPriceUsd)
     ?? (typeof item.oldPriceUsd === 'string' ? item.oldPriceUsd.slice(0, 32) : '')
   const newPriceUsd = usdPromoPrice(item.newPriceUsd) ?? (typeof item.newPriceUsd === 'string' ? item.newPriceUsd.slice(0, 32) : '')
-  const productUrl = typeof item.aliExpressProductUrl === 'string' ? extractAliExpressProduct(item.aliExpressProductUrl)?.canonicalUrl ?? null : null
+  if (typeof item.aliExpressProductUrl === 'string' && item.aliExpressProductUrl.length > 2048) return null
+  const rawProductUrl = typeof item.aliExpressProductUrl === 'string' ? item.aliExpressProductUrl.trim() : ''
+  // Keep unsupported Owner input visible in Admin so it can be corrected; it
+  // is never customer-ready or exposed by the public catalog reader.
+  const productUrl = rawProductUrl ? normalizeCashlyAliExpressDestination(rawProductUrl) ?? rawProductUrl : null
   const badge = item.badge === null ? null : text(item.badge, 40)
   const benefitLabel = item.benefitLabel == null ? null : localized(item.benefitLabel, 80)
   const ctaText = item.ctaText == null ? null : localized(item.ctaText, 60, true)
@@ -345,7 +349,7 @@ export function promotionProductReadinessIssues(product: PromotionProduct): Prom
     ...localizedIssues(product.title, 120, `${path}.title`),
     ...(!positiveUsd(product.newPriceUsd) ? [{ code: 'invalid_sale_price', path: `${path}.newPriceUsd`, message: `Product “${product.title.en || product.id}”: sale price must be greater than $0.00 USD.` }] : []),
     ...(product.oldPriceUsd !== null && usdPromoPrice(product.oldPriceUsd) === null ? [{ code: 'invalid_old_price', path: `${path}.oldPriceUsd`, message: `Product “${product.title.en || product.id}”: original price must be a valid USD amount.` }] : []),
-    ...(product.aliExpressProductUrl === null || extractAliExpressProduct(product.aliExpressProductUrl) === null ? [{ code: 'invalid_destination', path: `${path}.aliExpressProductUrl`, message: `Product “${product.title.en || product.id}”: a valid AliExpress product destination is required.` }] : []),
+    ...(product.aliExpressProductUrl === null || !isCashlyAliExpressDestination(product.aliExpressProductUrl) ? [{ code: 'invalid_destination', path: `${path}.aliExpressProductUrl`, message: `Product “${product.title.en || product.id}”: a valid AliExpress product destination is required.` }] : []),
     ...(product.coupons.length > 3 || product.coupons.some((coupon) => parseCoupon(coupon) === null) ? [{ code: 'invalid_coupons', path: `${path}.coupons`, message: `Product “${product.title.en || product.id}”: coupons must be valid and limited to three.` }] : []),
   ]
 }

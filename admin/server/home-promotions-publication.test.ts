@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { PgDialect } from 'drizzle-orm/pg-core'
 
 const state = vi.hoisted(() => ({
   campaign: null as Record<string, unknown> | null,
@@ -7,8 +8,8 @@ const state = vi.hoisted(() => ({
 }))
 vi.mock('../../src/db/client', () => ({ createDatabase: () => ({ execute: async () => ({ rows: state.campaign ? [state.campaign] : [] }) }) }))
 vi.mock('./action-db', () => ({ createActionDatabase: () => ({ execute: state.saveExecute }) }))
-import { setHomePromotionPublished } from './home-promotions'
-import { parsePromotionContent } from '../../src/promotions/model'
+import { safePromotionRow, saveHomePromotion, setHomePromotionPublished } from './home-promotions'
+import { parsePromotionCampaignInput, parsePromotionContent } from '../../src/promotions/model'
 
 const local = { en: 'Sale', ar: 'Ø¹Ø±Ø¶', fr: 'Offre' }
 const product = (id: string, overrides: Record<string, unknown> = {}) => ({ id, enabled: true, published: true, sortOrder: 1, image: null,
@@ -30,6 +31,30 @@ describe('Home Promotions publication validation', () => {
   beforeEach(() => {
     state.campaign = stored()
     state.saveExecute.mockClear()
+  })
+
+  it('round-trips distinct AliExpress destinations through the Admin save payload and server reader', async () => {
+    const direct = 'https://www.aliexpress.com/item/1005001234567890.html'
+    const short = 'https://a.aliexpress.com/_AbCdEf?aff_fcid=private-tracking'
+    const input = parsePromotionCampaignInput({
+      id: 7, expectedVersion: 1, campaignName: '11.11', priority: 100, enabled: true, published: false,
+      startsAt: null, endsAt: null,
+      content: { ...content(), products: [product('watch-one', { aliExpressProductUrl: direct }), product('watch-two', { aliExpressProductUrl: short })] },
+    })!
+    const beforeSave = safePromotionRow({ ...stored(), content: { ...content(), products: [product('watch-one', { aliExpressProductUrl: null }), product('watch-two', { aliExpressProductUrl: null })] } })
+    expect(beforeSave.readiness.blockers.filter(issue => issue.code === 'invalid_destination')).toHaveLength(2)
+    expect(input).not.toBeNull()
+    await saveHomePromotion(input, 'owner', { ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    const statement = state.saveExecute.mock.calls[0]?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const serializedContent = new PgDialect().sqlToQuery(statement).params
+      .find((value): value is string => typeof value === 'string' && value.includes('"aliExpressProductUrl"'))
+    expect(serializedContent).toBeDefined()
+    const persistedContent = JSON.parse(serializedContent!)
+    expect(persistedContent.products.map((item: { aliExpressProductUrl: string }) => item.aliExpressProductUrl)).toEqual([direct, short])
+
+    const reread = safePromotionRow({ ...stored(), content: persistedContent, version: 2 })
+    expect(reread.content.products.map(item => item.aliExpressProductUrl)).toEqual([direct, short])
+    expect(reread.readiness).toMatchObject({ ready: true, blockers: [] })
   })
 
   it('publishes valid campaigns with an immutable uploaded hero after verifying the object', async () => {
