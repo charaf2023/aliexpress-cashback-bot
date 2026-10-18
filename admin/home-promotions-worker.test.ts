@@ -6,6 +6,7 @@ const services = vi.hoisted(() => ({
   save: vi.fn(async () => ({ id: 1, version: 1 })),
   publish: vi.fn(async (id: number, published: boolean) => ({ ok: true as const, id, version: 2, published, summary: { campaignName: '11.11', startsAt: null, endsAt: null, publishedProducts: 0, categories: 8, tiles: 3, heroImageConfigured: true } })),
   fetchFeatured: vi.fn(async () => ({ items: [{ providerProductId: '1234567890', title: 'Watch', image: 'https://ae01.alicdn.com/kf/watch.jpg', salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90', destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=x', rating: null, volume: 10, categoryId: '12', couponCode: null, promotionName: '11.11', providerRank: 1 }], pagesFetched: 2 })),
+  discoverFeatured: vi.fn(async () => ({ promotions: [{ promoName: 'Promo A', promoDescription: 'Description A', productCount: 100 }] })),
   importFeatured: vi.fn(async () => ({ ok: true as const, importedNew: 1, updated: 0, unchanged: 0, rejected: [], version: 2, campaignLive: false })),
   deleteCampaign: vi.fn(async () => ({ ok: true as const, campaignName: '11.11', products: 12, categories: 8, tiles: 3 })),
 }))
@@ -24,7 +25,7 @@ import type { AdminActor } from './server/action-security'
 
 const env = { ASSETS: { fetch: async () => new Response('asset') } as unknown as Fetcher,
   DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'postgres://unit-fixture',
-  CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com', CF_ACCESS_AUD: 'test-audience', MAIN_WORKER: { fetchFeaturedPromoProducts: services.fetchFeatured } as never }
+  CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com', CF_ACCESS_AUD: 'test-audience', MAIN_WORKER: { fetchFeaturedPromoProducts: services.fetchFeatured, fetchFeaturedPromotions: services.discoverFeatured } as never }
 const verified = async () => ({ email: 'owner@example.test', subject: 'owner-subject', groups: [], issuedAt: null })
 const identity = async (_request: Request, value: Awaited<ReturnType<typeof verified>>) => value
 const actor = (role: AdminActor['roles'][number]): AdminActor => ({ subject: `${role}-subject`, email: null, roles: [role], authenticatedAt: null })
@@ -130,5 +131,19 @@ describe('Admin Home Promotions authorization', () => {
     }
     expect((await owner.request(fetchUrl,{method:'POST',headers,body:JSON.stringify({...fetchBody,pageSize:51})},env)).status).toBe(400)
     expect((await owner.request(fetchUrl,{method:'POST',headers:{...headers,'x-csrf-token':'bad'},body:JSON.stringify(fetchBody)},env)).status).toBe(403)
+  })
+  it('discovers Featured Promotions read-only and restricts discovery to Owner', async () => {
+    const owner=appFor('owner')
+    const url='https://admin.test/api/admin/actions/home-promotions/featured-promo/discover'
+    const response=await owner.request(url,{method:'POST',headers,body:'{}'},env)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toBe('private, no-store')
+    expect(await response.json()).toMatchObject({promotions:[{promoName:'Promo A',promoDescription:'Description A',productCount:100}],refreshedAt:expect.any(String)})
+    expect(services.discoverFeatured).toHaveBeenCalledOnce()
+    for(const role of ['finance','operations','support','read_only'] as const){
+      expect((await appFor(role).request(url,{method:'POST',headers,body:'{}'},env)).status).toBe(403)
+    }
+    expect((await owner.request(url,{method:'POST',headers:{...headers,'x-csrf-token':'bad'},body:'{}'},env)).status).toBe(403)
+    expect((await owner.request(url,{method:'POST',headers},env)).status).toBe(400)
   })
 })

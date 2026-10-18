@@ -41,4 +41,16 @@ describe('Homepage Promotions Owner workflow', () => {
     expect(page).toContain('await refresh(true,saved.id)')
     expect(page).toContain("disabled={busy} onClick={event=>{event.preventDefault();event.stopPropagation();onPublish()}}")
   })
+
+  it('discovers provider Featured Promotions before fetching and keeps product import explicit', () => {
+    expect(page).toContain("/api/admin/actions/home-promotions/featured-promo/discover")
+    expect(page).toContain('Refresh promotions')
+    expect(page).toContain('Featured promotion')
+    expect(page).toContain('promoName===promoFetch.promotionName')
+    expect(page).toContain('Select a Featured Promotion first.')
+    expect(page).toContain('productCount===0')
+    expect(page).toContain('Import selected')
+    expect(page).toContain('Import all')
+    expect(page).toContain('Nothing has been imported yet')
+  })
 })

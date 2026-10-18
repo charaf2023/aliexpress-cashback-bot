@@ -32,7 +32,7 @@ import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketView
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
 import { deleteDraftHomePromotion, importAliExpressPromotionProducts, listHomePromotions, parsePromotionCampaignInput, readHomePromotionPreview, saveHomePromotion, setHomePromotionPublished } from './server/home-promotions'
-import { parseFeaturedPromoInput, parseFeaturedPromoItems, type FeaturedPromoFetchResult, type FeaturedPromoInput } from '../src/aliexpress/featured-promo'
+import { parseFeaturedPromoInput, parseFeaturedPromoItems, type FeaturedPromoFetchResult, type FeaturedPromoInput, type FeaturedPromotionsResult } from '../src/aliexpress/featured-promo'
 import { AliExpressClientError } from '../src/aliexpress/client'
 import { getPromoMedia, uploadPromoMedia } from '../src/promotions/media'
 import type { FeatureControlId } from '../src/feature-controls/registry'
@@ -74,6 +74,7 @@ import {
 interface MainWorkerSyncBinding {
   invalidatePromotionCaches?(): Promise<{ home: boolean; deals: boolean }>
   fetchFeaturedPromoProducts?(input: FeaturedPromoInput): Promise<FeaturedPromoFetchResult>
+  fetchFeaturedPromotions?(): Promise<FeaturedPromotionsResult>
   fetchAliExpressOrderById(orderId: string): Promise<import('../src/aliexpress/affiliate-orders').AffiliateOrderGetResponse>
   syncNow(): Promise<{
     status:'completed'|'already_running'|'failed'|'disabled'
@@ -356,6 +357,30 @@ export function createAdminApp(
     } catch {
       console.error(JSON.stringify({ event: 'promotion_publication_failed', campaign_id: id, reason: 'database_or_runtime_failure' }))
       return c.json({ error: 'publication_failed', message: 'The publication could not be saved. No campaign state was changed; refresh and try again.' }, 503)
+    }
+  })
+  app.post('/api/admin/actions/home-promotions/featured-promo/discover', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'promotions_manage') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const bounded = await readBoundedBody(c.req.raw, 1024).catch(() => null)
+    if (!bounded) return c.json({ error: 'invalid_request' }, 400)
+    if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
+    if (parseJsonObject(bounded.bytes) === null) return c.json({ error: 'invalid_request' }, 400)
+    try {
+      const discover = c.env.MAIN_WORKER.fetchFeaturedPromotions
+      if (!discover) return c.json({ error: 'provider_unavailable', message: 'The Main Worker provider integration is unavailable.' }, 503)
+      const result = await discover.call(c.env.MAIN_WORKER)
+      c.header('Cache-Control', 'private, no-store')
+      return c.json({ ...result, refreshedAt: new Date().toISOString() })
+    } catch (error) {
+      const code = error instanceof AliExpressClientError ? error.kind : 'provider_error'
+      const message = code === 'rate_limited' ? 'AliExpress rate limit reached. Wait before refreshing promotions.'
+        : code === 'timeout' ? 'AliExpress did not respond in time.'
+          : code === 'coordinator_unavailable' ? 'AliExpress coordination is unavailable.'
+            : 'Unable to load Featured Promotions. Check the provider configuration and try again.'
+      return c.json({ error: 'featured_promo_discovery_failed', code, message }, 502)
     }
   })
   app.post('/api/admin/actions/home-promotions/featured-promo/fetch', async (c) => {

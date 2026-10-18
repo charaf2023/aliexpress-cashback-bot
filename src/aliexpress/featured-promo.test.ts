@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const call = vi.hoisted(() => vi.fn())
 vi.mock('./client', async (original) => ({ ...await original<typeof import('./client')>(), callAliExpress: call }))
-import { fetchFeaturedPromoProducts, featuredPromoPageParameters, parseFeaturedPromoInput, parseFeaturedPromoItems } from './featured-promo'
+import { fetchFeaturedPromoProducts, fetchFeaturedPromotions, featuredPromoPageParameters, parseFeaturedPromoInput, parseFeaturedPromoItems, parseFeaturedPromotions } from './featured-promo'
 
 const input = { promotionName: '11.11', categoryId: '12', country: 'DZ', currency: 'USD', language: 'EN', sort: 'volumeDesc', pageCount: 2, pageSize: 50 }
 
@@ -25,10 +25,50 @@ describe('AliExpress Featured Promo fetch', () => {
     const parsed = parseFeaturedPromoInput(input)!
     const result = await fetchFeaturedPromoProducts(parsed, { ALIEXPRESS_TRACKING_ID: 'track' })
     expect(call).toHaveBeenCalledTimes(2)
-    expect(call).toHaveBeenCalledWith('aliexpress.affiliate.featuredpromo.products.get', expect.objectContaining({ page_no: 1, page_size: 50, target_currency: 'USD', tracking_id: 'track', category_id: '12' }), expect.anything(), { retryTransientRead: true })
+    expect(call).toHaveBeenCalledWith('aliexpress.affiliate.featuredpromo.products.get', expect.objectContaining({ page_no: 1, page_size: 50, target_currency: 'USD', tracking_id: 'track', category_id: '12', promotion_name: '11.11' }), expect.anything(), { retryTransientRead: true })
     expect(result.items[0]).toMatchObject({ destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=x%2By', image: 'https://ae01.alicdn.com/kf/watch.jpg', salePrice: '9.90', priceCurrency: 'USD', providerProductId: '1234567890' })
     expect(result.items[1]?.destinationUrl).toBe('https://www.aliexpress.com/item/1234567891.html')
     expect(parseFeaturedPromoItems(result.items)).toEqual(result.items)
     expect(parseFeaturedPromoItems([{ ...result.items[0], image: 'https://evil.example/x.png' }])).toBeNull()
+  })
+
+  it('discovers the provider Featured Promotions using the existing client and maps only provider fields', async () => {
+    call.mockResolvedValue({
+      httpStatus: 200,
+      data: {
+        aliexpress_affiliate_featuredpromo_get_response: {
+          resp_result: {
+            resp_code: 200,
+            result: {
+              current_record_count: 2,
+              promos: { promo: [
+                { promo_name: 'Promo A', promo_desc: 'Description A', product_num: 100 },
+                { promo_name: 'Promo B', promo_desc: 'Description B', product_num: '200' },
+              ] },
+            },
+          },
+        },
+      },
+    })
+    const result = await fetchFeaturedPromotions({ ALIEXPRESS_TRACKING_ID: 'track' })
+    expect(call).toHaveBeenCalledOnce()
+    expect(call).toHaveBeenCalledWith('aliexpress.affiliate.featuredpromo.get', { tracking_id: 'track' }, expect.anything(), { retryTransientRead: true })
+    expect(result.promotions).toEqual([
+      { promoName: 'Promo A', promoDescription: 'Description A', productCount: 100 },
+      { promoName: 'Promo B', promoDescription: 'Description B', productCount: 200 },
+    ])
+  })
+
+  it('accepts an empty promotions list, preserves exact promo_name pass-through, and rejects malformed provider data', async () => {
+    expect(parseFeaturedPromotions({ aliexpress_affiliate_featuredpromo_get_response: {
+      resp_result: { resp_code: 200, result: { current_record_count: 0, promos: { promo: [] } } },
+    } })).toEqual({ promotions: [] })
+    const exactName = 'Promo A  '
+    expect(parseFeaturedPromoInput({ ...input, promotionName: exactName })?.promotionName).toBe(exactName)
+    expect(featuredPromoPageParameters(parseFeaturedPromoInput({ ...input, promotionName: exactName })!, 1, 'track').promotion_name).toBe(exactName)
+    expect(() => parseFeaturedPromotions({})).toThrow(/unexpected Featured Promotions/)
+    expect(() => parseFeaturedPromotions({ aliexpress_affiliate_featuredpromo_get_response: {
+      resp_result: { resp_code: 200, result: { promos: { promo: [{ promo_name: 'Bad', product_num: -1 }] } } },
+    } })).toThrow(/invalid Featured Promotion count/)
   })
 })

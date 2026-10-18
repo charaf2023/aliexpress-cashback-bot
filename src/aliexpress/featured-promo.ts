@@ -2,6 +2,7 @@ import { callAliExpress, type AliExpressBusinessParameters, type AliExpressEnv }
 import { preserveCashlyAliExpressDestination } from './url'
 
 export const FEATURED_PROMO_METHOD = 'aliexpress.affiliate.featuredpromo.products.get'
+export const FEATURED_PROMO_INFO_METHOD = 'aliexpress.affiliate.featuredpromo.get'
 export const FEATURED_PROMO_SORTS = ['volumeDesc','volumeAsc','discountDesc','discountAsc','priceAsc','priceDesc','ratingDesc','ratingAsc','commissionDesc','commissionAsc'] as const
 export type FeaturedPromoSort = typeof FEATURED_PROMO_SORTS[number]
 
@@ -49,7 +50,7 @@ export function parseFeaturedPromoItems(value: unknown): FeaturedPromoItem[] | n
     const volume = item.volume === null || Number.isSafeInteger(item.volume) && Number(item.volume) >= 0 ? item.volume as number | null : undefined
     const categoryId = item.categoryId === null || typeof item.categoryId === 'string' && /^\d{1,20}$/.test(item.categoryId) ? item.categoryId as string | null : undefined
     const couponCode = item.couponCode === null || typeof item.couponCode === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(item.couponCode) ? item.couponCode as string | null : undefined
-    const promotionName = typeof item.promotionName === 'string' && item.promotionName.length <= 100 ? item.promotionName : null
+    const promotionName = typeof item.promotionName === 'string' && item.promotionName.length <= 200 ? item.promotionName : null
     const providerRank = Number.isSafeInteger(item.providerRank) && Number(item.providerRank) >= 1 && Number(item.providerRank) <= 500 ? Number(item.providerRank) : null
     if (!providerProductId || !title || !destinationUrl || salePrice === null || !priceCurrency || originalPriceUsd === undefined || image === undefined
       || rating === undefined || volume === undefined || categoryId === undefined || couponCode === undefined || promotionName === null || providerRank === null) return null
@@ -60,10 +61,64 @@ export function parseFeaturedPromoItems(value: unknown): FeaturedPromoItem[] | n
 
 export type FeaturedPromoFetchResult = { items: FeaturedPromoItem[]; pagesFetched: number }
 
+export interface FeaturedPromotion {
+  promoName: string
+  promoDescription: string | null
+  productCount: number
+}
+
+export type FeaturedPromotionsResult = { promotions: FeaturedPromotion[] }
+
+/** Parse only the public discovery fields; never retain or return the raw provider payload. */
+export function parseFeaturedPromotions(data: unknown): FeaturedPromotionsResult {
+  const root = asObject(data)
+  const response = asObject(root?.aliexpress_affiliate_featuredpromo_get_response)
+  if (root?.error_response || !response) throw new Error('AliExpress returned an unexpected Featured Promotions response.')
+  const envelope = asObject(response.resp_result)
+  if (!envelope || String(envelope.resp_code ?? '200') !== '200') {
+    const error = asObject(envelope?.result)
+    throw new Error(typeof error?.resp_msg === 'string' ? error.resp_msg : 'AliExpress could not load Featured Promotions.')
+  }
+  const result = asObject(envelope.result)
+  const promosContainer = asObject(result?.promos)
+  const recordCount = Number(result?.current_record_count ?? 0)
+  if (!result || !Number.isSafeInteger(recordCount) || recordCount < 0) {
+    throw new Error('AliExpress returned an unexpected Featured Promotions response.')
+  }
+  if (!promosContainer && recordCount === 0) return { promotions: [] }
+  if (!promosContainer || !('promo' in promosContainer)) throw new Error('AliExpress returned an unexpected Featured Promotions response.')
+  const rawPromos = promosContainer.promo
+  const values = Array.isArray(rawPromos) ? rawPromos : rawPromos === null || rawPromos === undefined ? [] : [rawPromos]
+  const promotions: FeaturedPromotion[] = []
+  for (const raw of values) {
+    const promo = asObject(raw)
+    if (!promo || typeof promo.promo_name !== 'string' || !promo.promo_name.trim() || promo.promo_name.length > 200) {
+      throw new Error('AliExpress returned an invalid Featured Promotion.')
+    }
+    const productCount = typeof promo.product_num === 'number' ? promo.product_num
+      : typeof promo.product_num === 'string' && /^\d+$/.test(promo.product_num) ? Number(promo.product_num) : NaN
+    if (!Number.isSafeInteger(productCount) || productCount < 0) throw new Error('AliExpress returned an invalid Featured Promotion count.')
+    const description = typeof promo.promo_desc === 'string' ? promo.promo_desc.slice(0, 1000) : null
+    promotions.push({ promoName: promo.promo_name, promoDescription: description, productCount })
+  }
+  return { promotions }
+}
+
+export async function fetchFeaturedPromotions(
+  env: AliExpressEnv & { ALIEXPRESS_TRACKING_ID?: string },
+): Promise<FeaturedPromotionsResult> {
+  const result = await callAliExpress(FEATURED_PROMO_INFO_METHOD, {
+    tracking_id: (env.ALIEXPRESS_TRACKING_ID ?? '').trim() || 'bot',
+  }, env, { retryTransientRead: true })
+  if (result.httpStatus < 200 || result.httpStatus >= 300) throw new Error('AliExpress Featured Promotions request failed.')
+  return parseFeaturedPromotions(result.data)
+}
+
 export function parseFeaturedPromoInput(value: unknown): FeaturedPromoInput | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const item = value as Record<string, unknown>
-  const promotionName = typeof item.promotionName === 'string' ? item.promotionName.trim() : ''
+  // The provider's exact promo_name is sent back to its products endpoint.
+  const promotionName = typeof item.promotionName === 'string' ? item.promotionName : ''
   const categoryId = item.categoryId === '' || item.categoryId === null ? null : typeof item.categoryId === 'string' ? item.categoryId.trim() : null
   const country = typeof item.country === 'string' ? item.country.trim().toUpperCase() : ''
   const currency = typeof item.currency === 'string' ? item.currency.trim().toUpperCase() : ''
@@ -71,7 +126,7 @@ export function parseFeaturedPromoInput(value: unknown): FeaturedPromoInput | nu
   const sort = item.sort
   const pageCount = item.pageCount, pageSize = item.pageSize
   if (Object.keys(item).some(key => !['promotionName','categoryId','country','currency','language','sort','pageCount','pageSize'].includes(key))
-    || promotionName.length > 100 || !/^[A-Z]{2}$/.test(country) || !/^[A-Z]{3}$/.test(currency)
+    || !promotionName.trim() || promotionName.length > 200 || !/^[A-Z]{2}$/.test(country) || !/^[A-Z]{3}$/.test(currency)
     || !/^[A-Z]{2}$/.test(language) || !FEATURED_PROMO_SORTS.includes(sort as FeaturedPromoSort)
     || !Number.isInteger(pageCount) || Number(pageCount) < 1 || Number(pageCount) > 10
     || !Number.isInteger(pageSize) || Number(pageSize) < 1 || Number(pageSize) > 50
