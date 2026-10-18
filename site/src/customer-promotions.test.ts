@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { renderPromotionsHome, renderPromotionHeroHome, renderDealsPage } from './customer-promotions'
 import { promotionPreviewData } from './customer-preview-fixtures'
 import { customerAppEndpointFor } from './customer-app'
+import { readFileSync } from 'node:fs'
 
 describe('signed-in promotional Home', () => {
   it('renders a complete hero-only /app without product, category, or tile catalog markup', () => {
@@ -68,6 +69,18 @@ describe('signed-in promotional Home', () => {
     expect(html).toContain('USD $34.90')
     expect(html).not.toContain('data-featured-product=')
     expect(html.match(/data-deal-item/g)).toHaveLength(12)
+  })
+  it('renders approved provider images in Deals and permits only that CDN in the customer CSP', () => {
+    const fixture = promotionPreviewData('/app/deals') as Parameters<typeof renderDealsPage>[1]
+    const image = 'https://ae01.alicdn.com/kf/example.jpg'
+    const campaign = fixture.campaign!
+    const html = renderDealsPage('en', { ...fixture, campaign: { ...campaign, content: {
+      ...campaign.content, products: [{ ...campaign.content.products[0], image }],
+    } } })
+    expect(html).toContain(`<img src="${image}"`)
+    const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')
+    expect(headers).toMatch(/img-src 'self' data: https:\/\/ae01\.alicdn\.com;/)
+    expect(headers).not.toMatch(/img-src[^;]*\*/)
   })
   it('shows a localized safe empty state on Deals when a LIVE campaign has no ready products', () => {
     const fixture = promotionPreviewData('/app/deals') as Parameters<typeof renderDealsPage>[1]

@@ -12,7 +12,10 @@ describe('AliExpress Featured Promo fetch', () => {
     expect(parseFeaturedPromoInput(input)).toMatchObject({ pageCount: 2, pageSize: 50 })
     expect(parseFeaturedPromoInput({ ...input, pageSize: 51 })).toBeNull()
     expect(parseFeaturedPromoInput({ ...input, pageCount: 11 })).toBeNull()
-    expect(featuredPromoPageParameters(parseFeaturedPromoInput(input)!, 2, 'track')).toMatchObject({ page_no: 2, page_size: 50, category_id: '12', promotion_name: '11.11', target_currency: 'USD', tracking_id: 'track', sort: 'volumeDesc' })
+    const parameters = featuredPromoPageParameters(parseFeaturedPromoInput(input)!, 2, 'track')
+    expect(parameters).toMatchObject({ page_no: 2, page_size: 50, category_id: '12', promotion_name: '11.11', target_currency: 'USD', tracking_id: 'track', sort: 'volumeDesc' })
+    expect(parameters.fields).toContain('product_main_image_url')
+    expect(parameters.fields).toContain('product_small_image_urls')
   })
 
   it('uses the existing signed client and preserves the preferred promotion link exactly', async () => {
@@ -30,6 +33,24 @@ describe('AliExpress Featured Promo fetch', () => {
     expect(result.items[1]?.destinationUrl).toBe('https://www.aliexpress.com/item/1234567891.html')
     expect(parseFeaturedPromoItems(result.items)).toEqual(result.items)
     expect(parseFeaturedPromoItems([{ ...result.items[0], image: 'https://evil.example/x.png' }])).toBeNull()
+  })
+
+  it('uses the first approved small image only when the main provider image is absent or invalid', async () => {
+    call.mockResolvedValue({ httpStatus: 200, data: {
+      aliexpress_affiliate_featuredpromo_products_get_response: { resp_result: { resp_code: 200, result: { products: { product: [
+        { product_id: '1234567890', product_title: 'Watch', product_main_image_url: 'https://ae01.alicdn.com/kf/example.jpg', target_sale_price: '9.90', product_detail_url: 'https://www.aliexpress.com/item/1234567890.html' },
+        { product_id: '1234567891', product_title: 'Earbuds', product_small_image_urls: { string: ['https://evil.example/a.jpg', 'https://ae01.alicdn.com/kf/fallback.webp'] }, target_sale_price: '8.90', product_detail_url: 'https://www.aliexpress.com/item/1234567891.html' },
+        { product_id: '1234567892', product_title: 'No approved image', product_main_image_url: 'https://evil.example/a.jpg', product_small_image_urls: { string: ['https://evil.example/b.jpg'] }, target_sale_price: '7.90', product_detail_url: 'https://www.aliexpress.com/item/1234567892.html' },
+      ] } } } },
+    } })
+    const result = await fetchFeaturedPromoProducts({ ...parseFeaturedPromoInput(input)!, pageCount: 1 }, {})
+    expect(result.items.map(item => item.image)).toEqual([
+      'https://ae01.alicdn.com/kf/example.jpg',
+      'https://ae01.alicdn.com/kf/fallback.webp',
+      null,
+    ])
+    expect(parseFeaturedPromoItems(result.items)).toEqual(result.items)
+    expect(parseFeaturedPromoItems([{ ...result.items[0], image: 'https://ae01.alicdn.com:8443/kf/example.jpg' }])).toBeNull()
   })
 
   it('discovers the provider Featured Promotions using the existing client and maps only provider fields', async () => {

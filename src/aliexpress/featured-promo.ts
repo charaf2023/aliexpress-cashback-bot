@@ -45,7 +45,7 @@ export function parseFeaturedPromoItems(value: unknown): FeaturedPromoItem[] | n
     const salePrice = typeof item.salePrice === 'string' && /^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/.test(item.salePrice) ? item.salePrice : null
     const priceCurrency = typeof item.priceCurrency === 'string' && /^[A-Z]{3}$/.test(item.priceCurrency) ? item.priceCurrency : null
     const originalPriceUsd = item.originalPriceUsd === null || typeof item.originalPriceUsd === 'string' && /^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/.test(item.originalPriceUsd) ? item.originalPriceUsd as string | null : undefined
-    const image = item.image === null || typeof item.image === 'string' && (() => { try { const url = new URL(item.image as string); return url.protocol === 'https:' && url.hostname === 'ae01.alicdn.com' && !url.username && !url.password } catch { return false } })() ? item.image as string | null : undefined
+    const image = item.image === null || approvedProviderImage(item.image) !== null ? item.image as string | null : undefined
     const rating = item.rating === null || typeof item.rating === 'string' && item.rating.length <= 20 ? item.rating as string | null : undefined
     const volume = item.volume === null || Number.isSafeInteger(item.volume) && Number(item.volume) >= 0 ? item.volume as number | null : undefined
     const categoryId = item.categoryId === null || typeof item.categoryId === 'string' && /^\d{1,20}$/.test(item.categoryId) ? item.categoryId as string | null : undefined
@@ -211,7 +211,7 @@ export function featuredPromoPageParameters(input: FeaturedPromoInput, page: num
     page_no: page, page_size: input.pageSize, country: input.country,
     target_currency: input.currency, target_language: input.language,
     sort: input.sort, tracking_id: trackingId.trim() || 'bot',
-    fields: 'product_id,product_title,product_main_image_url,product_detail_url,promotion_link,target_sale_price,target_original_price,product_video_url,evaluate_rate,volume,first_level_category_id,promo_code_info,promotion_name',
+    fields: 'product_id,product_title,product_main_image_url,product_small_image_urls,product_detail_url,promotion_link,target_sale_price,target_original_price,product_video_url,evaluate_rate,volume,first_level_category_id,promo_code_info,promotion_name',
     ...(input.categoryId ? { category_id: input.categoryId } : {}),
     ...(input.promotionName ? { promotion_name: input.promotionName } : {}),
   }
@@ -240,6 +240,27 @@ function extractApiProducts(data: unknown): ApiProduct[] {
   return Array.isArray(raw) ? raw.map(asObject).filter((item): item is ApiProduct => item !== null) : asObject(raw) ? [asObject(raw)!] : []
 }
 
+function approvedProviderImage(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.hostname === 'ae01.alicdn.com' && !url.port && !url.username && !url.password ? value : null
+  } catch { return null }
+}
+
+function firstApprovedProviderImage(raw: ApiProduct): string | null {
+  const main = approvedProviderImage(raw.product_main_image_url)
+  if (main) return main
+  const small = raw.product_small_image_urls
+  const values = Array.isArray(small) ? small : asObject(small)?.string
+  const candidates = Array.isArray(values) ? values : [values]
+  for (const candidate of candidates) {
+    const image = approvedProviderImage(candidate)
+    if (image) return image
+  }
+  return null
+}
+
 function normalizeApiProduct(raw: ApiProduct, promotionName: string, rank: number, currency: string): FeaturedPromoItem | null {
   const providerProductId = text(raw.product_id)
   const title = text(raw.product_title)
@@ -247,14 +268,7 @@ function normalizeApiProduct(raw: ApiProduct, promotionName: string, rank: numbe
     ?? (!raw.promotion_link ? preserveCashlyAliExpressDestination(text(raw.product_detail_url) ?? '') : null)
   const salePrice = decimal(raw.target_sale_price)
   if (!providerProductId || !/^\d{1,30}$/.test(providerProductId) || !title || title.length > 120 || !destination || !salePrice) return null
-  const rawImage = text(raw.product_main_image_url)
-  let image: string | null = null
-  if (rawImage) {
-    try {
-      const parsed = new URL(rawImage)
-      if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'ae01.alicdn.com' && !parsed.username && !parsed.password) image = rawImage
-    } catch { /* provider image is optional; imported item will need attention */ }
-  }
+  const image = firstApprovedProviderImage(raw)
   const volume = Number(text(raw.lastest_volume ?? raw.volume))
   return {
     providerProductId, title, image, salePrice, priceCurrency: currency,

@@ -9,7 +9,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../../src/db/client', () => ({ createDatabase: () => ({ execute: async () => ({ rows: state.campaign ? [state.campaign] : [] }) }) }))
 vi.mock('./action-db', () => ({ createActionDatabase: () => ({ execute: state.saveExecute }) }))
 import { importAliExpressPromotionProducts, listHomePromotions, safePromotionRow, saveHomePromotion, setHomePromotionPublished } from './home-promotions'
-import { parsePromotionCampaignInput, parsePromotionContent } from '../../src/promotions/model'
+import { activePromotionContent, parsePromotionCampaignInput, parsePromotionContent, promotionProductReadinessIssues } from '../../src/promotions/model'
 import { promoMediaContentType, promoMediaObjectKey } from '../../src/promotions/media'
 
 const local = { en: 'Sale', ar: 'Ø¹Ø±Ø¶', fr: 'Offre' }
@@ -171,6 +171,9 @@ describe('Home Promotions publication validation', () => {
     const serialized = new PgDialect().sqlToQuery(query).params.find((value): value is string => typeof value === 'string' && value.includes('providerProductId'))
     const saved = JSON.parse(serialized!).products[0]
     expect(saved).toMatchObject({ id: 'ae-1234567890', source: 'aliexpress_auto', providerProductId: '1234567890', providerRating: '4.8', providerVolume: 90, published: true, aliExpressProductUrl: providerItem.destinationUrl, image: providerItem.image })
+    const publicContent = activePromotionContent(parsePromotionContent({ ...content(), products: [saved] })!, '2026-11-11T12:00:00.000Z')
+    expect(promotionProductReadinessIssues(saved)).toEqual([])
+    expect(publicContent.products[0]?.image).toBe(providerItem.image)
     expect(saved.coupons).toEqual([])
     expect(state.saveExecute).toHaveBeenCalledOnce()
   })
@@ -194,6 +197,26 @@ describe('Home Promotions publication validation', () => {
 
     expect(repeated).toMatchObject({ ok: true, importedNew: 0, updated: 0, unchanged: 1, version: 2 })
     expect(state.saveExecute).not.toHaveBeenCalled()
+  })
+
+  it('refreshes only an imported product image on re-import without touching a manual image', async () => {
+    const manualImage = '/media/promotions/11111111-1111-4111-8111-111111111111.png'
+    const existingAuto = product('ae-1234567890', { source: 'aliexpress_auto', providerProductId: '1234567890', image: 'https://ae01.alicdn.com/kf/old.jpg' })
+    const manual = product('owner-watch', { source: 'manual', image: manualImage })
+    state.campaign = stored({ content: { ...content(), products: [manual, existingAuto] } })
+    const incoming = {
+      providerProductId: '1234567890', title: 'Provider watch', image: 'https://ae01.alicdn.com/kf/new.jpg',
+      salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90',
+      destinationUrl: 'https://s.click.aliexpress.com/e/_abc', rating: null, volume: null,
+      categoryId: null, couponCode: null, promotionName: '11.11', providerRank: 1,
+    }
+    const result = await importAliExpressPromotionProducts(7, 1, [incoming], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    expect(result).toMatchObject({ ok: true, updated: 1 })
+    const query = state.saveExecute.mock.calls.at(-1)?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const serialized = new PgDialect().sqlToQuery(query).params.find((value): value is string => typeof value === 'string' && value.includes('providerProductId'))
+    const savedProducts = JSON.parse(serialized!).products
+    expect(savedProducts.find((item: { id: string }) => item.id === 'owner-watch').image).toBe(manualImage)
+    expect(savedProducts.find((item: { id: string }) => item.id === 'ae-1234567890').image).toBe(incoming.image)
   })
 
   it('keeps an unready provider product Draft and returns its exact readiness reason', async () => {
