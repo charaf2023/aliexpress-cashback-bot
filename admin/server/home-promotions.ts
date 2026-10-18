@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { createActionDatabase, type AdminActionDatabaseEnv } from './action-db'
+import { promoMediaContentType, promoMediaObjectKey } from '../../src/promotions/media'
 import { firstPartyPromoImage, isValidPublishedPromotionProduct, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promotionCampaignReadinessIssues, publishedPromotionProductCount, type PromotionCampaignInput, type PromotionContent, type PromotionReadinessIssue } from '../../src/promotions/model'
 
 type PromotionRow = Record<string, unknown>
@@ -108,10 +109,9 @@ async function missingMediaIssues(campaign: ReturnType<typeof safePromotionRow>,
   const results: PromotionReadinessIssue[] = []
   for (const [path, ref] of refs) {
     if (!ref?.startsWith('/media/promotions/')) continue
-    const key = ref.slice('/media/promotions/'.length)
-    const extension = key.slice(key.lastIndexOf('.') + 1)
-    const expectedType = extension === 'jpg' ? 'image/jpeg' : extension === 'png' ? 'image/png' : 'image/webp'
-    const object = bucket ? await bucket.head(key) : null
+    const key = promoMediaObjectKey(ref)
+    const expectedType = promoMediaContentType(ref)
+    const object = bucket && key ? await bucket.head(key) : null
     if (!object || object.httpMetadata?.contentType?.split(';', 1)[0].trim().toLowerCase() !== expectedType) {
       results.push({ code: 'promotion_media_unavailable', path, message: `${path}: uploaded image is missing or has an unexpected image type.` })
     }

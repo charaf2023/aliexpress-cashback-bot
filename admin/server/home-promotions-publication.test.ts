@@ -8,8 +8,9 @@ const state = vi.hoisted(() => ({
 }))
 vi.mock('../../src/db/client', () => ({ createDatabase: () => ({ execute: async () => ({ rows: state.campaign ? [state.campaign] : [] }) }) }))
 vi.mock('./action-db', () => ({ createActionDatabase: () => ({ execute: state.saveExecute }) }))
-import { safePromotionRow, saveHomePromotion, setHomePromotionPublished } from './home-promotions'
+import { listHomePromotions, safePromotionRow, saveHomePromotion, setHomePromotionPublished } from './home-promotions'
 import { parsePromotionCampaignInput, parsePromotionContent } from '../../src/promotions/model'
+import { promoMediaContentType, promoMediaObjectKey } from '../../src/promotions/media'
 
 const local = { en: 'Sale', ar: 'Ø¹Ø±Ø¶', fr: 'Offre' }
 const product = (id: string, overrides: Record<string, unknown> = {}) => ({ id, enabled: true, published: true, sortOrder: 1, image: null,
@@ -63,8 +64,65 @@ describe('Home Promotions publication validation', () => {
     const head = vi.fn(async () => ({ httpMetadata: { contentType: 'image/png' } }))
     const result = await setHomePromotionPublished(7, true, 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' }, { head } as unknown as R2Bucket)
     expect(result).toMatchObject({ ok: true, id: 7, version: 2, published: true, summary: { campaignName: '11.11', heroImageConfigured: true, publishedProducts: 1 } })
-    expect(head).toHaveBeenCalledWith('11111111-1111-4111-8111-111111111111.png')
+    expect(head).toHaveBeenCalledWith('promotions/11111111-1111-4111-8111-111111111111.png')
     expect(state.saveExecute).toHaveBeenCalledOnce()
+  })
+
+  it('persists product upload references, validates their prefixed R2 objects, and accepts replacement images', async () => {
+    const firstImage = '/media/promotions/11111111-1111-4111-8111-111111111111.png'
+    const secondImage = '/media/promotions/22222222-2222-4222-8222-222222222222.jpg'
+    const replacement = '/media/promotions/33333333-3333-4333-8333-333333333333.webp'
+    expect([promoMediaObjectKey(firstImage), promoMediaContentType(firstImage)]).toEqual(['promotions/11111111-1111-4111-8111-111111111111.png', 'image/png'])
+    const uploadedContent = { ...content(), products: [
+      product('product-a', { image: firstImage }), product('product-b', { image: secondImage }),
+    ] }
+    const input = parsePromotionCampaignInput({
+      id: 7, expectedVersion: 1, campaignName: '11.11', priority: 100, enabled: true, published: false,
+      startsAt: null, endsAt: null, content: uploadedContent,
+    })!
+    expect(input.content.products.map(item => item.image)).toEqual([firstImage, secondImage])
+    await saveHomePromotion(input, 'owner', { ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    const query = state.saveExecute.mock.calls[0]?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const savedJson = new PgDialect().sqlToQuery(query).params
+      .find((value): value is string => typeof value === 'string' && value.includes('product-a'))
+    expect(savedJson).toBeDefined()
+    const savedContent = JSON.parse(savedJson!)
+    expect(savedContent.products.map((item: { image: string }) => item.image)).toEqual([firstImage, secondImage])
+    state.campaign = stored({ version: 2, content: savedContent })
+
+    const available = new Set([
+      'promotions/11111111-1111-4111-8111-111111111111.png',
+      'promotions/22222222-2222-4222-8222-222222222222.jpg',
+    ])
+    const head = vi.fn(async (key: string) => available.has(key)
+      ? { httpMetadata: { contentType: key.endsWith('.jpg') ? 'IMAGE/JPEG; charset=binary' : key.endsWith('.webp') ? 'image/webp' : 'image/png' } }
+      : null)
+    const firstRead = await listHomePromotions({ DATABASE_URL: 'unused' }, { head } as unknown as R2Bucket)
+    expect(firstRead.campaigns[0]?.content.products.map(item => item.image)).toEqual([firstImage, secondImage])
+    expect(head.mock.calls.map(([key]) => key)).toContain('promotions/11111111-1111-4111-8111-111111111111.png')
+    expect(head.mock.calls.map(([key]) => key)).toContain('promotions/22222222-2222-4222-8222-222222222222.jpg')
+    expect(await Promise.all(head.mock.results.map(result => result.value))).toEqual([
+      { httpMetadata: { contentType: 'image/png' } },
+      { httpMetadata: { contentType: 'IMAGE/JPEG; charset=binary' } },
+    ])
+    expect(firstRead.campaigns[0]?.readiness).toMatchObject({ ready: true, blockers: [] })
+
+    const replacementInput = parsePromotionCampaignInput({
+      id: 7, expectedVersion: 2, campaignName: '11.11', priority: 100, enabled: true, published: false,
+      startsAt: null, endsAt: null, content: { ...savedContent, products: [
+        product('product-a', { image: replacement }), product('product-b', { image: secondImage }),
+      ] },
+    })!
+    await saveHomePromotion(replacementInput, 'owner', { ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    const replacementQuery = state.saveExecute.mock.calls[1]?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const replacementJson = new PgDialect().sqlToQuery(replacementQuery).params
+      .find((value): value is string => typeof value === 'string' && value.includes('product-a'))
+    expect(replacementJson).toBeDefined()
+    state.campaign = stored({ version: 3, content: JSON.parse(replacementJson!) })
+    available.add('promotions/33333333-3333-4333-8333-333333333333.webp')
+    const reread = await listHomePromotions({ DATABASE_URL: 'unused' }, { head } as unknown as R2Bucket)
+    expect(reread.campaigns[0]?.content.products.map(item => item.image)).toEqual([replacement, secondImage])
+    expect(reread.campaigns[0]?.readiness).toMatchObject({ ready: true, blockers: [] })
   })
 
   it('allows incomplete Draft products and reports campaign/media blockers before publication', async () => {

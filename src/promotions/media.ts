@@ -7,6 +7,19 @@ const MAX_HERO_BYTES = 8 * 1024 * 1024
 const MAX_OTHER_BYTES = 4 * 1024 * 1024
 const mediaPath = /^\/media\/promotions\/([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.(jpg|png|webp)$/
 
+/** Resolve a validated first-party media URL to its canonical private R2 key. */
+export function promoMediaObjectKey(path: string): string | null {
+  const match = mediaPath.exec(path)
+  return match ? `promotions/${match[1]}.${match[2]}` : null
+}
+
+/** Derive the only content type allowed for a generated promotion media path. */
+export function promoMediaContentType(path: string): string | null {
+  const match = mediaPath.exec(path)
+  if (!match) return null
+  return match[2] === 'jpg' ? 'image/jpeg' : `image/${match[2]}`
+}
+
 export function promoMediaKind(value: string | null): PromoMediaKind | null {
   return value === 'hero' || value === 'product' || value === 'category' || value === 'tile' ? value : null
 }
@@ -49,12 +62,12 @@ export async function uploadPromoMedia(request: Request, bucket: R2Bucket | unde
 }
 
 export async function getPromoMedia(path: string, bucket: R2Bucket | undefined): Promise<Response> {
-  const match = mediaPath.exec(path)
-  if (!match) return new Response('Not found', { status: 404 })
+  const key = promoMediaObjectKey(path)
+  const expected = promoMediaContentType(path)
+  if (!key || !expected) return new Response('Not found', { status: 404 })
   if (!bucket) return new Response('Media unavailable', { status: 503 })
-  const object = await bucket.get(`promotions/${match[1]}.${match[2]}`)
+  const object = await bucket.get(key)
   if (!object) return new Response('Not found', { status: 404 })
-  const expected = match[2] === 'jpg' ? 'image/jpeg' : `image/${match[2]}`
   if (object.httpMetadata?.contentType !== expected) return new Response('Not found', { status: 404 })
   return new Response(object.body, { headers: {
     'content-type': expected,

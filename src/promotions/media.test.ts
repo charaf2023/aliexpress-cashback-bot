@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { getPromoMedia, uploadPromoMedia } from './media'
+import { getPromoMedia, promoMediaContentType, promoMediaObjectKey, uploadPromoMedia } from './media'
 import { firstPartyPromoImage } from './model'
 
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
@@ -45,5 +45,16 @@ describe('promotion media boundary', () => {
     expect(response.headers.get('cache-control')).toContain('immutable')
     expect(get).toHaveBeenCalledWith(path.slice('/media/'.length))
     expect((await getPromoMedia(path, { get: async () => null } as unknown as R2Bucket)).status).toBe(404)
+  })
+
+  it('uses the same prefixed canonical R2 key for media readiness and delivery', async () => {
+    const path = '/media/promotions/123e4567-e89b-42d3-a456-426614174000.jpg'
+    expect(promoMediaObjectKey(path)).toBe('promotions/123e4567-e89b-42d3-a456-426614174000.jpg')
+    expect(promoMediaContentType(path)).toBe('image/jpeg')
+    expect(promoMediaObjectKey('/media/promotions/../secret.jpg')).toBeNull()
+    expect(promoMediaContentType('/media/promotions/../secret.jpg')).toBeNull()
+    const get = vi.fn(async () => ({ body: new Blob([png]).stream(), size: png.length, httpMetadata: { contentType: 'image/jpeg' } }))
+    expect((await getPromoMedia(path, { get } as unknown as R2Bucket)).status).toBe(200)
+    expect(get).toHaveBeenCalledWith(promoMediaObjectKey(path))
   })
 })
