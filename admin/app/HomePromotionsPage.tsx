@@ -156,9 +156,10 @@ export function HomePromotionsPage() {
     setBusy(true);setMessage('')
     try{
       const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
-      const result=await adminPost<{importedNew:number;updated:number;unchanged:number;rejected:Array<{providerProductId:string;reason:string}>;cacheNote:string;cacheInvalidated:boolean}>(`/api/admin/actions/home-promotions/${draft.id}/featured-promo/import`,{expectedVersion:draft.expectedVersion,items},csrf.csrfToken)
+      const result=await adminPost<{importedNew:number;updated:number;unchanged:number;rejected:Array<{providerProductId:string;reason:string}>;needsAttention:Array<{providerProductId:string;reasons:string[]}>;cacheNote:string;cacheInvalidated:boolean}>(`/api/admin/actions/home-promotions/${draft.id}/featured-promo/import`,{expectedVersion:draft.expectedVersion,items},csrf.csrfToken)
       const rejectionDetails=result.rejected.map(item=>`${item.providerProductId}: ${item.reason}`).join('; ')
-      setMessage(`Fetched ${fetchedPromo.length} · Selected ${items.length} · Imported new ${result.importedNew} · Updated ${result.updated} · Unchanged ${result.unchanged} · Rejected/needs attention ${result.rejected.length}${rejectionDetails?`: ${rejectionDetails}`:''}. ${result.cacheNote}`)
+      const attentionDetails=result.needsAttention.map(item=>`${item.providerProductId}: ${item.reasons.join(', ')}`).join('; ')
+      setMessage(`Fetched ${fetchedPromo.length} · Selected ${items.length} · Imported new ${result.importedNew} · Updated ${result.updated} · Unchanged ${result.unchanged} · Rejected ${result.rejected.length}${rejectionDetails?`: ${rejectionDetails}`:''} · Needs attention ${result.needsAttention.length}${attentionDetails?`: ${attentionDetails}`:''}. ${result.cacheNote}`)
       setSelectedProviderItems([]);await refresh(true,draft.id)
     }catch(error){setMessage(error instanceof Error?error.message:'AliExpress products could not be imported. Refresh and try again.')}
     finally{setBusy(false)}

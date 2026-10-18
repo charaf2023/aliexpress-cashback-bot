@@ -195,4 +195,23 @@ describe('Home Promotions publication validation', () => {
     expect(repeated).toMatchObject({ ok: true, importedNew: 0, updated: 0, unchanged: 1, version: 2 })
     expect(state.saveExecute).not.toHaveBeenCalled()
   })
+
+  it('keeps an unready provider product Draft and returns its exact readiness reason', async () => {
+    state.campaign = stored({ content: { ...content(), products: [] } })
+    const providerItem = {
+      providerProductId: '1234500000', title: 'Zero-price item', image: 'https://ae01.alicdn.com/kf/item.jpg',
+      salePrice: '0.00', priceCurrency: 'USD', originalPriceUsd: '19.90',
+      destinationUrl: 'https://s.click.aliexpress.com/e/_zero?aff=exact', rating: null, volume: null,
+      categoryId: null, couponCode: null, promotionName: '11.11', providerRank: 3,
+    }
+
+    const imported = await importAliExpressPromotionProducts(7, 1, [providerItem], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    const query = state.saveExecute.mock.calls.at(-1)?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const serialized = new PgDialect().sqlToQuery(query).params.find((value): value is string => typeof value === 'string' && value.includes('providerProductId'))
+    const savedProduct = JSON.parse(serialized!).products[0]
+
+    expect(imported).toMatchObject({ ok: true, importedNew: 1, needsAttention: [{ providerProductId: '1234500000', reasons: [expect.stringContaining('sale price must be greater than $0.00 USD')] }] })
+    expect(savedProduct.published).toBe(false)
+    expect(state.saveExecute).toHaveBeenCalledOnce()
+  })
 })

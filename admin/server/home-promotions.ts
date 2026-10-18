@@ -3,7 +3,7 @@ import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { createActionDatabase, type AdminActionDatabaseEnv } from './action-db'
 import { promoMediaContentType, promoMediaObjectKey } from '../../src/promotions/media'
 import type { FeaturedPromoItem } from '../../src/aliexpress/featured-promo'
-import { firstPartyPromoImage, isValidPublishedPromotionProduct, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promotionCampaignReadinessIssues, publishedPromotionProductCount, type PromotionCampaignInput, type PromotionContent, type PromotionReadinessIssue } from '../../src/promotions/model'
+import { firstPartyPromoImage, isValidPublishedPromotionProduct, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promotionCampaignReadinessIssues, promotionProductReadinessIssues, publishedPromotionProductCount, type PromotionCampaignInput, type PromotionContent, type PromotionReadinessIssue } from '../../src/promotions/model'
 import { preserveCashlyAliExpressDestination } from '../../src/aliexpress/url'
 
 type PromotionRow = Record<string, unknown>
@@ -99,7 +99,7 @@ export async function deleteDraftHomePromotion(
   return { ok: true, campaignName: row.campaign_name ?? confirmationName, products: Number(row.products ?? 0), categories: Number(row.categories ?? 0), tiles: Number(row.tiles ?? 0) }
 }
 
-export type PromotionImportResult = { ok: true; importedNew: number; updated: number; unchanged: number; rejected: Array<{ providerProductId: string; reason: string }>; version: number; campaignLive: boolean }
+export type PromotionImportResult = { ok: true; importedNew: number; updated: number; unchanged: number; rejected: Array<{ providerProductId: string; reason: string }>; needsAttention: Array<{ providerProductId: string; reasons: string[] }>; version: number; campaignLive: boolean }
   | { ok: false; reason: 'not_found' | 'stale_version' | 'campaign_full' }
 
 export async function importAliExpressPromotionProducts(
@@ -111,6 +111,7 @@ export async function importAliExpressPromotionProducts(
   const products = [...current.content.products]
   let importedNew = 0, updated = 0, unchanged = 0
   const rejected: Array<{ providerProductId: string; reason: string }> = []
+  const needsAttention: Array<{ providerProductId: string; reasons: string[] }> = []
   const unique = new Map<string, FeaturedPromoItem>()
   for (const item of selected) {
     if (unique.has(item.providerProductId)) { unchanged += 1; continue }
@@ -140,7 +141,12 @@ export async function importAliExpressPromotionProducts(
       providerLastSyncedAt: new Date().toISOString(), providerRating: item.rating, providerVolume: item.volume,
     }
     const candidate = { ...product, published: true }
-    product.published = isValidPublishedPromotionProduct(candidate)
+    const readinessIssues = promotionProductReadinessIssues(candidate)
+    product.published = readinessIssues.length === 0
+    if (readinessIssues.length > 0) needsAttention.push({
+      providerProductId: item.providerProductId,
+      reasons: readinessIssues.map((issue) => issue.message),
+    })
     if (base) {
       const comparable = (value: typeof product) => JSON.stringify(value, (key, entry) => key === 'providerLastSyncedAt' ? undefined
         : entry && typeof entry === 'object' && !Array.isArray(entry)
@@ -151,12 +157,12 @@ export async function importAliExpressPromotionProducts(
     } else if (products.length < 30) { products.push(product); importedNew += 1 }
     else { rejected.push({ providerProductId: item.providerProductId, reason: 'campaign_product_limit' }) }
   }
-  if (!importedNew && !updated) return { ok: true, importedNew, updated, unchanged, rejected, version: current.version, campaignLive: current.published }
+  if (!importedNew && !updated) return { ok: true, importedNew, updated, unchanged, rejected, needsAttention, version: current.version, campaignLive: current.published }
   const input = parsePromotionCampaignInput({ ...current, expectedVersion, content: { ...current.content, products } })
   if (!input) throw new Error('Imported promotion content failed validation.')
   const saved = await saveHomePromotion(input, actorSubject, env)
   if (!saved) return { ok: false, reason: 'stale_version' }
-  return { ok: true, importedNew, updated, unchanged, rejected, version: saved.version, campaignLive: current.published }
+  return { ok: true, importedNew, updated, unchanged, rejected, needsAttention, version: saved.version, campaignLive: current.published }
 }
 
 function preserveDestination(value: string): string | null {
