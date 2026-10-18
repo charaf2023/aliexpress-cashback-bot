@@ -5,7 +5,7 @@ import { PromoImageField, imagePreview } from './PromoImageField'
 import { firstPartyPromoImage, isValidPublishedPromotionProduct, promotionProductReadinessIssues, setPromotionProductsPublished } from '../../src/promotions/model'
 import type { LocalizedPromoText, PromotionCampaignInput, PromotionCategory, PromotionCoupon, PromotionContent, PromotionProduct, PromotionTile } from '../../src/promotions/model'
 import { AdminApiError } from './api'
-import type { FeaturedPromoItem, FeaturedPromoSort, FeaturedPromotion } from '../../src/aliexpress/featured-promo'
+import type { FeaturedPromoImageDiagnostic, FeaturedPromoItem, FeaturedPromoSort, FeaturedPromotion } from '../../src/aliexpress/featured-promo'
 
 type ReadinessIssue = { code: string; path: string; message: string }
 type StoredCampaign = PromotionCampaignInput & { id: number; version: number; updatedAt: string; readiness: { ready: boolean; blockers: ReadinessIssue[] } }
@@ -88,6 +88,7 @@ export function HomePromotionsPage() {
   const [activeContext,setActiveContext]=useState('Campaign details')
   const [promoFetch,setPromoFetch]=useState({promotionName:'',categoryId:'',country:'DZ',currency:'USD',language:'EN',sort:'volumeDesc' as FeaturedPromoSort,pageCount:1,pageSize:10})
   const [fetchedPromo,setFetchedPromo]=useState<FeaturedPromoItem[]>([]),[selectedProviderItems,setSelectedProviderItems]=useState<string[]>([]),[fetchBusy,setFetchBusy]=useState(false)
+  const [promoImageDiagnostics,setPromoImageDiagnostics]=useState<FeaturedPromoImageDiagnostic[]>([])
   const [featuredPromotions,setFeaturedPromotions]=useState<FeaturedPromotion[]>([]),[promoDiscoveryBusy,setPromoDiscoveryBusy]=useState(false),[promoDiscoveryMessage,setPromoDiscoveryMessage]=useState(''),[promoDiscoveryCount,setPromoDiscoveryCount]=useState<number|null>(null),[promoDiscoveryTime,setPromoDiscoveryTime]=useState<string|null>(null)
   const [promoRpcHealth,setPromoRpcHealth]=useState<{rpcReachable:boolean;methodAvailable:boolean;correlationId:string}|null>(null),[promoRpcHealthBusy,setPromoRpcHealthBusy]=useState(false)
   const [deleteTarget,setDeleteTarget]=useState<StoredCampaign|null>(null),[deleteConfirmation,setDeleteConfirmation]=useState('')
@@ -145,11 +146,11 @@ export function HomePromotionsPage() {
   const fetchProviderPromos=async()=>{
     if(!promoFetch.promotionName||!featuredPromotions.some(promotion=>promotion.promoName===promoFetch.promotionName)){setMessage('Select a Featured Promotion first.');return}
     if(featuredPromotions.find(promotion=>promotion.promoName===promoFetch.promotionName)?.productCount===0){setMessage('This promotion currently reports 0 products.');return}
-    setFetchBusy(true);setMessage('');setFetchedPromo([]);setSelectedProviderItems([])
+    setFetchBusy(true);setMessage('');setFetchedPromo([]);setPromoImageDiagnostics([]);setSelectedProviderItems([])
     try{
       const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
-      const result=await adminPost<{items:FeaturedPromoItem[];pagesFetched:number}>('/api/admin/actions/home-promotions/featured-promo/fetch',promoFetch,csrf.csrfToken)
-      setFetchedPromo(result.items);setMessage(`Promotion: ${promoFetch.promotionName} · ${result.items.length} products returned from ${result.pagesFetched} page(s). Nothing has been imported yet.`)
+      const result=await adminPost<{items:FeaturedPromoItem[];pagesFetched:number;imageDiagnostics:FeaturedPromoImageDiagnostic[]}>('/api/admin/actions/home-promotions/featured-promo/fetch',promoFetch,csrf.csrfToken)
+      setFetchedPromo(result.items);setPromoImageDiagnostics(result.imageDiagnostics??[]);setMessage(`Promotion: ${promoFetch.promotionName} · ${result.items.length} products returned from ${result.pagesFetched} page(s). Nothing has been imported yet.`)
     }catch(error){setMessage(error instanceof Error?error.message:'AliExpress promo fetch failed. No campaign content was changed.')}
     finally{setFetchBusy(false)}
   }
@@ -318,6 +319,7 @@ export function HomePromotionsPage() {
       <button type="button" disabled={fetchBusy||busy||dirty||!promoFetch.promotionName||!featuredPromotions.some(item=>item.promoName===promoFetch.promotionName)||featuredPromotions.find(item=>item.promoName===promoFetch.promotionName)?.productCount===0} onClick={()=>void fetchProviderPromos()}>{fetchBusy?'Fetching…':'Fetch products'}</button>
       {promoFetch.promotionName&&<p><strong>Promotion:</strong> {promoFetch.promotionName} · <strong>Campaign destination:</strong> {draft.id?draft.campaignName:'Select a campaign first.'}</p>}
       {fetchedPromo.length>0&&<><p>{fetchedPromo.length} fetched · {selectedProviderItems.length} selected · {availableProductSlots} of 30 product slots remaining in the current campaign. Updates to existing AliExpress records do not use a new slot.</p><div className="promo-admin-provider-results"><table><thead><tr><th>Select</th><th>Product</th><th>Sale</th><th>Original</th><th>Rating / volume</th><th>Category</th><th>Destination</th><th>Provider ID</th></tr></thead><tbody>{fetchedPromo.map(item=><tr key={item.providerProductId}><td><input aria-label={`Select provider product ${item.providerProductId}`} type="checkbox" checked={selectedProviderItems.includes(item.providerProductId)} onChange={event=>setSelectedProviderItems(current=>event.target.checked?[...current,item.providerProductId]:current.filter(id=>id!==item.providerProductId))}/></td><td>{item.image&&<img src={item.image} alt="" width="48" height="48" loading="lazy"/>} {item.title}</td><td>{item.priceCurrency} {item.salePrice}</td><td>{item.originalPriceUsd?`${item.priceCurrency} ${item.originalPriceUsd}`:'—'}</td><td>{item.rating??'—'} / {item.volume??'—'}</td><td>{item.categoryId??'—'}</td><td><a href={item.destinationUrl} target="_blank" rel="noreferrer">Open AliExpress</a></td><td>{item.providerProductId}</td></tr>)}</tbody></table></div><div className="promo-bulk-toolbar"><button type="button" disabled={!draft.id||dirty||busy||!selectedProviderItems.length||selectedNewCount>availableProductSlots} onClick={()=>void importProviderPromos(fetchedPromo.filter(item=>selectedProviderItems.includes(item.providerProductId)))}>Import selected ({selectedProviderItems.length})</button><button type="button" disabled={!draft.id||dirty||busy||!fetchedPromo.length||allNewCount>availableProductSlots} onClick={()=>void importProviderPromos(fetchedPromo)}>Import all ({fetchedPromo.length})</button><button type="button" onClick={()=>setSelectedProviderItems(fetchedPromo.map(item=>item.providerProductId))}>Select all</button><button type="button" onClick={()=>setSelectedProviderItems([])}>Clear selection</button></div>{allNewCount>availableProductSlots&&<p role="status">This campaign can store at most 30 products. Select up to {availableProductSlots} new products, or delete existing Draft campaign products first.</p>}</>}
+      {fetchedPromo.length>0&&<details className="promo-provider-image-diagnostics"><summary>Provider image trace (read-only fetch)</summary><ul>{fetchedPromo.map(item=>{const diagnostic=promoImageDiagnostics.find(entry=>entry.providerProductId===item.providerProductId);return <li key={item.providerProductId}><strong>{item.providerProductId}</strong> · Main image present: {diagnostic?.mainImagePresent?'Yes':'No'} · Small images: {diagnostic?.smallImageCount??'Unknown'} · Selected approved image: {diagnostic?.selectedApprovedImageUrl??'None'} · Preview image: {item.image??'None'}</li>})}</ul></details>}
     </section>
     <section onFocusCapture={()=>setActiveContext('Products')}>
       <h2>Featured products</h2>

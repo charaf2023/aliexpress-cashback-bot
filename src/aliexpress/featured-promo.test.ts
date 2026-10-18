@@ -30,6 +30,10 @@ describe('AliExpress Featured Promo fetch', () => {
     expect(call).toHaveBeenCalledTimes(2)
     expect(call).toHaveBeenCalledWith('aliexpress.affiliate.featuredpromo.products.get', expect.objectContaining({ page_no: 1, page_size: 50, target_currency: 'USD', tracking_id: 'track', category_id: '12', promotion_name: '11.11' }), expect.anything(), { retryTransientRead: true })
     expect(result.items[0]).toMatchObject({ destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=x%2By', image: 'https://ae01.alicdn.com/kf/watch.jpg', salePrice: '9.90', priceCurrency: 'USD', providerProductId: '1234567890' })
+    expect(result.imageDiagnostics).toEqual([
+      { providerProductId: '1234567890', mainImagePresent: true, smallImageCount: 0, selectedApprovedImageUrl: 'https://ae01.alicdn.com/kf/watch.jpg' },
+      { providerProductId: '1234567891', mainImagePresent: false, smallImageCount: 0, selectedApprovedImageUrl: null },
+    ])
     expect(result.items[1]?.destinationUrl).toBe('https://www.aliexpress.com/item/1234567891.html')
     expect(parseFeaturedPromoItems(result.items)).toEqual(result.items)
     expect(parseFeaturedPromoItems([{ ...result.items[0], image: 'https://evil.example/x.png' }])).toBeNull()
@@ -48,6 +52,11 @@ describe('AliExpress Featured Promo fetch', () => {
       'https://ae01.alicdn.com/kf/example.jpg',
       'https://ae01.alicdn.com/kf/fallback.webp',
       null,
+    ])
+    expect(result.imageDiagnostics.map(item => [item.mainImagePresent, item.smallImageCount, item.selectedApprovedImageUrl])).toEqual([
+      [true, 0, 'https://ae01.alicdn.com/kf/example.jpg'],
+      [false, 2, 'https://ae01.alicdn.com/kf/fallback.webp'],
+      [true, 1, null],
     ])
     expect(parseFeaturedPromoItems(result.items)).toEqual(result.items)
     expect(parseFeaturedPromoItems([{ ...result.items[0], image: 'https://ae01.alicdn.com:8443/kf/example.jpg' }])).toBeNull()

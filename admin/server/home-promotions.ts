@@ -126,10 +126,14 @@ export async function importAliExpressPromotionProducts(
     if (!/^\d{1,30}$/.test(item.providerProductId) || !destination || !/^[0-9]+(?:\.[0-9]{1,2})?$/.test(item.salePrice)) {
       rejected.push({ providerProductId: item.providerProductId.slice(0, 80), reason: 'invalid_provider_product' }); continue
     }
-    const parsedImage = firstPartyPromoImage(item.image)
-    const image = parsedImage ?? null
-    const couponCode = item.couponCode && /^[A-Za-z0-9_-]{1,40}$/.test(item.couponCode) ? item.couponCode : null
     const base = existingIndex >= 0 ? products[existingIndex] : null
+    const parsedImage = firstPartyPromoImage(item.image)
+    const image = parsedImage ?? (base?.source === 'aliexpress_auto' ? base.image : null)
+    if (!image) {
+      rejected.push({ providerProductId: item.providerProductId, reason: 'approved_provider_image_missing' })
+      continue
+    }
+    const couponCode = item.couponCode && /^[A-Za-z0-9_-]{1,40}$/.test(item.couponCode) ? item.couponCode : null
     const product: PromotionContent['products'][number] = {
       id: `ae-${item.providerProductId}`, published: false, sortOrder: Math.max(0, Math.min(1000, item.providerRank)),
       image, title: { en: item.title, ar: item.title, fr: item.title }, description: { en: '', ar: '', fr: '' },

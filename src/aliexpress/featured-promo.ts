@@ -59,7 +59,13 @@ export function parseFeaturedPromoItems(value: unknown): FeaturedPromoItem[] | n
   return parsed
 }
 
-export type FeaturedPromoFetchResult = { items: FeaturedPromoItem[]; pagesFetched: number }
+export type FeaturedPromoImageDiagnostic = {
+  providerProductId: string
+  mainImagePresent: boolean
+  smallImageCount: number
+  selectedApprovedImageUrl: string | null
+}
+export type FeaturedPromoFetchResult = { items: FeaturedPromoItem[]; pagesFetched: number; imageDiagnostics: FeaturedPromoImageDiagnostic[] }
 
 export interface FeaturedPromotion {
   promoName: string
@@ -251,14 +257,17 @@ function approvedProviderImage(value: unknown): string | null {
 function firstApprovedProviderImage(raw: ApiProduct): string | null {
   const main = approvedProviderImage(raw.product_main_image_url)
   if (main) return main
-  const small = raw.product_small_image_urls
-  const values = Array.isArray(small) ? small : asObject(small)?.string
-  const candidates = Array.isArray(values) ? values : [values]
-  for (const candidate of candidates) {
+  for (const candidate of smallProviderImages(raw)) {
     const image = approvedProviderImage(candidate)
     if (image) return image
   }
   return null
+}
+
+function smallProviderImages(raw: ApiProduct): unknown[] {
+  const small = raw.product_small_image_urls
+  const values = Array.isArray(small) ? small : asObject(small)?.string
+  return Array.isArray(values) ? values : values === undefined || values === null ? [] : [values]
 }
 
 function normalizeApiProduct(raw: ApiProduct, promotionName: string, rank: number, currency: string): FeaturedPromoItem | null {
@@ -283,16 +292,27 @@ export async function fetchFeaturedPromoProducts(
   input: FeaturedPromoInput, env: AliExpressEnv & { ALIEXPRESS_TRACKING_ID?: string },
 ): Promise<FeaturedPromoFetchResult> {
   const items: FeaturedPromoItem[] = []
+  const imageDiagnostics: FeaturedPromoImageDiagnostic[] = []
   for (let page = 1; page <= input.pageCount; page += 1) {
     const result = await callAliExpress(FEATURED_PROMO_METHOD, featuredPromoPageParameters(input, page, env.ALIEXPRESS_TRACKING_ID ?? 'bot'), env, { retryTransientRead: true })
     if (result.httpStatus < 200 || result.httpStatus >= 300) throw new Error('AliExpress promo fetch failed.')
     const products = extractApiProducts(result.data)
     products.forEach((product, index) => {
       const normalized = normalizeApiProduct(product, input.promotionName, (page - 1) * input.pageSize + index + 1, input.currency)
-      if (normalized) items.push(normalized)
+      if (normalized) {
+        items.push(normalized)
+        imageDiagnostics.push({
+          providerProductId: normalized.providerProductId,
+          mainImagePresent: typeof product.product_main_image_url === 'string' && product.product_main_image_url.trim().length > 0,
+          smallImageCount: smallProviderImages(product).length,
+          selectedApprovedImageUrl: normalized.image,
+        })
+      }
     })
   }
   const unique = new Map<string, FeaturedPromoItem>()
   for (const item of items) if (!unique.has(item.providerProductId)) unique.set(item.providerProductId, item)
-  return { items: [...unique.values()], pagesFetched: input.pageCount }
+  const uniqueDiagnostics = new Map<string, FeaturedPromoImageDiagnostic>()
+  for (const item of imageDiagnostics) if (!uniqueDiagnostics.has(item.providerProductId)) uniqueDiagnostics.set(item.providerProductId, item)
+  return { items: [...unique.values()], pagesFetched: input.pageCount, imageDiagnostics: [...uniqueDiagnostics.values()] }
 }

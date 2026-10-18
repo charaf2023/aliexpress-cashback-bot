@@ -219,6 +219,78 @@ describe('Home Promotions publication validation', () => {
     expect(savedProducts.find((item: { id: string }) => item.id === 'ae-1234567890').image).toBe(incoming.image)
   })
 
+  it('persists a provider image when re-importing an existing image-less auto product', async () => {
+    const existing = product('ae-1234567890', {
+      image: null, source: 'aliexpress_auto', providerProductId: '1234567890',
+      title: { en: 'Provider watch', ar: 'Provider watch', fr: 'Provider watch' },
+      oldPriceUsd: '19.90', newPriceUsd: '9.90',
+      aliExpressProductUrl: 'https://s.click.aliexpress.com/e/_watch',
+      providerPromotionName: '11.11', providerRank: 1,
+      providerLastSyncedAt: '2026-10-01T00:00:00.000Z', providerRating: null, providerVolume: null,
+      categoryKeys: [], coupons: [], published: true,
+    })
+    state.campaign = stored({ content: { ...content(), products: [existing] } })
+    const image = 'https://ae01.alicdn.com/kf/example.jpg'
+    const incoming = {
+      providerProductId: '1234567890', title: 'Provider watch', image,
+      salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90',
+      destinationUrl: 'https://s.click.aliexpress.com/e/_watch', rating: null, volume: null,
+      categoryId: null, couponCode: null, promotionName: '11.11', providerRank: 1,
+    }
+    const result = await importAliExpressPromotionProducts(7, 1, [incoming], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    expect(result).toMatchObject({ ok: true, importedNew: 0, updated: 1, unchanged: 0 })
+    const query = state.saveExecute.mock.calls.at(-1)?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const serialized = new PgDialect().sqlToQuery(query).params.find((value): value is string => typeof value === 'string' && value.includes('providerProductId'))
+    expect(serialized).toBeDefined()
+    const savedContent = JSON.parse(serialized!)
+    expect(savedContent.products).toHaveLength(1)
+    expect(savedContent.products[0].image).toBe(image)
+    state.campaign = stored({ version: 2, content: savedContent })
+    const readback = await listHomePromotions({ DATABASE_URL: 'unused' })
+    const savedProduct = readback.campaigns[0].content.products[0]
+    expect(savedProduct.image).toBe(image)
+    expect(promotionProductReadinessIssues(savedProduct)).toEqual([])
+    expect(activePromotionContent(readback.campaigns[0].content, '2026-11-11T12:00:00.000Z').products[0]?.image).toBe(image)
+  })
+
+  it('does not silently import a product with no approved provider image', async () => {
+    state.campaign = stored({ content: { ...content(), products: [] } })
+    const incoming = {
+      providerProductId: '1234567890', title: 'Provider watch', image: null,
+      salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90',
+      destinationUrl: 'https://s.click.aliexpress.com/e/_watch', rating: null, volume: null,
+      categoryId: null, couponCode: null, promotionName: '11.11', providerRank: 1,
+    }
+    const result = await importAliExpressPromotionProducts(7, 1, [incoming], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    expect(result).toMatchObject({ ok: true, importedNew: 0, updated: 0, rejected: [{ providerProductId: '1234567890', reason: 'approved_provider_image_missing' }] })
+    expect(state.saveExecute).not.toHaveBeenCalled()
+  })
+
+  it('preserves an existing auto image if a later provider response omits images', async () => {
+    const image = 'https://ae01.alicdn.com/kf/existing.jpg'
+    const existing = product('ae-1234567890', {
+      source: 'aliexpress_auto', providerProductId: '1234567890', image,
+      title: { en: 'Provider watch', ar: 'Provider watch', fr: 'Provider watch' },
+      oldPriceUsd: '19.90', newPriceUsd: '9.90', aliExpressProductUrl: 'https://s.click.aliexpress.com/e/_watch',
+      providerPromotionName: '11.11', providerRank: 1, providerLastSyncedAt: '2026-10-01T00:00:00.000Z',
+      providerRating: null, providerVolume: null, categoryKeys: [], coupons: [], published: true,
+    })
+    state.campaign = stored({ content: { ...content(), products: [existing] } })
+    const incoming = {
+      providerProductId: '1234567890', title: 'Provider watch', image: null,
+      salePrice: '8.90', priceCurrency: 'USD', originalPriceUsd: '19.90',
+      destinationUrl: 'https://s.click.aliexpress.com/e/_watch', rating: null, volume: null,
+      categoryId: null, couponCode: null, promotionName: '11.11', providerRank: 1,
+    }
+    const result = await importAliExpressPromotionProducts(7, 1, [incoming], 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    expect(result).toMatchObject({ ok: true, updated: 1 })
+    const query = state.saveExecute.mock.calls.at(-1)?.[0] as Parameters<PgDialect['sqlToQuery']>[0]
+    const serialized = new PgDialect().sqlToQuery(query).params.find((value): value is string => typeof value === 'string' && value.includes('providerProductId'))
+    const saved = JSON.parse(serialized!).products[0]
+    expect(saved.image).toBe(image)
+    expect(saved.newPriceUsd).toBe('8.90')
+  })
+
   it('keeps an unready provider product Draft and returns its exact readiness reason', async () => {
     state.campaign = stored({ content: { ...content(), products: [] } })
     const providerItem = {
