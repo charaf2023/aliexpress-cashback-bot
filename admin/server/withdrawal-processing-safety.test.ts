@@ -10,6 +10,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
     expect(routes).toEqual([
       '/api/admin/actions/home-promotions',
       '/api/admin/actions/home-promotions/:id/publication',
+      '/api/admin/actions/home-promotions/featured-promo/health',
       '/api/admin/actions/home-promotions/featured-promo/discover',
       '/api/admin/actions/home-promotions/featured-promo/fetch',
       '/api/admin/actions/home-promotions/:id/featured-promo/import',

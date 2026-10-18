@@ -11,7 +11,7 @@ describe('Phase 3C.5 operational action boundary', () => {
   const actionService = source('./notification-actions.ts')
 
   it('preserves the notification routes alongside the two guarded withdrawal routes', () => {
-    expect(worker.match(/app\.post\(/g)).toHaveLength(40)
+    expect(worker.match(/app\.post\(/g)).toHaveLength(41)
     expect(worker).toContain('/api/admin/actions/notifications/:notificationId/retry')
     expect(worker).toContain('/api/admin/actions/notifications/:notificationId/acknowledge')
     expect(worker).toContain('/api/admin/actions/withdrawals/:withdrawalId/start-processing')

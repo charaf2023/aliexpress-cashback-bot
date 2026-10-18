@@ -1,7 +1,7 @@
 export class AdminApiError extends Error {
   constructor(readonly status: number, readonly code?: string, readonly details?: unknown, safeMessage?: string) {
     super(
-      code?.startsWith('featured_promo_') && safeMessage
+      (code?.startsWith('featured_promo_') || code?.startsWith('MAIN_RPC_') || code?.startsWith('PROVIDER_') || code?.startsWith('ALIEXPRESS_') || code === 'NETWORK_ERROR') && safeMessage
         ? safeMessage
         :
       code === 'recent_auth_required'
@@ -89,7 +89,12 @@ export async function adminPost<T>(path: string, body: unknown, csrfToken: strin
       if (typeof errorCode === 'string') code = errorCode
       if (typeof value.blockers === 'undefined' && Array.isArray((value.error as { blockers?: unknown } | undefined)?.blockers)) details = (value.error as { blockers: unknown }).blockers
       if (Array.isArray(value.blockers)) details = value.blockers
-      if (typeof errorMessage === 'string') safeMessage = errorMessage
+      if (typeof errorMessage === 'string') {
+        const correlationId = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
+          ? (value.error as { correlationId?: unknown }).correlationId : undefined
+        safeMessage = typeof correlationId === 'string' && /^[0-9a-f-]{36}$/i.test(correlationId)
+          ? `${errorMessage} (Reference ID: ${correlationId})` : errorMessage
+      }
     } catch {
       // Error responses are deliberately reduced to status/code only.
     }

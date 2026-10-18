@@ -89,6 +89,7 @@ export function HomePromotionsPage() {
   const [promoFetch,setPromoFetch]=useState({promotionName:'',categoryId:'',country:'DZ',currency:'USD',language:'EN',sort:'volumeDesc' as FeaturedPromoSort,pageCount:1,pageSize:10})
   const [fetchedPromo,setFetchedPromo]=useState<FeaturedPromoItem[]>([]),[selectedProviderItems,setSelectedProviderItems]=useState<string[]>([]),[fetchBusy,setFetchBusy]=useState(false)
   const [featuredPromotions,setFeaturedPromotions]=useState<FeaturedPromotion[]>([]),[promoDiscoveryBusy,setPromoDiscoveryBusy]=useState(false),[promoDiscoveryMessage,setPromoDiscoveryMessage]=useState(''),[promoDiscoveryCount,setPromoDiscoveryCount]=useState<number|null>(null),[promoDiscoveryTime,setPromoDiscoveryTime]=useState<string|null>(null)
+  const [promoRpcHealth,setPromoRpcHealth]=useState<{rpcReachable:boolean;methodAvailable:boolean;correlationId:string}|null>(null),[promoRpcHealthBusy,setPromoRpcHealthBusy]=useState(false)
   const [deleteTarget,setDeleteTarget]=useState<StoredCampaign|null>(null),[deleteConfirmation,setDeleteConfirmation]=useState('')
   const [productSearch,setProductSearch]=useState(''),[productFilter,setProductFilter]=useState('all'),[categoryFilter,setCategoryFilter]=useState('all')
   const refresh=async(syncDraft=false,selectedId=draft.id)=>{setLoading(true);try{const result=await adminGet<{campaigns:StoredCampaign[]}>('/api/admin/home-promotions');setCampaigns(result.campaigns);if(syncDraft&&selectedId){const current=result.campaigns.find(item=>item.id===selectedId);if(current)setDraft({...current,expectedVersion:current.version})}}catch{setMessage('Promotions are temporarily unavailable.')}finally{setLoading(false)}}
@@ -163,6 +164,16 @@ export function HomePromotionsPage() {
       setPromoDiscoveryMessage(result.promotions.length===0?'No active Featured Promotions were returned by AliExpress.':`${result.promotions.length} Featured Promotions found.`)
     }catch(error){setFeaturedPromotions([]);setPromoFetch(current=>({...current,promotionName:''}));setPromoDiscoveryCount(null);setPromoDiscoveryTime(null);setPromoDiscoveryMessage(error instanceof Error?error.message:'Unable to load Featured Promotions.')}
     finally{setPromoDiscoveryBusy(false)}
+  }
+  const checkFeaturedPromoRpc=async()=>{
+    setPromoRpcHealthBusy(true);setPromoRpcHealth(null);setPromoDiscoveryMessage('')
+    try{
+      const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
+      const result=await adminPost<{rpcReachable:boolean;methodAvailable:boolean;correlationId:string}>('/api/admin/actions/home-promotions/featured-promo/health',{},csrf.csrfToken)
+      setPromoRpcHealth(result)
+      setPromoDiscoveryMessage(result.rpcReachable&&result.methodAvailable?'Main Featured Promotions RPC is reachable; the provider was not called.':'Main Featured Promotions RPC method is unavailable.')
+    }catch(error){setPromoDiscoveryMessage(error instanceof Error?error.message:'Main Featured Promotions RPC health check failed.')}
+    finally{setPromoRpcHealthBusy(false)}
   }
   const importProviderPromos=async(items:FeaturedPromoItem[])=>{
     if(!draft.id){setMessage('Select and save a campaign before importing products.');return}
@@ -287,6 +298,8 @@ export function HomePromotionsPage() {
     <section aria-labelledby="featured-promo-import-heading">
       <h2 id="featured-promo-import-heading">AliExpress Promo Import</h2>
       <p>Promotion discovery and product fetch are read-only. Products are not added until you explicitly import them into the selected campaign.</p>
+      <button type="button" disabled={promoRpcHealthBusy||promoDiscoveryBusy||busy} onClick={()=>void checkFeaturedPromoRpc()}>{promoRpcHealthBusy?'Checking Main service…':'Check Main service'}</button>
+      {promoRpcHealth&&<small role="status">RPC reachable: {promoRpcHealth.rpcReachable?'Yes':'No'} · Method available: {promoRpcHealth.methodAvailable?'Yes':'No'} · Reference ID: {promoRpcHealth.correlationId}</small>}
       <p><strong>Import into:</strong> {draft.id?draft.campaignName:'Select a campaign first.'} {draft.published?'· LIVE':'· DRAFT'}</p>
       <div className="promo-admin-fields">
         <div className="promo-featured-promotion-picker"><label htmlFor="featured-promotion-select">Featured promotion</label><div><select id="featured-promotion-select" value={promoFetch.promotionName} onChange={event=>{setPromoFetch({...promoFetch,promotionName:event.target.value});setFetchedPromo([]);setSelectedProviderItems([])}} disabled={promoDiscoveryBusy||featuredPromotions.length===0}><option value="">Select a Featured Promotion</option>{featuredPromotions.map(promotion=><option key={promotion.promoName} value={promotion.promoName}>{promotion.promoName} — {promotion.productCount.toLocaleString()} products</option>)}</select><button type="button" disabled={promoDiscoveryBusy||busy} onClick={()=>void refreshFeaturedPromotions()}>{promoDiscoveryBusy?'Refreshing…':'Refresh promotions'}</button></div></div>

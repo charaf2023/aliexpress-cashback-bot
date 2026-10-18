@@ -430,8 +430,30 @@ export class AliExpressSyncEntrypoint extends WorkerEntrypoint<WorkerEnv> {
     return fetchFeaturedPromoProducts(input, this.env)
   }
 
-  async fetchFeaturedPromotions(): Promise<FeaturedPromoDiscoveryOutcome> {
-    return fetchFeaturedPromotions(this.env)
+  async checkFeaturedPromoService(correlationId: string): Promise<{ rpcReachable: true; methodAvailable: boolean; correlationId: string }> {
+    const id = /^[0-9a-f-]{36}$/i.test(correlationId) ? correlationId : crypto.randomUUID()
+    const methodAvailable = typeof this.fetchFeaturedPromotions === 'function'
+    console.info(JSON.stringify({ event: 'FEATURED_PROMO_RPC_HEALTH', correlation_id: id, stage: 'return', method_available: methodAvailable }))
+    return { rpcReachable: true, methodAvailable, correlationId: id }
+  }
+
+  async fetchFeaturedPromotions(correlationId?: string): Promise<FeaturedPromoDiscoveryOutcome & { correlationId: string }> {
+    const id = correlationId && /^[0-9a-f-]{36}$/i.test(correlationId) ? correlationId : crypto.randomUUID()
+    console.info(JSON.stringify({ event: 'FEATURED_PROMO_RPC_ENTER', correlation_id: id, stage: 'main_entrypoint' }))
+    try {
+      console.info(JSON.stringify({ event: 'FEATURED_PROMO_PROVIDER_START', correlation_id: id, stage: 'provider_call', provider_api: 'aliexpress.affiliate.featuredpromo.get' }))
+      const result = await fetchFeaturedPromotions(this.env)
+      if (result.ok) {
+        console.info(JSON.stringify({ event: 'FEATURED_PROMO_PROVIDER_RESULT', correlation_id: id, stage: 'provider_response', provider_api: 'aliexpress.affiliate.featuredpromo.get', provider_response_code: result.providerResponseCode, request_id: result.requestId, promotion_count: result.promotions.length }))
+      } else {
+        console.warn(JSON.stringify({ event: 'FEATURED_PROMO_PROVIDER_RESULT', correlation_id: id, stage: result.error.stage, provider_api: 'aliexpress.affiliate.featuredpromo.get', provider_response_code: result.error.providerResponseCode, provider_response_message: result.error.providerResponseMessage, request_id: result.error.requestId, error_code: result.error.code, error_message: result.error.message }))
+      }
+      console.info(JSON.stringify({ event: 'FEATURED_PROMO_RPC_RETURN', correlation_id: id, stage: 'main_return', ok: result.ok }))
+      return { ...result, correlationId: id }
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'FEATURED_PROMO_RPC_THROW', correlation_id: id, stage: 'main_throw', error_type: error instanceof Error ? error.name : 'UnknownError' }))
+      throw error
+    }
   }
 
   async fetchAliExpressOrderById(orderId: string): Promise<AffiliateOrderGetResponse> {

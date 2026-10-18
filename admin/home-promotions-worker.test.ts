@@ -7,6 +7,7 @@ const services = vi.hoisted(() => ({
   publish: vi.fn(async (id: number, published: boolean) => ({ ok: true as const, id, version: 2, published, summary: { campaignName: '11.11', startsAt: null, endsAt: null, publishedProducts: 0, categories: 8, tiles: 3, heroImageConfigured: true } })),
   fetchFeatured: vi.fn(async () => ({ items: [{ providerProductId: '1234567890', title: 'Watch', image: 'https://ae01.alicdn.com/kf/watch.jpg', salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90', destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=x', rating: null, volume: 10, categoryId: '12', couponCode: null, promotionName: '11.11', providerRank: 1 }], pagesFetched: 2 })),
   discoverFeatured: vi.fn(async () => ({ ok: true as const, promotions: [{ promoName: 'Promo A', promoDescription: 'Description A', productCount: 100 }], providerResponseCode: '200', requestId: 'safe-request-id' })),
+  checkFeaturedPromoService: vi.fn(async (correlationId: string) => ({ rpcReachable: true as const, methodAvailable: true, correlationId })),
   importFeatured: vi.fn(async () => ({ ok: true as const, importedNew: 1, updated: 0, unchanged: 0, rejected: [], version: 2, campaignLive: false })),
   deleteCampaign: vi.fn(async () => ({ ok: true as const, campaignName: '11.11', products: 12, categories: 8, tiles: 3 })),
 }))
@@ -25,7 +26,7 @@ import type { AdminActor } from './server/action-security'
 
 const env = { ASSETS: { fetch: async () => new Response('asset') } as unknown as Fetcher,
   DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'postgres://unit-fixture',
-  CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com', CF_ACCESS_AUD: 'test-audience', MAIN_WORKER: { fetchFeaturedPromoProducts: services.fetchFeatured, fetchFeaturedPromotions: services.discoverFeatured } as never }
+  CF_ACCESS_TEAM_DOMAIN: 'https://test-team.cloudflareaccess.com', CF_ACCESS_AUD: 'test-audience', MAIN_WORKER: { fetchFeaturedPromoProducts: services.fetchFeatured, fetchFeaturedPromotions: services.discoverFeatured, checkFeaturedPromoService: services.checkFeaturedPromoService } as never }
 const verified = async () => ({ email: 'owner@example.test', subject: 'owner-subject', groups: [], issuedAt: null })
 const identity = async (_request: Request, value: Awaited<ReturnType<typeof verified>>) => value
 const actor = (role: AdminActor['roles'][number]): AdminActor => ({ subject: `${role}-subject`, email: null, roles: [role], authenticatedAt: null })
@@ -140,6 +141,7 @@ describe('Admin Home Promotions authorization', () => {
     expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(await response.json()).toMatchObject({ok:true,promotions:[{promoName:'Promo A',promoDescription:'Description A',productCount:100}],providerResponseCode:'200',refreshedAt:expect.any(String)})
     expect(services.discoverFeatured).toHaveBeenCalledOnce()
+    expect(services.discoverFeatured).toHaveBeenCalledWith(expect.stringMatching(/^[0-9a-f-]{36}$/i))
     for(const role of ['finance','operations','support','read_only'] as const){
       expect((await appFor(role).request(url,{method:'POST',headers,body:'{}'},env)).status).toBe(403)
     }
@@ -153,13 +155,32 @@ describe('Admin Home Promotions authorization', () => {
     } })
     const response=await appFor('owner').request('https://admin.test/api/admin/actions/home-promotions/featured-promo/discover',{method:'POST',headers,body:'{}'},env)
     expect(response.status).toBe(502)
-    expect(await response.json()).toMatchObject({ok:false,error:{code:'featured_promo_provider_rejected',message:'AliExpress Featured Promotions request failed: provider code 12345 — Permission denied'}})
+    expect(await response.json()).toMatchObject({ok:false,error:{code:'PROVIDER_PERMISSION_ERROR',message:expect.stringContaining('Permission denied'),correlationId:expect.stringMatching(/^[0-9a-f-]{36}$/i)}})
     expect(services.save).not.toHaveBeenCalled()
     expect(services.importFeatured).not.toHaveBeenCalled()
   })
   it('reports a missing Main service-binding RPC method as a safe configuration error', async () => {
     const response=await appFor('owner').request('https://admin.test/api/admin/actions/home-promotions/featured-promo/discover',{method:'POST',headers,body:'{}'}, { ...env, MAIN_WORKER: {} as never })
     expect(response.status).toBe(503)
-    expect(await response.json()).toMatchObject({ok:false,error:{code:'featured_promo_service_unavailable',message:'Featured Promotions service is unavailable. Try again later.'}})
+    expect(await response.json()).toMatchObject({ok:false,error:{code:'MAIN_RPC_METHOD_UNAVAILABLE',message:expect.stringContaining('RPC method is not available')}})
+  })
+  it('calls the Owner-only Main RPC health method without calling AliExpress or querying campaigns', async () => {
+    const url='https://admin.test/api/admin/actions/home-promotions/featured-promo/health'
+    const response=await appFor('owner').request(url,{method:'POST',headers,body:'{}'},env)
+    expect(response.status).toBe(200)
+    const result=await response.json() as {ok:boolean;rpcReachable:boolean;methodAvailable:boolean;correlationId:string}
+    expect(result).toMatchObject({ok:true,rpcReachable:true,methodAvailable:true,correlationId:expect.stringMatching(/^[0-9a-f-]{36}$/i)})
+    expect(services.checkFeaturedPromoService).toHaveBeenCalledWith(result.correlationId)
+    expect(services.discoverFeatured).not.toHaveBeenCalled()
+    expect(services.list).not.toHaveBeenCalled()
+    for(const role of ['finance','operations','support','read_only'] as const){
+      expect((await appFor(role).request(url,{method:'POST',headers,body:'{}'},env)).status).toBe(403)
+    }
+  })
+  it('reports a Main RPC throw distinctly from a provider response failure', async () => {
+    services.discoverFeatured.mockRejectedValueOnce(new Error('remote RPC method unavailable'))
+    const response=await appFor('owner').request('https://admin.test/api/admin/actions/home-promotions/featured-promo/discover',{method:'POST',headers,body:'{}'},env)
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ok:false,error:{code:'MAIN_RPC_CALL_FAILED',message:expect.stringContaining('RPC call failed'),correlationId:expect.stringMatching(/^[0-9a-f-]{36}$/i)}})
   })
 })

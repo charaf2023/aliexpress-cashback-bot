@@ -74,7 +74,8 @@ import {
 interface MainWorkerSyncBinding {
   invalidatePromotionCaches?(): Promise<{ home: boolean; deals: boolean }>
   fetchFeaturedPromoProducts?(input: FeaturedPromoInput): Promise<FeaturedPromoFetchResult>
-  fetchFeaturedPromotions?(): Promise<FeaturedPromoDiscoveryOutcome>
+  fetchFeaturedPromotions?(correlationId?: string): Promise<FeaturedPromoDiscoveryOutcome & { correlationId?: string }>
+  checkFeaturedPromoService?(correlationId: string): Promise<{ rpcReachable: true; methodAvailable: boolean; correlationId: string }>
   fetchAliExpressOrderById(orderId: string): Promise<import('../src/aliexpress/affiliate-orders').AffiliateOrderGetResponse>
   syncNow(): Promise<{
     status:'completed'|'already_running'|'failed'|'disabled'
@@ -359,6 +360,31 @@ export function createAdminApp(
       return c.json({ error: 'publication_failed', message: 'The publication could not be saved. No campaign state was changed; refresh and try again.' }, 503)
     }
   })
+  app.post('/api/admin/actions/home-promotions/featured-promo/health', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'promotions_manage') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const bounded = await readBoundedBody(c.req.raw, 1024).catch(() => null)
+    if (!bounded) return c.json({ error: 'invalid_request' }, 400)
+    if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
+    if (parseJsonObject(bounded.bytes) === null) return c.json({ error: 'invalid_request' }, 400)
+    const correlationId = crypto.randomUUID()
+    c.header('Cache-Control', 'private, no-store')
+    try {
+      if (!c.env.MAIN_WORKER.checkFeaturedPromoService) {
+        console.error(JSON.stringify({ event: 'FEATURED_PROMO_RPC_FAILURE', correlation_id: correlationId, stage: 'health_method_unavailable', error_type: 'MethodUnavailable' }))
+        return c.json({ ok: false, error: { code: 'MAIN_RPC_METHOD_UNAVAILABLE', message: 'The Main Worker Featured Promotions method is unavailable.', correlationId } }, 503)
+      }
+      const health = await c.env.MAIN_WORKER.checkFeaturedPromoService(correlationId)
+      const methodAvailable = health.rpcReachable === true && health.methodAvailable === true
+      console.info(JSON.stringify({ event: 'FEATURED_PROMO_RPC_SUCCESS', correlation_id: correlationId, stage: 'health_check', rpc_reachable: health.rpcReachable === true, method_available: methodAvailable }))
+      return c.json({ ok: methodAvailable, rpcReachable: health.rpcReachable === true, methodAvailable, correlationId })
+    } catch (error) {
+      console.error(JSON.stringify({ event: 'FEATURED_PROMO_RPC_FAILURE', correlation_id: correlationId, stage: 'health_binding_call', error_type: error instanceof Error ? error.name : 'UnknownError' }))
+      return c.json({ ok: false, rpcReachable: false, methodAvailable: false, error: { code: 'MAIN_RPC_CALL_FAILED', message: 'The Main Worker service binding could not be reached.', correlationId } }, 503)
+    }
+  })
   app.post('/api/admin/actions/home-promotions/featured-promo/discover', async (c) => {
     const actor = c.get('actionActor')
     if (!hasCapability(actor, 'promotions_manage') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
@@ -368,35 +394,31 @@ export function createAdminApp(
     if (!bounded) return c.json({ error: 'invalid_request' }, 400)
     if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
     if (parseJsonObject(bounded.bytes) === null) return c.json({ error: 'invalid_request' }, 400)
+    const correlationId = crypto.randomUUID()
+    c.header('Cache-Control', 'private, no-store')
+    console.info(JSON.stringify({ event: 'FEATURED_PROMO_RPC_START', correlation_id: correlationId, stage: 'admin_binding_call', provider_api: 'aliexpress.affiliate.featuredpromo.get' }))
     try {
-      const discover = c.env.MAIN_WORKER.fetchFeaturedPromotions
-      if (!discover) {
-        console.error(JSON.stringify({ event: 'featured_promo_discovery_failed', stage: 'service_binding_method_missing', provider_api: 'aliexpress.affiliate.featuredpromo.get' }))
-        c.header('Cache-Control', 'private, no-store')
-        return c.json({ ok: false, error: { code: 'featured_promo_service_unavailable', message: 'Featured Promotions service is unavailable. Try again later.' } }, 503)
+      if (!c.env.MAIN_WORKER.fetchFeaturedPromotions) {
+        console.error(JSON.stringify({ event: 'FEATURED_PROMO_RPC_FAILURE', correlation_id: correlationId, stage: 'binding_method_unavailable', error_type: 'MethodUnavailable' }))
+        return c.json({ ok: false, error: { code: 'MAIN_RPC_METHOD_UNAVAILABLE', message: 'Featured Promotions service is unavailable. The Main Worker RPC method is not available.', correlationId } }, 503)
       }
-      const result = await discover.call(c.env.MAIN_WORKER)
-      c.header('Cache-Control', 'private, no-store')
+      const result = await c.env.MAIN_WORKER.fetchFeaturedPromotions(correlationId)
       if (!result.ok) {
-        console.warn(JSON.stringify({
-          event: 'featured_promo_discovery_failed', stage: result.error.stage,
-          provider_api: 'aliexpress.affiliate.featuredpromo.get', provider_response_code: result.error.providerResponseCode,
-          provider_response_message: result.error.providerResponseMessage, request_id: result.error.requestId,
-          error_code: result.error.code,
-        }))
-        return c.json({ ok: false, error: { code: result.error.code, message: result.error.message } }, 502)
+        const diagnosticText = `${result.error.code} ${result.error.providerResponseCode ?? ''} ${result.error.providerResponseMessage ?? ''}`.toLowerCase()
+        const code = result.error.stage === 'response_parser' ? 'PROVIDER_PARSE_ERROR'
+          : /permission|forbidden|not allowed/.test(diagnosticText) ? 'PROVIDER_PERMISSION_ERROR'
+            : /deprecated|not supported|unknown api|api unavailable/.test(diagnosticText) ? 'PROVIDER_API_DEPRECATED_OR_UNAVAILABLE'
+              : /rate.?limit|too many requests/.test(diagnosticText) ? 'PROVIDER_RATE_LIMIT'
+                : /auth|signature|app.?key|credential/.test(diagnosticText) ? 'PROVIDER_AUTH_ERROR'
+                  : result.error.stage === 'aliExpress_client' ? 'NETWORK_ERROR' : 'UNKNOWN_PROVIDER_ERROR'
+        console.warn(JSON.stringify({ event: 'FEATURED_PROMO_RPC_SUCCESS', correlation_id: correlationId, stage: 'provider_result_failure', error_code: code, provider_api: 'aliexpress.affiliate.featuredpromo.get', provider_response_code: result.error.providerResponseCode, provider_response_message: result.error.providerResponseMessage, request_id: result.error.requestId }))
+        return c.json({ ok: false, error: { code, message: result.error.message, correlationId } }, 502)
       }
-      console.info(JSON.stringify({
-        event: 'featured_promo_discovery_succeeded', stage: 'provider_response',
-        provider_api: 'aliexpress.affiliate.featuredpromo.get', provider_response_code: result.providerResponseCode,
-        request_id: result.requestId, promotion_count: result.promotions.length,
-      }))
-      return c.json({ ok: true, promotions: result.promotions, providerResponseCode: result.providerResponseCode, refreshedAt: new Date().toISOString() })
+      console.info(JSON.stringify({ event: 'FEATURED_PROMO_RPC_SUCCESS', correlation_id: correlationId, stage: 'rpc_return', provider_api: 'aliexpress.affiliate.featuredpromo.get', provider_response_code: result.providerResponseCode, request_id: result.requestId, promotion_count: result.promotions.length }))
+      return c.json({ ok: true, promotions: result.promotions, providerResponseCode: result.providerResponseCode, correlationId: result.correlationId ?? correlationId, refreshedAt: new Date().toISOString() })
     } catch (error) {
-      const code = error instanceof AliExpressClientError ? error.kind : 'service_binding_error'
-      console.error(JSON.stringify({ event: 'featured_promo_discovery_failed', stage: 'admin_main_worker_binding', provider_api: 'aliexpress.affiliate.featuredpromo.get', error_code: code }))
-      c.header('Cache-Control', 'private, no-store')
-      return c.json({ ok: false, error: { code: 'featured_promo_service_unavailable', message: 'Featured Promotions service is unavailable. Try again later.' } }, 503)
+      console.error(JSON.stringify({ event: 'FEATURED_PROMO_RPC_FAILURE', correlation_id: correlationId, stage: 'admin_binding_call', provider_api: 'aliexpress.affiliate.featuredpromo.get', error_type: error instanceof Error ? error.name : 'UnknownError' }))
+      return c.json({ ok: false, error: { code: 'MAIN_RPC_CALL_FAILED', message: 'Featured Promotions service is unavailable. The Main Worker RPC call failed before a provider result was returned.', correlationId } }, 503)
     }
   })
   app.post('/api/admin/actions/home-promotions/featured-promo/fetch', async (c) => {
@@ -412,7 +434,7 @@ export function createAdminApp(
     try {
       const fetchProvider = c.env.MAIN_WORKER.fetchFeaturedPromoProducts
       if (!fetchProvider) return c.json({ error: 'provider_unavailable', message: 'The Main Worker provider integration is unavailable. No campaign data was changed.' }, 503)
-      const result = await fetchProvider.call(c.env.MAIN_WORKER, input)
+      const result = await fetchProvider(input)
       c.header('Cache-Control', 'private, no-store')
       return c.json(result)
     } catch (error) {
