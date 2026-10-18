@@ -16,7 +16,7 @@ const product = (id: string, overrides: Record<string, unknown> = {}) => ({ id, 
   aliExpressProductUrl: 'https://www.aliexpress.com/item/1005000000000000.html',
   startsAt: null, endsAt: null, categoryKeys: [], badge: null, featured: true, visibleInDeals: true,
   benefitLabel: null, ctaText: null, merchantTag: null, coupons: [], ...overrides })
-const content = (backgroundImage: string | null = null) => ({
+const content = (backgroundImage: string | null = '/assets/cashly-1111-hero.webp') => ({
   hero: { title: local, subtitle: local, eyebrow: local, ctaText: local, ctaPath: '/app/deals', backgroundImage,
     foregroundImage: null, couponSummary: true, autoplay: true, autoplayIntervalSeconds: 5 },
   products: [], categories: [], tiles: [],
@@ -41,13 +41,16 @@ describe('Home Promotions publication validation', () => {
     expect(state.saveExecute).toHaveBeenCalledOnce()
   })
 
-  it('allows incomplete Draft products and rejects missing ready media before changing publication', async () => {
-    state.campaign = stored({ enabled: false })
+  it('allows incomplete Draft products and reports campaign/media blockers before publication', async () => {
+    state.campaign = stored({ content: { ...content(), products: [product('unfinished', { published: false, newPriceUsd: '', aliExpressProductUrl: null })] } })
     expect(await setHomePromotionPublished(7, true, 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })).toMatchObject({ ok: true, published: true })
     state.saveExecute.mockClear()
+    state.campaign = stored({ enabled: false })
+    expect(await setHomePromotionPublished(7, true, 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' })).toMatchObject({ ok: false, reason: 'publication_blocked', blockers: [{ code: 'campaign_disabled' }] })
+    expect(state.saveExecute).not.toHaveBeenCalled()
     expect(parsePromotionContent({ ...content(), hero: { ...content().hero, ctaPath: 'https://bad.example/' } })).toBeNull()
     state.campaign = stored({ content: content('/media/promotions/11111111-1111-4111-8111-111111111111.png') })
-    expect(await setHomePromotionPublished(7, true, 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' }, { head: async () => null } as unknown as R2Bucket)).toMatchObject({ ok: false, reason: 'invalid_media' })
+    expect(await setHomePromotionPublished(7, true, 'owner', { DATABASE_URL: 'unused', ADMIN_ACTIONS_DATABASE_URL: 'unused' }, { head: async () => null } as unknown as R2Bucket)).toMatchObject({ ok: false, reason: 'publication_blocked', blockers: [{ code: 'promotion_media_unavailable' }] })
     expect(state.saveExecute).not.toHaveBeenCalled()
   })
 

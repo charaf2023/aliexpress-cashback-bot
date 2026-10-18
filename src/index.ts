@@ -45,6 +45,7 @@ import {
   getCustomerAccount,
   getCustomerCashback,
   getCustomerDashboard,
+  getCustomerDeals,
   getCustomerHomePromotions,
   getCustomerNotifications,
   getCustomerOrders,
@@ -240,6 +241,7 @@ app.get('/api/me/', (c) => getCustomerSession(c.req.raw, c.env,undefined,true))
 app.get('/api/customer/sign-in-methods', (c) => getConnectedProviders(c.req.raw, c.env))
 app.get('/api/customer/dashboard', (c) => getCustomerDashboard(c.req.raw, c.env))
 app.get('/api/customer/home-promotions', (c) => getCustomerHomePromotions(c.req.raw, c.env))
+app.get('/api/customer/deals', (c) => getCustomerDeals(c.req.raw, c.env))
 app.get('/media/promotions/:image', (c) => getPromoMedia(c.req.path, c.env.PROMO_MEDIA))
 app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
 app.post('/api/customer/orders', (c) => postCustomerOrderClaim(c.req.raw, c.env))

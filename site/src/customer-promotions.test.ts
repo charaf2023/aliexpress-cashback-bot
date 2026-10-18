@@ -1,12 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { renderPromotionsHome, renderDealsPage } from './customer-promotions'
+import { renderPromotionsHome, renderPromotionHeroHome, renderDealsPage } from './customer-promotions'
 import { promotionPreviewData } from './customer-preview-fixtures'
+import { customerAppEndpointFor } from './customer-app'
 
 describe('signed-in promotional Home', () => {
+  it('renders a complete hero-only /app without product, category, or tile catalog markup', () => {
+    const fixture = promotionPreviewData('/app') as Parameters<typeof renderPromotionsHome>[1]
+    const hero = renderPromotionHeroHome('ar', { generatedAt: fixture.generatedAt, campaign: { content: { hero: fixture.campaign!.content.hero } } })
+    expect(hero).toContain('promo-hero-background')
+    expect(hero).toContain('href="/app/deals"')
+    expect(hero).not.toContain('promo-product')
+    expect(hero).not.toContain('promo-category')
+    expect(hero).not.toContain('promo-tile')
+    expect(customerAppEndpointFor('/app')).toBe('/api/customer/home-promotions')
+    expect(customerAppEndpointFor('/app/deals')).toBe('/api/customer/deals')
+    expect(customerAppEndpointFor('/app')).not.toContain('deals')
+  })
   it('renders a truthful fallback without fake products, coupons or prices in all locales', () => {
     for (const locale of ['en','ar','fr'] as const) {
       const html = renderPromotionsHome(locale, { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
-      expect(html).toContain('href="/app/shop"')
+      expect(html).toContain('href="/app/deals"')
       expect(html).not.toMatch(/coupon-count|promo-product-cta|USD \$/)
     }
   })
@@ -53,6 +66,14 @@ describe('signed-in promotional Home', () => {
     expect(html).toContain('USD $34.90')
     expect(html).not.toContain('data-featured-product=')
     expect(html.match(/data-deal-item/g)).toHaveLength(12)
+  })
+  it('shows a localized safe empty state on Deals when a LIVE campaign has no ready products', () => {
+    const fixture = promotionPreviewData('/app/deals') as Parameters<typeof renderDealsPage>[1]
+    const empty = { ...fixture, campaign: { content: { ...fixture.campaign!.content, products: [], categories: [] } } }
+    expect(renderDealsPage('en', empty)).toContain('New deals are coming soon.')
+    expect(renderDealsPage('ar', empty)).toContain('ستتوفر عروض جديدة قريبًا.')
+    expect(renderDealsPage('fr', empty)).toContain('De nouvelles offres arrivent bientôt.')
+    expect(renderDealsPage('en', empty)).not.toContain('/app/shop')
   })
   it('renders draft items in the Admin preview without customer-app preview chrome or shopping actions', () => {
     const fixture = promotionPreviewData('/app') as Parameters<typeof renderPromotionsHome>[1]

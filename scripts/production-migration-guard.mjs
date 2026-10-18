@@ -4,10 +4,10 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { neon } from '@neondatabase/serverless'
 
-export const EXPECTED_PRODUCTION_MIGRATION_BEFORE = 67
+export const EXPECTED_PRODUCTION_MIGRATION_BEFORE = 68
 export const EXPECTED_REPOSITORY_MIGRATION_COUNT = 68
-export const EXPECTED_PENDING_MIGRATION_TAG = '0068_promotion_publication_visibility'
-export const EXPECTED_PENDING_MIGRATION = `${EXPECTED_PENDING_MIGRATION_TAG}.sql`
+export const EXPECTED_PENDING_MIGRATION_TAG = null
+export const EXPECTED_PENDING_MIGRATION = null
 
 function blocked(category) {
   return new Error(`production_migration_blocked=${category}`)
@@ -71,8 +71,12 @@ export function verifyPreMigrationState(repositoryMigrations, rawDatabaseRows) {
     throw blocked('unexpected_current_count')
   }
   const pending = pendingByDrizzleSemantics(repositoryMigrations, databaseRows)
+  if (EXPECTED_PENDING_MIGRATION_TAG === null) {
+    if (pending.length !== 0) throw blocked('unexpected_pending_set')
+    return { beforeCount: databaseRows.length, pendingMigration: null }
+  }
   if (pending.length !== 1
-      || pending[0].index !== 67
+      || pending[0].index !== EXPECTED_REPOSITORY_MIGRATION_COUNT - 1
       || pending[0].tag !== EXPECTED_PENDING_MIGRATION_TAG
       || pending[0].filename !== EXPECTED_PENDING_MIGRATION) {
     throw blocked('unexpected_pending_set')
@@ -153,6 +157,11 @@ export async function executeCountGuardedMigration({
 }) {
   const before = verifyPreMigrationState(repositoryMigrations, await readRows())
   emit(`production_migration_before=${before.beforeCount}`)
+  if (before.pendingMigration === null) {
+    emit('pending_migrations=0')
+    emit('production_migration_guard=noop')
+    return
+  }
   emit(`pending_migration=${before.pendingMigration}`)
   emit('production_migration_guard=verified')
 

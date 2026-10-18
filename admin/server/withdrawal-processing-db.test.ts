@@ -1,5 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve, sep } from 'node:path'
 import { PgDialect } from 'drizzle-orm/pg-core'
@@ -43,10 +45,13 @@ import { getExceptions } from './exceptions-read-service'
 // No environment connection string is ever used. This suite creates a temporary
 // loopback-only PostgreSQL cluster and applies the real forward migrations.
 const executable = process.platform === 'win32' ? '.exe' : ''
-const bin = (process.env.PATH ?? '').split(delimiter).find((path: string) => existsSync(join(path, 'initdb' + executable)) && existsSync(join(path, 'pg_ctl' + executable)))
-const suite = bin ? describe : describe.skip
+const bin = (process.env.PATH ?? '').split(delimiter).find((path: string) =>
+  ['initdb', 'pg_ctl', 'psql'].every(name => existsSync(join(path, name + executable))))
+if (!bin) throw new Error('The required PostgreSQL integration suite needs initdb, pg_ctl, and psql on PATH.')
+const suite = describe
 let directory = ''
 let port = 0
+let clusterMarker = ''
 let started = false
 let operationsUpgradeAppliedFromPreviousVersion = false
 let localeUpgradeAppliedFromPreviousVersion = false
@@ -65,23 +70,86 @@ let notificationReadStateRollbackVerified = false
 let acquisitionFoundationRollbackVerified = false
 const psqlArgs = () => ['-X', '-q', '-t', '-A', '-h', '127.0.0.1', '-p', String(port), '-U', 'test_owner', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1']
 function command(name: string, args: string[]) {
-  const result = spawnSync(join(bin!, name + executable), args, { encoding: 'utf8', windowsHide: true, timeout: 30000 })
-  if (result.status !== 0) throw new Error('Local PostgreSQL test setup failed: ' + result.stderr)
-  return result.stdout.trim()
+  // pg_ctl's child server can inherit a synchronous child's pipe handles on
+  // Windows. Ignoring stdio avoids spawnSync waiting for the long-lived server.
+  const ignoreOutput = name === 'pg_ctl'
+  const result = spawnSync(join(bin!, name + executable), args, {
+    ...(ignoreOutput ? { stdio: 'ignore' as const } : { encoding: 'utf8' as const }),
+    windowsHide: true,
+    timeout: name === 'pg_ctl' ? 25000 : 30000,
+  })
+  if (result.error || result.status !== 0) {
+    const detail = result.error?.message ?? (typeof result.stderr === 'string' ? result.stderr.trim() : '')
+    throw new Error(`Local PostgreSQL ${name} failed${result.signal ? ` (${result.signal})` : ''}${detail ? `: ${detail}` : '.'}`)
+  }
+  return typeof result.stdout === 'string' ? result.stdout.trim() : ''
 }
 function query(sql: string, failureAllowed = false) {
   const result = spawnSync(join(bin!, 'psql' + executable), psqlArgs(), { input: sql, encoding: 'utf8', windowsHide: true, timeout: 15000 })
   if (!failureAllowed && result.status !== 0) throw new Error('Local fixture query failed: ' + result.stderr)
   return { status: result.status, output: result.stdout.trim(), error: result.stderr }
 }
+async function availableLoopbackPort(): Promise<number> {
+  const server = createServer()
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Unable to allocate a disposable PostgreSQL port.')
+  const selected = address.port
+  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  return selected
+}
+async function waitForPostgresReady(timeoutMs = 20000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const ready = query("select current_setting('cluster_name');", true)
+    if (ready.status === 0 && ready.output === clusterMarker) return true
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  return false
+}
+function postgresServerRunning(): boolean {
+  const result = spawnSync(join(bin!, 'pg_ctl' + executable), ['status', '-D', directory], { stdio: 'ignore', windowsHide: true, timeout: 5000 })
+  return result.status === 0
+}
+async function cleanupTempCluster(): Promise<void> {
+  if (!directory || !existsSync(directory)) return
+  const target = realpathSync(directory), root = realpathSync(tmpdir())
+  if (!target.startsWith(root + sep) || !/^cashback-withdrawal-test-[A-Za-z0-9]+$/.test(target.split(sep).at(-1) ?? '')) {
+    throw new Error('Unsafe temporary PostgreSQL cleanup target.')
+  }
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try { rmSync(target, { recursive: true }); return }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(code ?? '') || attempt === 7) throw error
+      await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)))
+    }
+  }
+}
 function concurrentQuery(sql: string) {
   return new Promise<string>((done, reject) => {
     const process = spawn(join(bin!, 'psql' + executable), psqlArgs(), { windowsHide: true })
     let output = '', error = ''
+    let settled = false
+    const timeout = setTimeout(() => {
+      process.kill()
+      if (!settled) { settled = true; reject(new Error('Local concurrent PostgreSQL query exceeded its 15-second deadline.')) }
+    }, 15000)
     process.stdout.on('data', chunk => output += chunk)
     process.stderr.on('data', chunk => error += chunk)
-    process.on('error', reject)
-    process.on('close', code => code === 0 ? done(output.trim()) : reject(new Error(error)))
+    process.on('error', cause => {
+      clearTimeout(timeout)
+      if (!settled) { settled = true; reject(cause) }
+    })
+    process.on('close', code => {
+      clearTimeout(timeout)
+      if (settled) return
+      settled = true
+      code === 0 ? done(output.trim()) : reject(new Error(error || `Local concurrent PostgreSQL query exited with status ${code}.`))
+    })
     process.stdin.end(sql)
   })
 }
@@ -201,12 +269,33 @@ function completeManualResync(attemptId: number, status: string, observedAt: str
       'bot','DZ',3000,'${hash}','${manualPayload(status,observedAt,commission)}'::jsonb);`
 }
 suite('isolated PostgreSQL withdrawal processing', () => {
-  beforeAll(() => {
+  beforeAll(async () => {
     directory = mkdtempSync(join(tmpdir(), 'cashback-withdrawal-test-'))
-    port = 56000 + Math.floor(Math.random() * 2000)
+    clusterMarker = `cashly-test-${randomUUID()}`
     command('initdb', ['-D', directory, '-U', 'test_owner', '-A', 'trust', '--no-locale', '-E', 'UTF8'])
-    command('pg_ctl', ['-D', directory, '-l', join(directory, 'test-server.log'), '-o', '-h 127.0.0.1 -p ' + port + ' -F', '-w', '-t', '20', 'start'])
-    started = true
+    const logPath = join(directory, 'test-server.log')
+    let ready = false
+    for (let attempt = 0; attempt < 4 && !ready; attempt++) {
+      port = await availableLoopbackPort()
+      const logStart = existsSync(logPath) ? readFileSync(logPath, 'utf8').length : 0
+      started = true // teardown also checks whether startup partially succeeded
+      command('pg_ctl', ['-D', directory, '-l', logPath, '-o', `-h 127.0.0.1 -p ${port} -F -c cluster_name=${clusterMarker}`, 'start'])
+      ready = await waitForPostgresReady()
+      if (ready) break
+      const fullLog = existsSync(logPath) ? readFileSync(logPath, 'utf8') : ''
+      const attemptLog = fullLog.slice(logStart)
+      const portCollision = /could not bind|address already in use|could not create any TCP\/IP sockets/i.test(attemptLog)
+      if (!portCollision) {
+        const detail = attemptLog.split(/\r?\n/).slice(-20).join('\n') || '(no PostgreSQL startup log was produced)'
+        throw new Error(`Disposable PostgreSQL did not become ready on its verified loopback cluster within 20 seconds.\n${detail}`)
+      }
+      if (postgresServerRunning()) command('pg_ctl', ['-D', directory, '-m', 'fast', '-w', '-t', '10', 'stop'])
+      const stopDeadline = Date.now() + 3000
+      while (postgresServerRunning() && Date.now() < stopDeadline) await new Promise(resolve => setTimeout(resolve, 100))
+      if (postgresServerRunning()) throw new Error('PostgreSQL port-collision retry could not stop its disposable server safely.')
+      started = false
+    }
+    if (!ready) throw new Error('Could not allocate a free PostgreSQL loopback port after four bounded attempts.')
     query('create role neondb_owner nologin; create role admin_readonly nologin;')
     const journal = JSON.parse(readFileSync(resolve('drizzle/meta/_journal.json'), 'utf8')) as { entries: Array<{ tag: string }> }
     for (const entry of journal.entries) {
@@ -334,15 +423,17 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       }else query(readFileSync(resolve('drizzle', entry.tag + '.sql'), 'utf8'))
     }
     query('grant usage on schema public to admin_readonly; grant select on all tables in schema public to admin_readonly; revoke all on admin_actions_api.withdrawal_allocation_payouts from admin_readonly;')
-  }, 90000)
-  afterAll(() => {
-    if (started) command('pg_ctl', ['-D', directory, '-m', 'immediate', '-w', 'stop'])
-    if (directory && existsSync(directory)) {
-      const target = realpathSync(directory), root = realpathSync(tmpdir())
-      if (!target.startsWith(root + sep) || !target.includes('cashback-withdrawal-test-')) throw new Error('Unsafe temporary cleanup target.')
-      rmSync(target, { recursive: true })
+  }, 240000)
+  afterAll(async () => {
+    if (started && postgresServerRunning()) {
+      command('pg_ctl', ['-D', directory, '-m', 'fast', '-w', '-t', '20', 'stop'])
+      const stoppedByDeadline = Date.now() + 5000
+      while (postgresServerRunning() && Date.now() < stoppedByDeadline) await new Promise(resolve => setTimeout(resolve, 100))
+      if (postgresServerRunning()) throw new Error('Disposable PostgreSQL remained active after its bounded stop attempt; refusing to delete its cluster directory.')
     }
-  }, 30000)
+    started = false
+    await cleanupTempCluster()
+  }, 35000)
   beforeEach(() => {
     query(fixture)
   })
@@ -2011,7 +2102,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(results.map((value)=>value.trim()).sort()).toEqual(['conflict','created'])
     expect(query('select count(*) from funding_batch_items;').output).toBe('1')
     expect(query("select count(*) from funding_batches where status='draft';").output).toBe('1')
-  })
+  }, 15000)
 
   it('serializes two confirmation attempts and emits one financial transition and notice', async () => {
     resetManualOrderFixture('settled_waiting_withdrawal')

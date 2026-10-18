@@ -874,6 +874,7 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 @media(max-width:820px){.customer-layout.is-expanded,[dir=rtl] .customer-layout.is-expanded{display:block}.promo-hero{grid-template-columns:minmax(0,1fr) 140px}.promo-hero-mascot{width:140px}}
 @media(max-width:600px){.promo-hero{grid-template-columns:1fr;min-height:0}.promo-hero-mascot{position:absolute;inset-inline-end:6px;inset-block-start:8px;width:95px;opacity:.38}.promo-carousel{grid-auto-columns:minmax(0,88%)}.promo-tiles{grid-template-columns:1fr}.promo-home{gap:24px}.promo-hero h1{max-width:85%;font-size:clamp(2rem,9vw,3rem)}}
 @media(prefers-reduced-motion:reduce){.promo-product,.promo-product-image img{transition:none}.promo-carousel{scroll-behavior:auto}}
+@media(max-width:700px){.promo-home-hero .promo-hero,.promo-home-hero .promo-hero.promo-hero--artwork-only{min-height:clamp(220px,62vw,300px);aspect-ratio:1.45/1}.promo-home-hero .promo-hero--artwork-only .promo-hero-background{object-position:62% center}}
 /* Final responsive overrides follow the legacy promo rules above. */
 .customer-content{width:100%;max-width:none;min-width:0;box-sizing:border-box;padding:clamp(24px,3vw,54px)}
 .promo-home{width:100%;max-width:none;min-width:0}
@@ -896,6 +897,12 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 @media(max-width:900px){.promo-carousel{grid-auto-columns:calc((100% - 16px)/2)}}
 @media(max-width:600px){.promo-carousel{grid-auto-columns:88%}}
 .promo-home{gap:22px}
+.promo-home-hero{display:block;min-height:0}
+.promo-home-hero .promo-hero{width:100%;min-height:clamp(250px,27vw,500px);aspect-ratio:16/5;padding:0}
+.promo-home-hero .promo-hero.promo-hero--artwork-only{display:block;min-height:clamp(250px,27vw,500px);aspect-ratio:16/5;padding:0}
+.promo-home-hero .promo-hero--artwork-only .promo-hero-background{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;object-position:center}
+.promo-home-hero .promo-hero--artwork-only::after{display:block;background:linear-gradient(90deg,#03111d05,#03111d35 65%,#03111d12)}
+.promo-home-hero .promo-hero-artwork-link{inset:auto;inset-inline-end:clamp(16px,4vw,54px);inset-block-end:clamp(14px,3vw,36px);width:auto;height:auto;padding:12px 22px;border:1px solid #35f3d1;border-radius:999px;background:#041f27e8;color:#9ffff0;font-weight:850;text-decoration:none;box-shadow:0 0 20px #00ddc466;z-index:3}
 .promo-hero{position:relative;display:flex;align-items:center;justify-content:center;min-height:284px;padding:24px;border:2px solid #29dbf2;border-radius:24px;overflow:hidden;background:#071425;box-shadow:0 0 0 1px #31dfff33,inset 0 0 24px #1ec9ef44,0 8px 35px #00a8cb30}
 .promo-hero::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#03111d33,#03111d83 29%,#03111d9c 50%,#03111d60 71%,#03111d33);pointer-events:none}
 .promo-hero-background{z-index:0;opacity:1;object-position:center}

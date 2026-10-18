@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../../src/db/client'
 import { createActionDatabase, type AdminActionDatabaseEnv } from './action-db'
-import { parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, publishedPromotionProductCount, validatePublishedPromotionContent, type PromotionCampaignInput, type PromotionContent } from '../../src/promotions/model'
+import { firstPartyPromoImage, isValidPublishedPromotionProduct, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promotionCampaignReadinessIssues, publishedPromotionProductCount, type PromotionCampaignInput, type PromotionContent, type PromotionReadinessIssue } from '../../src/promotions/model'
 
 type PromotionRow = Record<string, unknown>
 const iso = (value: unknown): string | null => value == null ? null : new Date(String(value)).toISOString()
@@ -9,17 +9,49 @@ const iso = (value: unknown): string | null => value == null ? null : new Date(S
 export function safePromotionRow(row: PromotionRow) {
   const content = parsePromotionContent(row.content)
   if (!content) throw new Error('Stored promotion content is invalid.')
-  return {
+  const campaign = {
     id: Number(row.id), campaignName: String(row.campaign_name), priority: Number(row.priority),
     enabled: row.enabled === true, published: row.published === true,
     startsAt: iso(row.starts_at), endsAt: iso(row.ends_at), content,
     version: Number(row.version), updatedAt: iso(row.updated_at),
   }
+  const parsed = parsePromotionCampaignInput({ ...campaign, expectedVersion: campaign.version })
+  const blockers: PromotionReadinessIssue[] = parsed
+    ? promotionCampaignReadinessIssues(parsed)
+    : [{ code: 'invalid_campaign_content', path: 'content', message: 'Campaign content has a malformed field; review the saved content before publishing.' }]
+  blockers.push(...invalidImageReferenceIssues(row.content))
+  return { ...campaign, readiness: { ready: blockers.length === 0, blockers } }
 }
 
-export async function listHomePromotions(env: DatabaseEnv) {
+function invalidImageReferenceIssues(value: unknown): PromotionReadinessIssue[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return []
+  const content = value as Record<string, unknown>
+  const hero = content.hero && typeof content.hero === 'object' ? content.hero as Record<string, unknown> : {}
+  const refs: Array<[string, unknown]> = [['hero.backgroundImage', hero.backgroundImage], ['hero.foregroundImage', hero.foregroundImage]]
+  for (const [section, keyName] of [['products', 'id'], ['categories', 'key'], ['tiles', 'id']] as const) {
+    const enabledKey = section === 'products' ? 'published' : 'enabled'
+    const entries = Array.isArray(content[section]) ? content[section] as unknown[] : []
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const item = entry as Record<string, unknown>
+      if (item[enabledKey] !== true) continue
+      refs.push([`${section}.${String(item[keyName] ?? 'unknown')}.image`, item.image])
+    }
+  }
+  return refs.flatMap(([path, ref]) => ref !== null && ref !== undefined && firstPartyPromoImage(ref) === undefined
+    ? [{ code: 'invalid_media_reference', path, message: `${path}: image must be a valid built-in Cashly asset or uploaded promotion image.` }]
+    : [])
+}
+
+export async function listHomePromotions(env: DatabaseEnv, mediaBucket?: R2Bucket) {
   const result = await createDatabase(env).execute<PromotionRow>(sql`select * from admin_actions_api.list_home_promotion_campaigns()`)
-  return { campaigns: result.rows.map(safePromotionRow) }
+  const campaigns = result.rows.map(safePromotionRow)
+  if (!mediaBucket) return { campaigns }
+  const withMedia = await Promise.all(campaigns.map(async (campaign) => {
+    const blockers = [...campaign.readiness.blockers, ...await missingMediaIssues(campaign, mediaBucket)]
+    return { ...campaign, readiness: { ready: blockers.length === 0, blockers } }
+  }))
+  return { campaigns: withMedia }
 }
 
 export async function readHomePromotionPreview(id: number, env: DatabaseEnv, at = new Date()) {
@@ -46,9 +78,9 @@ export async function saveHomePromotion(input: PromotionCampaignInput, actorSubj
 }
 
 export type PromotionPublicationResult =
-  | { ok: false; reason: 'not_found' | 'invalid_campaign' | 'invalid_media' | 'stale_version' }
+  | { ok: false; reason: 'not_found' | 'stale_version' | 'publication_blocked'; blockers?: PromotionReadinessIssue[] }
   | { ok: true; id: number; version: number; published: boolean; summary: {
-      campaignName: string; startsAt: string | null; endsAt: string | null; publishedProducts: number
+      campaignName: string; startsAt: string | null; endsAt: string | null; publishedProducts: number; customerReadyProducts: number
       categories: number; tiles: number; heroImageConfigured: boolean
     } }
 
@@ -58,31 +90,33 @@ function publicationSummary(campaign: ReturnType<typeof safePromotionRow>) {
     startsAt: campaign.startsAt,
     endsAt: campaign.endsAt,
     publishedProducts: publishedPromotionProductCount(campaign.content.products),
+    customerReadyProducts: campaign.content.products.filter((product) => product.published && isValidPublishedPromotionProduct(product)).length,
     categories: campaign.content.categories.filter((category) => category.enabled).length,
     tiles: campaign.content.tiles.filter((tile) => tile.enabled).length,
     heroImageConfigured: campaign.content.hero.backgroundImage !== null,
   }
 }
 
-async function hasValidUploadedMedia(content: PromotionContent, bucket?: R2Bucket): Promise<boolean> {
-  const readyProducts = content.products.filter((product) => product.published)
-  const readyCategories = content.categories.filter((category) => category.enabled)
-  const readyTiles = content.tiles.filter((tile) => tile.enabled)
-  const paths = [content.hero.backgroundImage, content.hero.foregroundImage,
-    ...readyProducts.map((product) => product.image),
-    ...readyCategories.map((category) => category.image),
-    ...readyTiles.map((tile) => tile.image)]
-  const uploadedPaths = [...new Set(paths.filter((path): path is string => typeof path === 'string' && path.startsWith('/media/promotions/')))]
-  if (!uploadedPaths.length) return true
-  if (!bucket) return false
-  for (const path of uploadedPaths) {
-    const key = path.slice('/media/promotions/'.length)
+async function missingMediaIssues(campaign: ReturnType<typeof safePromotionRow>, bucket?: R2Bucket): Promise<PromotionReadinessIssue[]> {
+  const { content } = campaign
+  const refs = [
+    ['hero.backgroundImage', content.hero.backgroundImage], ['hero.foregroundImage', content.hero.foregroundImage],
+    ...content.products.filter(item => item.published).map(item => [`products.${item.id}.image`, item.image] as const),
+    ...content.categories.filter(item => item.enabled).map(item => [`categories.${item.key}.image`, item.image] as const),
+    ...content.tiles.filter(item => item.enabled).map(item => [`tiles.${item.id}.image`, item.image] as const),
+  ] as Array<[string, string | null]>
+  const results: PromotionReadinessIssue[] = []
+  for (const [path, ref] of refs) {
+    if (!ref?.startsWith('/media/promotions/')) continue
+    const key = ref.slice('/media/promotions/'.length)
     const extension = key.slice(key.lastIndexOf('.') + 1)
     const expectedType = extension === 'jpg' ? 'image/jpeg' : extension === 'png' ? 'image/png' : 'image/webp'
-    const object = await bucket.head(key)
-    if (!object || object.httpMetadata?.contentType?.split(';', 1)[0].trim().toLowerCase() !== expectedType) return false
+    const object = bucket ? await bucket.head(key) : null
+    if (!object || object.httpMetadata?.contentType?.split(';', 1)[0].trim().toLowerCase() !== expectedType) {
+      results.push({ code: 'promotion_media_unavailable', path, message: `${path}: uploaded image is missing or has an unexpected image type.` })
+    }
   }
-  return true
+  return results
 }
 
 export async function setHomePromotionPublished(
@@ -93,12 +127,11 @@ export async function setHomePromotionPublished(
   mediaBucket?: R2Bucket,
   at = new Date(),
 ): Promise<PromotionPublicationResult> {
-  const current = (await listHomePromotions(env)).campaigns.find((campaign) => campaign.id === id)
+  const current = (await listHomePromotions(env, mediaBucket)).campaigns.find((campaign) => campaign.id === id)
   if (!current) return { ok: false, reason: 'not_found' }
   const input = parsePromotionCampaignInput({ ...current, expectedVersion: current.version, published })
-  if (!input) return { ok: false, reason: 'invalid_campaign' }
-  if (published && !validatePublishedPromotionContent(input.content)) return { ok: false, reason: 'invalid_campaign' }
-  if (published && !(await hasValidUploadedMedia(input.content, mediaBucket))) return { ok: false, reason: 'invalid_media' }
+  if (!input) return { ok: false, reason: 'publication_blocked', blockers: [{ code: 'invalid_campaign_content', path: 'content', message: 'Campaign content is structurally invalid. Save a corrected campaign before publishing.' }] }
+  if (published && !current.readiness.ready) return { ok: false, reason: 'publication_blocked', blockers: current.readiness.blockers }
 
   if (current.published === published) {
     return { ok: true, id, version: current.version, published, summary: publicationSummary(current) }

@@ -45,6 +45,12 @@ export interface PromotionProduct {
   coupons: PromotionCoupon[]
 }
 
+export interface PromotionReadinessIssue {
+  code: string
+  path: string
+  message: string
+}
+
 export interface PromotionCategory {
   key: string
   enabled: boolean
@@ -173,17 +179,20 @@ function parseProduct(value: unknown): PromotionProduct | null {
   // Item publication is an editorial state, not proof that the product is
   // customer-ready. Campaign publication validates the required commercial
   // fields; this lets Owners mark products Published while a campaign is Draft.
-  const title = localized(item.title, 120) ?? (published ? null : { ar: '', en: '', fr: '' })
-  const description = localized(item.description, 220) ?? (published ? null : { ar: '', en: '', fr: '' })
+  // Keep incomplete editorial content readable/editable in Admin. Readiness is
+  // evaluated separately and never inferred from the Published flag.
+  const title = localized(item.title, 120) ?? { ar: '', en: '', fr: '' }
+  const description = localized(item.description, 220) ?? { ar: '', en: '', fr: '' }
   const oldPriceUsd = item.oldPriceUsd === null ? null : usdPromoPrice(item.oldPriceUsd)
-  const newPriceUsd = usdPromoPrice(item.newPriceUsd) ?? (published ? null : '')
+    ?? (typeof item.oldPriceUsd === 'string' ? item.oldPriceUsd.slice(0, 32) : '')
+  const newPriceUsd = usdPromoPrice(item.newPriceUsd) ?? (typeof item.newPriceUsd === 'string' ? item.newPriceUsd.slice(0, 32) : '')
   const productUrl = typeof item.aliExpressProductUrl === 'string' ? extractAliExpressProduct(item.aliExpressProductUrl)?.canonicalUrl ?? null : null
   const badge = item.badge === null ? null : text(item.badge, 40)
   const benefitLabel = item.benefitLabel == null ? null : localized(item.benefitLabel, 80)
   const ctaText = item.ctaText == null ? null : localized(item.ctaText, 60, true)
   const merchantTag = item.merchantTag == null ? null : text(item.merchantTag, 40)
   const categoryKeys = item.categoryKeys, coupons = item.coupons
-  if (!id || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id) || image === undefined || !title || !description
+  if (!id || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id)
     || badge === null && item.badge !== null || badge !== null && /[%٪]/.test(badge)
     || item.benefitLabel != null && !benefitLabel
     || item.ctaText != null && !ctaText || item.merchantTag != null && merchantTag === null
@@ -191,10 +200,12 @@ function parseProduct(value: unknown): PromotionProduct | null {
     || !bool(item.published) || !order(item.sortOrder)
     || !Array.isArray(categoryKeys) || categoryKeys.length > 8 || categoryKeys.some((key) => typeof key !== 'string' || !/^[a-z0-9_-]{1,40}$/.test(key))
     || !Array.isArray(coupons) || coupons.length > 3) return null
-  const parsedCoupons = coupons.map(parseCoupon)
-  return { id, image, title, description, oldPriceUsd, newPriceUsd: newPriceUsd ?? '', aliExpressProductUrl: productUrl,
+  const parsedCoupons = coupons.map((coupon, index) => parseCoupon(coupon)
+    ?? { code: '', label: '', minimumSpendUsd: null, expiresAt: null, enabled: true, sortOrder: index })
+  return { id, image: image ?? null, title, description, oldPriceUsd, newPriceUsd,
+    aliExpressProductUrl: productUrl,
     badge, benefitLabel, ctaText, merchantTag,
-    categoryKeys, coupons: parsedCoupons.filter((coupon): coupon is PromotionCoupon => coupon !== null).slice(0, 3),
+    categoryKeys, coupons: parsedCoupons.slice(0, 3),
     published: item.published as boolean, sortOrder: item.sortOrder as number }
 }
 
@@ -203,10 +214,10 @@ function parseCategory(value: unknown): PromotionCategory | null {
   if (!item) return null
   const key = text(item.key, 40, true), published = item.enabled
   if (!bool(published)) return null
-  const name = localized(item.name, 80, published) ?? (published ? null : { ar: '', en: '', fr: '' })
+  const name = localized(item.name, 80) ?? { ar: '', en: '', fr: '' }
   const image = firstPartyPromoImage(item.image)
-  if (!key || !/^[a-z0-9_-]{1,40}$/.test(key) || !name || image === undefined || !order(item.sortOrder)) return null
-  return { key, name, image, enabled: item.enabled as boolean, sortOrder: item.sortOrder as number }
+  if (!key || !/^[a-z0-9_-]{1,40}$/.test(key) || !order(item.sortOrder)) return null
+  return { key, name, image: image ?? null, enabled: item.enabled as boolean, sortOrder: item.sortOrder as number }
 }
 
 function parseTile(value: unknown): PromotionTile | null {
@@ -214,14 +225,15 @@ function parseTile(value: unknown): PromotionTile | null {
   if (!item) return null
   const id = text(item.id, 40, true), published = item.enabled
   if (!bool(published)) return null
-  const title = localized(item.title, 100, published) ?? (published ? null : { ar: '', en: '', fr: '' })
-  const subtitle = localized(item.subtitle, 200) ?? (published ? null : { ar: '', en: '', fr: '' })
-  const ctaText = localized(item.ctaText, 60, published) ?? (published ? null : { ar: '', en: '', fr: '' })
-  const ctaPath = promoCtaPath(item.ctaPath) ?? (published ? null : '/app/deals')
+  const title = localized(item.title, 100) ?? { ar: '', en: '', fr: '' }
+  const subtitle = localized(item.subtitle, 200) ?? { ar: '', en: '', fr: '' }
+  const ctaText = localized(item.ctaText, 60) ?? { ar: '', en: '', fr: '' }
+  const ctaPath = promoCtaPath(item.ctaPath) ?? ''
   const image = firstPartyPromoImage(item.image)
-  if (!id || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id) || !title || !subtitle || !ctaText || !ctaPath || image === undefined
+  if (item.ctaPath !== null && item.ctaPath !== undefined && item.ctaPath !== '' && promoCtaPath(item.ctaPath) === null
+    || !id || !/^[a-z0-9][a-z0-9_-]{0,39}$/.test(id)
     || !order(item.sortOrder)) return null
-  return { id, title, subtitle, ctaText, ctaPath, image, enabled: item.enabled as boolean, sortOrder: item.sortOrder as number }
+  return { id, title, subtitle, ctaText, ctaPath, image: image ?? null, enabled: item.enabled as boolean, sortOrder: item.sortOrder as number }
 }
 
 export function parsePromotionContent(value: unknown): PromotionContent | null {
@@ -229,16 +241,8 @@ export function parsePromotionContent(value: unknown): PromotionContent | null {
   if (!item || !hero || !Array.isArray(item.products) || item.products.length > 30
     || !Array.isArray(item.categories) || item.categories.length > 20
     || !Array.isArray(item.tiles) || item.tiles.length > 6) return null
-  const title = localized(hero.title, 120, true), subtitle = localized(hero.subtitle, 240, true)
-  const eyebrow = localized(hero.eyebrow, 80), ctaText = localized(hero.ctaText, 60, true)
-  const couponSummaryLabel = hero.couponSummaryLabel == null ? null : localized(hero.couponSummaryLabel, 80)
-  const ctaPath = promoCtaPath(hero.ctaPath), backgroundImage = firstPartyPromoImage(hero.backgroundImage)
-  const foregroundImage = firstPartyPromoImage(hero.foregroundImage)
-  const interval = hero.autoplayIntervalSeconds
-  const artworkOnly = hero.artworkOnly === undefined ? false : hero.artworkOnly
-  if (!title || !subtitle || !eyebrow || !ctaText || hero.couponSummaryLabel != null && !couponSummaryLabel
-    || !ctaPath || backgroundImage === undefined || foregroundImage === undefined
-    || !bool(hero.couponSummary) || !bool(hero.autoplay) || !bool(artworkOnly) || !Number.isSafeInteger(interval) || Number(interval) < 3 || Number(interval) > 30) return null
+  const parsedHero = parsePromotionHero(hero)
+  if (!parsedHero) return null
   const products = item.products.map(parseProduct), categories = item.categories.map(parseCategory), tiles = item.tiles.map(parseTile)
   if ([...products, ...categories, ...tiles].some((entry) => entry === null)) return null
   const parsedProducts = products as PromotionProduct[], parsedCategories = categories as PromotionCategory[], parsedTiles = tiles as PromotionTile[]
@@ -246,9 +250,27 @@ export function parsePromotionContent(value: unknown): PromotionContent | null {
     || new Set(parsedCategories.map((category) => category.key)).size !== parsedCategories.length
     || new Set(parsedTiles.map((tile) => tile.id)).size !== parsedTiles.length
     || parsedProducts.some((product) => product.categoryKeys.some((key) => !parsedCategories.some((category) => category.key === key)))) return null
-  return { hero: { title, subtitle, eyebrow, ctaText, ctaPath, backgroundImage, foregroundImage, artworkOnly, couponSummaryLabel,
-    couponSummary: hero.couponSummary as boolean, autoplay: hero.autoplay as boolean, autoplayIntervalSeconds: interval as number },
+  return { hero: parsedHero,
   products: parsedProducts, categories: parsedCategories, tiles: parsedTiles }
+}
+
+export function parsePromotionHero(value: unknown): PromotionHero | null {
+  const hero = object(value)
+  if (!hero) return null
+  const title = localized(hero.title, 120) ?? { ar: '', en: '', fr: '' }
+  const subtitle = localized(hero.subtitle, 240) ?? { ar: '', en: '', fr: '' }
+  const eyebrow = localized(hero.eyebrow, 80) ?? { ar: '', en: '', fr: '' }
+  const ctaText = localized(hero.ctaText, 60) ?? { ar: '', en: '', fr: '' }
+  const couponSummaryLabel = hero.couponSummaryLabel == null ? null : localized(hero.couponSummaryLabel, 80)
+  const ctaPath = promoCtaPath(hero.ctaPath) ?? ''
+  const backgroundImage = firstPartyPromoImage(hero.backgroundImage), foregroundImage = firstPartyPromoImage(hero.foregroundImage)
+  const interval = hero.autoplayIntervalSeconds, artworkOnly = hero.artworkOnly === undefined ? false : hero.artworkOnly
+  if (hero.ctaPath !== null && hero.ctaPath !== undefined && hero.ctaPath !== '' && promoCtaPath(hero.ctaPath) === null
+    || hero.couponSummaryLabel != null && !couponSummaryLabel
+    || !bool(hero.couponSummary) || !bool(hero.autoplay) || !bool(artworkOnly)
+    || !Number.isSafeInteger(interval) || Number(interval) < 3 || Number(interval) > 30) return null
+  return { title, subtitle, eyebrow, ctaText, ctaPath, backgroundImage: backgroundImage ?? null, foregroundImage: foregroundImage ?? null, artworkOnly, couponSummaryLabel,
+    couponSummary: hero.couponSummary, autoplay: hero.autoplay, autoplayIntervalSeconds: Number(interval) }
 }
 
 export function parsePromotionCampaignInput(value: unknown): PromotionCampaignInput | null {
@@ -295,20 +317,69 @@ export function previewPromotionContent(content: PromotionContent, at: string) {
 }
 
 export function isValidPublishedPromotionProduct(product: PromotionProduct): boolean {
-  const localizedTextIsComplete = (value: LocalizedPromoText, max: number) => (['ar', 'en', 'fr'] as const)
-    .every((locale) => text(value[locale], max, true) !== null)
-  return localizedTextIsComplete(product.title, 120) && usdPromoPrice(product.newPriceUsd) !== null
-    && (product.oldPriceUsd === null || usdPromoPrice(product.oldPriceUsd) !== null)
-    && product.aliExpressProductUrl !== null && extractAliExpressProduct(product.aliExpressProductUrl) !== null
-    && product.coupons.length <= 3 && product.coupons.every((coupon) => parseCoupon(coupon) !== null)
+  return promotionProductReadinessIssues(product).length === 0
 }
 
 export function validatePublishedPromotionContent(content: PromotionContent): boolean {
-  const localizedTextIsComplete = (value: LocalizedPromoText, max: number) => (['ar', 'en', 'fr'] as const)
-    .every((locale) => text(value[locale], max, true) !== null)
-  return content.products.filter((product) => product.published).every(isValidPublishedPromotionProduct)
-    && content.categories.filter((category) => category.enabled).every((category) => localizedTextIsComplete(category.name, 80))
-    && content.tiles.filter((tile) => tile.enabled).every((tile) => localizedTextIsComplete(tile.title, 100)
-      && localizedTextIsComplete(tile.subtitle, 200) && localizedTextIsComplete(tile.ctaText, 60)
-      && promoCtaPath(tile.ctaPath) !== null)
+  return content.products.filter((product) => product.published).every((product) => promotionProductReadinessIssues(product).length === 0)
+    && content.categories.filter((category) => category.enabled).every((category) => localizedIssues(category.name, 80, `categories.${category.key}.name`).length === 0)
+    && content.tiles.filter((tile) => tile.enabled).every((tile) => promotionTileReadinessIssues(tile).length === 0)
+}
+
+function localizedIssues(value: LocalizedPromoText, max: number, path: string): PromotionReadinessIssue[] {
+  return (['en', 'ar', 'fr'] as const).flatMap((locale) => text(value[locale], max, true) === null
+    ? [{ code: 'localized_text_required', path: `${path}.${locale}`, message: `${locale.toUpperCase()} text is required.` }]
+    : [])
+}
+
+function positiveUsd(value: string): boolean {
+  const valid = usdPromoPrice(value)
+  if (valid === null) return false
+  const [whole, fraction = ''] = valid.split('.')
+  return BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0')) > 0n
+}
+
+export function promotionProductReadinessIssues(product: PromotionProduct): PromotionReadinessIssue[] {
+  const path = `products.${product.id}`
+  return [
+    ...localizedIssues(product.title, 120, `${path}.title`),
+    ...(!positiveUsd(product.newPriceUsd) ? [{ code: 'invalid_sale_price', path: `${path}.newPriceUsd`, message: `Product “${product.title.en || product.id}”: sale price must be greater than $0.00 USD.` }] : []),
+    ...(product.oldPriceUsd !== null && usdPromoPrice(product.oldPriceUsd) === null ? [{ code: 'invalid_old_price', path: `${path}.oldPriceUsd`, message: `Product “${product.title.en || product.id}”: original price must be a valid USD amount.` }] : []),
+    ...(product.aliExpressProductUrl === null || extractAliExpressProduct(product.aliExpressProductUrl) === null ? [{ code: 'invalid_destination', path: `${path}.aliExpressProductUrl`, message: `Product “${product.title.en || product.id}”: a valid AliExpress product destination is required.` }] : []),
+    ...(product.coupons.length > 3 || product.coupons.some((coupon) => parseCoupon(coupon) === null) ? [{ code: 'invalid_coupons', path: `${path}.coupons`, message: `Product “${product.title.en || product.id}”: coupons must be valid and limited to three.` }] : []),
+  ]
+}
+
+export function promotionTileReadinessIssues(tile: PromotionTile): PromotionReadinessIssue[] {
+  const path = `tiles.${tile.id}`
+  return [
+    ...localizedIssues(tile.title, 100, `${path}.title`),
+    ...localizedIssues(tile.subtitle, 200, `${path}.subtitle`),
+    ...localizedIssues(tile.ctaText, 60, `${path}.ctaText`),
+    ...(promoCtaPath(tile.ctaPath) === null ? [{ code: 'invalid_destination', path: `${path}.ctaPath`, message: `Promotional tile “${tile.title.en || tile.id}”: a supported Cashly destination is required.` }] : []),
+  ]
+}
+
+export function promotionReadinessIssues(content: PromotionContent): PromotionReadinessIssue[] {
+  const hero = content.hero
+  const heroIssues = [
+    ...localizedIssues(hero.title, 120, 'hero.title'),
+    ...localizedIssues(hero.subtitle, 240, 'hero.subtitle'),
+    ...localizedIssues(hero.ctaText, 60, 'hero.ctaText'),
+    ...(hero.backgroundImage === null ? [{ code: 'hero_image_missing', path: 'hero.backgroundImage', message: 'Hero image is missing.' }] : []),
+    ...(promoCtaPath(hero.ctaPath) === null ? [{ code: 'invalid_destination', path: 'hero.ctaPath', message: 'Hero CTA destination is missing or unsupported.' }] : []),
+  ]
+  const products = content.products.filter((product) => product.published).flatMap(promotionProductReadinessIssues)
+  const categories = content.categories.filter((category) => category.enabled).flatMap((category) => localizedIssues(category.name, 80, `categories.${category.key}.name`))
+  const tiles = content.tiles.filter((tile) => tile.enabled).flatMap(promotionTileReadinessIssues)
+  return [...heroIssues, ...products, ...categories, ...tiles]
+}
+
+export function promotionCampaignReadinessIssues(campaign: Pick<PromotionCampaignInput, 'campaignName' | 'enabled' | 'startsAt' | 'endsAt' | 'content'>): PromotionReadinessIssue[] {
+  return [
+    ...(!campaign.campaignName.trim() ? [{ code: 'campaign_name_required', path: 'campaignName', message: 'Campaign name is required.' }] : []),
+    ...(!campaign.enabled ? [{ code: 'campaign_disabled', path: 'enabled', message: 'Enable the campaign before making it LIVE.' }] : []),
+    ...(!validPromoSchedule(campaign.startsAt, campaign.endsAt) ? [{ code: 'invalid_schedule', path: 'schedule', message: 'Campaign end time must be later than its start time.' }] : []),
+    ...promotionReadinessIssues(campaign.content),
+  ]
 }

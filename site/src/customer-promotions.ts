@@ -9,6 +9,7 @@ export type HomePromotionsResponse = { generatedAt: string; developmentFixture?:
   hero: { title: Localized; subtitle: Localized; eyebrow: Localized; ctaText: Localized; ctaPath: string; backgroundImage: string | null; foregroundImage: string | null; artworkOnly?: boolean; couponSummary: boolean; couponSummaryLabel?: Localized | null; autoplay: boolean; autoplayIntervalSeconds: number }
   products: Product[]; categories: Array<Category & { published?: boolean }>; tiles: Array<Tile & { published?: boolean }>; activeCouponCount: number
 } } }
+export type HomePromotionHeroResponse = { generatedAt: string; campaign: null | { content: { hero: NonNullable<HomePromotionsResponse['campaign']>['content']['hero'] } } }
 
 const words = {
   ar: { eyebrow: 'تسوّق عبر Cashly', title: 'اكتشف عروض AliExpress', subtitle: 'ابدأ التسوق عبر Cashly واسترجع جزءًا من مشترياتك.', cta: 'ابدأ التسوق', deals: 'أفضل العروض لك', categories: 'تصفح حسب الفئة', view: 'عرض المنتج', cashback: 'كاش باك متاح', empty: 'ستظهر العروض المختارة هنا عند توفرها.', coupons: 'كوبونات متاحة', previous: 'السابق', next: 'التالي', close: 'إغلاق', result: 'رابط التسوق عبر Cashly', unavailable: 'تعذر إنشاء رابط التسوق الآن. حاول مجددًا.', loading: 'جارٍ تجهيز رابط التسوق…' },
@@ -34,6 +35,11 @@ const previewWords = {
   en: { notice: 'Local development preview · sample promotion content', action: 'Preview only · shopping disabled' },
   fr: { notice: 'Aperçu de développement local · contenu exemple', action: 'Aperçu uniquement · achat désactivé' },
 } as const
+const dealsEmpty = {
+  ar: 'ستتوفر عروض جديدة قريبًا.',
+  en: 'New deals are coming soon.',
+  fr: 'De nouvelles offres arrivent bientôt.',
+} as const
 
 function previewDealsPath(response: HomePromotionsResponse): string {
   return response.adminPreview ? `/home-promotions/${response.adminPreview.campaignId}/preview/deals` : '/app/deals'
@@ -57,12 +63,12 @@ function renderProductCard(locale: PublicLocale, product: Product, index: number
       : `<button class="customer-button promo-product-cta" type="button" data-featured-product="${escape(product.aliExpressProductUrl)}">${escape(product.ctaText?.[locale] || words[locale].view)} <span aria-hidden="true">↗</span></button>`}</div></article>`
 }
 
-function renderHero(locale: PublicLocale, content: NonNullable<HomePromotionsResponse['campaign']>['content'] | undefined, titleId: string, response: HomePromotionsResponse): string {
+function renderHero(locale: PublicLocale, content: { hero: NonNullable<HomePromotionsResponse['campaign']>['content']['hero']; activeCouponCount?: number } | undefined, titleId: string, response?: HomePromotionsResponse): string {
   const hero = content?.hero, w = words[locale]
-  const ctaPath = previewDestination(response, hero?.ctaPath ?? '/app/shop')
+  const ctaPath = response ? previewDestination(response, hero?.ctaPath ?? '/app/deals') : hero?.ctaPath ?? '/app/deals'
   const background = hero?.backgroundImage ? `<img class="promo-hero-background" src="${escape(hero.backgroundImage)}" alt="" width="1920" height="640">` : ''
   if (hero?.artworkOnly && background) {
-    return `<section class="promo-hero promo-hero--artwork-only customer-neon-card" aria-labelledby="${titleId}"><h1 class="sr-only" id="${titleId}">${escape(hero.title[locale])}</h1>${background}<a class="promo-hero-artwork-link" href="${escape(ctaPath)}" aria-label="${escape(hero.ctaText[locale])}"></a></section>`
+    return `<section class="promo-hero promo-hero--artwork-only customer-neon-card" aria-labelledby="${titleId}"><h1 class="sr-only" id="${titleId}">${escape(hero.title[locale])}</h1>${background}<a class="promo-hero-artwork-link" href="${escape(ctaPath)}" aria-label="${escape(hero.ctaText[locale])}">${escape(hero.ctaText[locale])} <span aria-hidden="true">↗</span></a></section>`
   }
   const foreground = hero?.foregroundImage || (!background ? '/assets/cashly-mascot-medium.webp' : null)
   const couponCount = hero?.couponSummary && content?.activeCouponCount ? `<span class="promo-coupon-count">✦ ${content.activeCouponCount} ${escape(hero.couponSummaryLabel?.[locale] || w.coupons)}</span>` : ''
@@ -86,12 +92,15 @@ export function renderPromotionsHome(locale: PublicLocale, response: HomePromoti
     ${shopDialog(locale)}
   </div>`
 }
+export function renderPromotionHeroHome(locale: PublicLocale, response: HomePromotionHeroResponse): string {
+  return `<div class="promo-home promo-home-hero">${renderHero(locale, response.campaign?.content, 'promo-home-title')}</div>`
+}
 export function renderDealsPage(locale: PublicLocale, response: HomePromotionsResponse): string {
   const content = response.campaign?.content
   const products = content?.products ?? []
   const categories = content?.categories ?? []
   return `<div class="promo-home promo-all-deals">${response.developmentFixture && !response.adminPreview ? `<div class="promo-owner-preview" role="status">${previewWords[locale].notice}</div>` : ''}${renderHero(locale, content, 'promo-all-title', response)}
     <section class="promo-section" aria-labelledby="promo-all-heading"><div class="promo-section-heading"><div><p class="customer-eyebrow">${labels[locale].fire}</p><h2 id="promo-all-heading"><span class="promo-fire" aria-hidden="true">🔥</span> ${labels[locale].allDeals}</h2><p>${labels[locale].dealsIntro}</p></div></div>
-    ${products.length ? `<div class="promo-deals-filters"><label>${labels[locale].search}<input type="search" data-deals-search placeholder="${labels[locale].search}" autocomplete="off"></label><label>${labels[locale].filter}<select data-deals-category><option value="">${labels[locale].allCategories}</option>${categories.map(category => `<option value="${escape(category.key)}">${escape(category.name[locale])}</option>`).join('')}</select></label><label>${labels[locale].sort}<select data-deals-sort><option value="curated">${labels[locale].curated}</option><option value="low">${labels[locale].low}</option><option value="high">${labels[locale].high}</option></select></label></div><div class="promo-deals-grid" data-deals-grid>${products.map((product,index) => renderProductCard(locale,product,index,true,Boolean(response.adminPreview||response.developmentFixture))).join('')}</div><p class="promo-empty customer-neon-card" data-deals-empty hidden>${labels[locale].noResults}</p>` : `<p class="promo-empty customer-neon-card">${words[locale].empty} <a href="/app/shop">${words[locale].cta}</a></p>`}</section>${shopDialog(locale)}</div>`
+    ${products.length ? `<div class="promo-deals-filters"><label>${labels[locale].search}<input type="search" data-deals-search placeholder="${labels[locale].search}" autocomplete="off"></label><label>${labels[locale].filter}<select data-deals-category><option value="">${labels[locale].allCategories}</option>${categories.map(category => `<option value="${escape(category.key)}">${escape(category.name[locale])}</option>`).join('')}</select></label><label>${labels[locale].sort}<select data-deals-sort><option value="curated">${labels[locale].curated}</option><option value="low">${labels[locale].low}</option><option value="high">${labels[locale].high}</option></select></label></div><div class="promo-deals-grid" data-deals-grid>${products.map((product,index) => renderProductCard(locale,product,index,true,Boolean(response.adminPreview||response.developmentFixture))).join('')}</div><p class="promo-empty customer-neon-card" data-deals-empty hidden>${labels[locale].noResults}</p>` : `<p class="promo-empty customer-neon-card">${dealsEmpty[locale]}</p>`}</section>${shopDialog(locale)}</div>`
 }
 export function promoWords(locale: PublicLocale) { return { ...words[locale], ...labels[locale] } }

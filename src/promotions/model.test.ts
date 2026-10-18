@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activePromotionContent, firstPartyPromoImage, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promoCtaPath, promoDiscountPercent, publishedPromotionProductCount, setPromotionProductsPublished, usdPromoPrice, validatePublishedPromotionContent } from './model'
+import { activePromotionContent, firstPartyPromoImage, parsePromotionCampaignInput, parsePromotionContent, previewPromotionContent, promoCtaPath, promoDiscountPercent, promotionCampaignReadinessIssues, promotionProductReadinessIssues, publishedPromotionProductCount, setPromotionProductsPublished, usdPromoPrice, validatePublishedPromotionContent } from './model'
 
 const local = (text: string) => ({ ar: text, en: text, fr: text })
 const product = (overrides: Record<string, unknown> = {}) => ({ id: 'phone', enabled: true, published: true, sortOrder: 1,
@@ -125,5 +125,21 @@ describe('signed-in Home promotion boundaries', () => {
     const invalidReady = parsePromotionContent({ ...content(), products: [product()] })!
     invalidReady.products[0].aliExpressProductUrl = null
     expect(validatePublishedPromotionContent(invalidReady)).toBe(false)
+  })
+  it('treats zero USD sale price as not customer-ready while retaining Published editorial state', () => {
+    const parsed = parsePromotionContent({ ...content(), hero: { ...content().hero, backgroundImage: '/assets/cashly-1111-hero.webp' }, products: [product({ newPriceUsd: '0.00' })] })!
+    expect(parsed.products[0].published).toBe(true)
+    expect(promotionProductReadinessIssues(parsed.products[0])[0]).toMatchObject({ code: 'invalid_sale_price', message: expect.stringContaining('greater than $0.00 USD') })
+    expect(activePromotionContent(parsed, '2026-11-11T12:00:00.000Z').products).toHaveLength(0)
+    expect(validatePublishedPromotionContent(parsed)).toBe(false)
+  })
+  it('reports exact campaign blockers for hero and Published children but ignores incomplete Draft children', () => {
+    const parsed = parsePromotionContent({ ...content(), products: [
+      product({ id: 'published-invalid', newPriceUsd: '0.00', aliExpressProductUrl: null }),
+      product({ id: 'draft-incomplete', published: false, newPriceUsd: '', aliExpressProductUrl: null }),
+    ] })!
+    const issues = promotionCampaignReadinessIssues({ campaignName: '11.11', enabled: true, startsAt: null, endsAt: null, content: parsed })
+    expect(issues.map(issue => issue.code)).toEqual(expect.arrayContaining(['hero_image_missing', 'invalid_sale_price', 'invalid_destination']))
+    expect(issues.some(issue => issue.path.includes('draft-incomplete'))).toBe(false)
   })
 })

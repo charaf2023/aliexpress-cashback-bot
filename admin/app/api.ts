@@ -1,5 +1,5 @@
 export class AdminApiError extends Error {
-  constructor(readonly status: number, readonly code?: string) {
+  constructor(readonly status: number, readonly code?: string, readonly details?: unknown) {
     super(
       code === 'recent_auth_required'
         ? 'A fresh Cloudflare Access login is required for this sensitive financial action.'
@@ -17,6 +17,8 @@ export class AdminApiError extends Error {
               ? 'The admin request could not be validated.'
             : status === 409
               ? 'The record no longer meets the action preconditions. Current status will be reloaded.'
+            : code === 'publication_blocked'
+              ? 'Campaign publication is blocked. Review the readiness issues below.'
             : status === 503
               ? 'The admin API is temporarily unavailable.'
               : 'The admin API returned an unexpected error.',
@@ -42,13 +44,15 @@ export async function adminGet<T>(path: string): Promise<T> {
   }
   if (!response.ok) {
     let code: string | undefined
+    let details: unknown
     try {
-      const value = await response.json() as { error?: unknown }
+      const value = await response.json() as { error?: unknown; blockers?: unknown }
       if (typeof value.error === 'string') code = value.error
+      if (Array.isArray(value.blockers)) details = value.blockers
     } catch {
       // Response bodies may contain HTML or arbitrary backend details.
     }
-    throw new AdminApiError(response.status, code)
+    throw new AdminApiError(response.status, code, details)
   }
   try {
     return await response.json() as T
@@ -68,13 +72,15 @@ export async function adminPost<T>(path: string, body: unknown, csrfToken: strin
   const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken }, body: JSON.stringify(body) })
   if (!response.ok) {
     let code: string | undefined
+    let details: unknown
     try {
-      const value = await response.json() as { error?: unknown }
+      const value = await response.json() as { error?: unknown; blockers?: unknown }
       if (typeof value.error === 'string') code = value.error
+      if (Array.isArray(value.blockers)) details = value.blockers
     } catch {
       // Error responses are deliberately reduced to status/code only.
     }
-    throw new AdminApiError(response.status, code)
+    throw new AdminApiError(response.status, code, details)
   }
   return response.json() as Promise<T>
 }

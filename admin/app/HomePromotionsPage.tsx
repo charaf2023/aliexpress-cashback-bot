@@ -2,10 +2,12 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { adminGet, adminPost } from './api'
 import { PromoImageField, imagePreview } from './PromoImageField'
-import { firstPartyPromoImage, parsePromotionContent, setPromotionProductsPublished } from '../../src/promotions/model'
+import { firstPartyPromoImage, isValidPublishedPromotionProduct, promotionProductReadinessIssues, setPromotionProductsPublished } from '../../src/promotions/model'
 import type { LocalizedPromoText, PromotionCampaignInput, PromotionCategory, PromotionCoupon, PromotionContent, PromotionProduct, PromotionTile } from '../../src/promotions/model'
+import { AdminApiError } from './api'
 
-type StoredCampaign = PromotionCampaignInput & { id: number; version: number; updatedAt: string }
+type ReadinessIssue = { code: string; path: string; message: string }
+type StoredCampaign = PromotionCampaignInput & { id: number; version: number; updatedAt: string; readiness: { ready: boolean; blockers: ReadinessIssue[] } }
 const localized = (en = '', ar = '', fr = ''): LocalizedPromoText => ({ en, ar, fr })
 const blankContent = (): PromotionContent => ({ hero: {
   title: localized('11.11 Deals', 'عروض 11.11', 'Offres 11.11'),
@@ -42,13 +44,15 @@ const nullable = (value: string) => value.trim() || null
 const nullableLocalized = (value: LocalizedPromoText) => Object.values(value).every(part => !part.trim()) ? null : value
 const dateInput = (value: string | null) => value ? value.slice(0, 16) : ''
 const dateValue = (value: string) => value ? `${value}:00.000Z` : null
-const isProductReady = (product: PromotionProduct) => product.published
+const isProductPublished = (product: PromotionProduct) => product.published
 function LocalizedFields({ value, onChange, label }: { value: LocalizedPromoText; onChange(value: LocalizedPromoText): void; label: string }) {
   return <div className="promo-admin-locales"><strong>{label}</strong>{(['en','ar','fr'] as const).map(locale=><label key={locale}>{locale.toUpperCase()}<input lang={locale} dir={locale==='ar'?'rtl':'ltr'} value={value[locale]} onChange={event=>onChange({...value,[locale]:event.target.value})}/></label>)}</div>
 }
 function EditProduct({ product, change, remove, open, onOpen, number, selected, busy, onSelect, onPublish }: { product: PromotionProduct; change(value: PromotionProduct): void; remove(): void; open: boolean; onOpen(open: boolean): void; number: number; selected: boolean; busy: boolean; onSelect(): void; onPublish(): void }) {
   const set = <K extends keyof PromotionProduct>(key: K, value: PromotionProduct[K]) => change({ ...product, [key]: value })
-  return <details className={`promo-admin-item promo-admin-editing${open?' is-open':''}`} open={open} onToggle={event=>onOpen(event.currentTarget.open)}><summary><input aria-label={`Select product ${product.title.en||number}`} type="checkbox" checked={selected} onClick={event=>event.stopPropagation()} onChange={onSelect}/><b className="promo-item-number">{number}</b>{product.image&&<img className="promo-item-thumb" src={imagePreview(product.image)} alt=""/>}<strong>{product.title.en || 'New product'}</strong><small className={`promo-admin-status ${product.published?'promo-status-live':'promo-status-draft'}`}>{product.published?'PUBLISHED':'DRAFT'}</small><small>{product.categoryKeys.join(', ')||'No category'}</small><small>{product.oldPriceUsd?`$${product.oldPriceUsd} → `:''}${product.newPriceUsd?`$${product.newPriceUsd}`:'Price not set'}</small><small>Order {product.sortOrder}</small><button type="button" disabled={busy} onClick={event=>{event.preventDefault();event.stopPropagation();onPublish()}}>{busy?'Saving…':product.published?'Unpublish':'Publish'}</button></summary><div className="promo-admin-fields">
+  const ready = isValidPublishedPromotionProduct(product)
+  const readiness = product.published && !ready ? promotionProductReadinessIssues(product)[0]?.message : null
+  return <details className={`promo-admin-item promo-admin-editing${open?' is-open':''}`} open={open} onToggle={event=>onOpen(event.currentTarget.open)}><summary><input aria-label={`Select product ${product.title.en||number}`} type="checkbox" checked={selected} onClick={event=>event.stopPropagation()} onChange={onSelect}/><b className="promo-item-number">{number}</b>{product.image&&<img className="promo-item-thumb" src={imagePreview(product.image)} alt=""/>}<strong>{product.title.en || 'New product'}</strong><small className={`promo-admin-status ${product.published?'promo-status-live':'promo-status-draft'}`}>{product.published?'PUBLISHED':'DRAFT'}</small><small>{product.categoryKeys.join(', ')||'No category'}</small><small>{product.oldPriceUsd?`$${product.oldPriceUsd} → `:''}${product.newPriceUsd?`$${product.newPriceUsd}`:'Price not set'}</small><small>Order {product.sortOrder}</small>{readiness&&<small className="promo-readiness-warning" role="status">Needs attention: {readiness}</small>}<button type="button" disabled={busy} onClick={event=>{event.preventDefault();event.stopPropagation();onPublish()}}>{busy?'Saving…':product.published?'Unpublish':'Publish'}</button></summary><div className="promo-admin-fields">
     <LocalizedFields label="Title" value={product.title} onChange={value=>set('title',value)}/><LocalizedFields label="Short description" value={product.description} onChange={value=>set('description',value)}/>
     <label>AliExpress product URL<input type="url" value={product.aliExpressProductUrl??''} onChange={event=>set('aliExpressProductUrl',event.target.value)}/></label>
     <PromoImageField label="Product image" kind="product" value={product.image} onChange={value=>set('image',value)}/>
@@ -77,7 +81,7 @@ export function HomePromotionsPage() {
   const [searchParams]=useSearchParams()
   const [campaigns,setCampaigns]=useState<StoredCampaign[]>([])
   const [draft,setDraft]=useState<PromotionCampaignInput>(blankCampaign)
-  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[dirty,setDirty]=useState(false),[publishIntent,setPublishIntent]=useState<boolean|null>(null),[message,setMessage]=useState('')
+  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[dirty,setDirty]=useState(false),[publishIntent,setPublishIntent]=useState<boolean|null>(null),[message,setMessage]=useState(''),[serverBlockers,setServerBlockers]=useState<ReadinessIssue[]>([])
   const [selected,setSelected]=useState<{products:string[];categories:string[];tiles:string[]}>({products:[],categories:[],tiles:[]})
   const [expanded,setExpanded]=useState<{products:string[];categories:string[];tiles:string[]}>({products:[],categories:[],tiles:[]})
   const [activeContext,setActiveContext]=useState('Campaign details')
@@ -119,10 +123,17 @@ export function HomePromotionsPage() {
       const csrf=await adminGet<{csrfToken:string}>('/api/admin/csrf')
       const result=await adminPost<{id:number;version:number;published:boolean}>(`/api/admin/actions/home-promotions/${draft.id}/publication`,{published:publishIntent},csrf.csrfToken)
       setDraft(current=>({...current,published:result.published,enabled:result.published||current.enabled,expectedVersion:result.version}))
-      setDirty(false);setPublishIntent(null)
+      setDirty(false);setPublishIntent(null);setServerBlockers([])
       setMessage(result.published?'Campaign is LIVE. Published content is now visible to customers.':'Campaign is DRAFT. Customer content was hidden and retained.')
       await refresh()
-    } catch(error) { setMessage(error instanceof Error?error.message:'Unable to change campaign publication.');setPublishIntent(null) }
+    } catch(error) {
+      setMessage(error instanceof Error?error.message:'Unable to change campaign publication.')
+      if(error instanceof AdminApiError && Array.isArray(error.details)) {
+        setServerBlockers(error.details as ReadinessIssue[])
+        setPublishIntent(true)
+      } else setPublishIntent(null)
+      await refresh(true)
+    }
     finally { setBusy(false) }
   }
   const sectionItems=(section:'products'|'categories'|'tiles')=>draft.content[section]
@@ -164,14 +175,14 @@ export function HomePromotionsPage() {
   }
   const changeItemPublication=(section:'products'|'categories'|'tiles',id:string)=>{
     const product=section==='products'?draft.content.products.find(item=>item.id===id):undefined
-    const published=section==='products'?Boolean(product&&isProductReady(product)):section==='categories'?draft.content.categories.find(item=>item.key===id)?.enabled===true:draft.content.tiles.find(item=>item.id===id)?.enabled===true
+    const published=section==='products'?Boolean(product&&isProductPublished(product)):section==='categories'?draft.content.categories.find(item=>item.key===id)?.enabled===true:draft.content.tiles.find(item=>item.id===id)?.enabled===true
     updateItems(section,published?'unpublish':'publish',[id])
   }
   const publishReadyContent=()=>{
     if(draft.id&&dirty){setMessage('Save your other edits before publishing ready content.');return}
     const products=draft.content.products.map(product=>{
       const candidate={...product,published:true}
-      return product.aliExpressProductUrl&&parsePromotionContent({...draft.content,products:[candidate]})?candidate:{...product,published:false}
+      return isValidPublishedPromotionProduct(candidate)?candidate:{...product,published:false}
     })
     const content={...draft.content,products,categories:draft.content.categories.map(item=>({...item,enabled:true})),tiles:draft.content.tiles.map(item=>({...item,enabled:true}))}
     if(draft.id)void persistContent(content);else{setContent('products',products);setContent('categories',content.categories);setContent('tiles',content.tiles)}
@@ -184,9 +195,18 @@ export function HomePromotionsPage() {
     setMessage('All child content is marked Draft. The campaign publication state is unchanged.')
   }
   const hero=draft.content.hero
+  const selectedCampaign=campaigns.find(item=>item.id===draft.id)
+  const readiness=selectedCampaign?.readiness ?? { ready: false, blockers: [] as ReadinessIssue[] }
   return <div className="promo-admin"><div className="promo-sticky-context" role="status"><span><b>{draft.campaignName||'New campaign'}</b> · {draft.published?'LIVE':'DRAFT'} · {activeContext}{selected.products.length+selected.categories.length+selected.tiles.length?` · ${selected.products.length+selected.categories.length+selected.tiles.length} selected`:''}</span><span>{dirty?'Unsaved changes':'All changes saved'}</span><button type="button" disabled={!dirty||busy} onClick={event=>{const form=event.currentTarget.closest('.promo-admin')?.querySelector('form');if(form)void save({preventDefault:()=>{}} as React.FormEvent)}}>Save changes</button></div><header><h1>Homepage Promotions</h1><p>Curate the signed-in customer Home. Draft items stay private until Published and their campaign is LIVE.</p></header>
     {message&&<p role="status">{message}</p>}
-    <section aria-labelledby="promo-campaign-list"><h2 id="promo-campaign-list">Campaigns</h2>{loading?<p>Loading campaigns…</p>:<div className="promo-admin-list">{campaigns.map(campaign=><article className="promo-campaign-card" key={campaign.id}><button className="promo-campaign-select" type="button" onClick={()=>{if(dirty&&!window.confirm('Discard unsaved changes and switch campaigns?'))return;setDraft({...campaign,expectedVersion:campaign.version});setMessage('')}}><strong>{campaign.campaignName}</strong><span className={`promo-admin-status ${campaign.published?'promo-status-live':'promo-status-draft'}`}>{campaign.published?'LIVE':'DRAFT'}</span><small>Priority {campaign.priority}</small></button><button type="button" disabled={busy||dirty} onClick={()=>void preview(campaign.id)}>Preview</button></article>)}</div>}
+    <section aria-labelledby="promo-campaign-list"><h2 id="promo-campaign-list">Campaigns</h2>{loading?<p>Loading campaigns…</p>:<div className="promo-admin-list">{campaigns.map(campaign=><article className="promo-campaign-card" key={campaign.id}>
+      <button className="promo-campaign-select" type="button" onClick={()=>{if(dirty&&!window.confirm('Discard unsaved changes and switch campaigns?'))return;setDraft({...campaign,expectedVersion:campaign.version});setMessage('')}}>
+        <strong>{campaign.campaignName}</strong><span className={`promo-admin-status ${campaign.published?'promo-status-live':'promo-status-draft'}`}>{campaign.published?'LIVE':'DRAFT'}</span><small>Priority {campaign.priority}</small>
+        <small className={campaign.readiness.ready?'promo-readiness-ready':'promo-readiness-warning'}>{campaign.readiness.ready?'READY TO PUBLISH':`${campaign.readiness.blockers.length} issue${campaign.readiness.blockers.length===1?'':'s'} must be fixed`}</small>
+      </button>
+      {!campaign.readiness.ready&&<details className="promo-readiness-details"><summary>View issues</summary><ul>{campaign.readiness.blockers.map(issue=><li key={`${issue.path}:${issue.code}`}>{issue.message}</li>)}</ul></details>}
+      <button type="button" disabled={busy||dirty} onClick={()=>void preview(campaign.id)}>Preview</button>
+    </article>)}</div>}
       <button type="button" onClick={()=>{if(dirty&&!window.confirm('Discard unsaved changes and create a campaign?'))return;setDraft(blankCampaign());setMessage('')}}>Create campaign</button></section>
     <form onSubmit={event=>void save(event)}><datalist id="promo-assets">{['/assets/cashly-1111-hero.webp','/assets/cashly-promo-coupons.webp','/assets/cashly-promo-cashback.webp','/assets/cashly-promo-shopping.webp','/assets/cashly-mascot-medium.webp','/assets/cashly-mark.svg'].map(path=><option key={path} value={path}/>)}</datalist><section><h2>{draft.id?'Edit campaign':'New campaign'}</h2><div className="promo-admin-fields">
       <label>Internal campaign name<input required maxLength={120} value={draft.campaignName} onChange={event=>set('campaignName',event.target.value)}/></label>
@@ -211,7 +231,7 @@ export function HomePromotionsPage() {
         <label>State<select value={productFilter} onChange={event=>setProductFilter(event.target.value)}><option value="all">All</option><option value="draft">Draft</option><option value="published">Published</option></select></label>
         <label>Category<select value={categoryFilter} onChange={event=>setCategoryFilter(event.target.value)}><option value="all">All categories</option>{draft.content.categories.map(category=><option key={category.key} value={category.key}>{category.name.en||category.key}</option>)}</select></label>
       </div>
-      {draft.content.products.map((product,index)=>({product:{...product,published:isProductReady(product)},index}))
+      {draft.content.products.map((product,index)=>({product:{...product,published:isProductPublished(product)},index}))
         .filter(({product})=>product.title.en.toLowerCase().includes(productSearch.toLowerCase())&&(productFilter==='all'||productFilter==='draft'&&!product.published||productFilter==='published'&&product.published)&&(categoryFilter==='all'||product.categoryKeys.includes(categoryFilter)))
         .map(({product,index})=><EditProduct key={product.id} product={product} number={index+1} busy={busy} open={expanded.products.includes(product.id)} onOpen={open=>{setExpandedItems('products',open?[...expanded.products,product.id]:expanded.products.filter(id=>id!==product.id));if(open)setActiveContext(`Editing: Product ${index+1} · ${product.title.en||'Untitled'}`)}} selected={selected.products.includes(product.id)} onSelect={()=>toggleSelected('products',product.id)} onPublish={()=>changeItemPublication('products',product.id)} change={value=>setContent('products',draft.content.products.map((item,i)=>i===index?value:item))} remove={()=>setContent('products',draft.content.products.filter((_,i)=>i!==index))}/>)}
     </section>
@@ -221,9 +241,9 @@ export function HomePromotionsPage() {
       {hero.backgroundImage&&firstPartyPromoImage(hero.backgroundImage)&&<img src={imagePreview(hero.backgroundImage)} alt="Campaign banner" width="320"/>}
       {!hero.artworkOnly&&<div><small>{hero.eyebrow.en}</small><h3>{hero.title.en||'Hero title'}</h3><p>{hero.subtitle.en}</p><span>{hero.ctaText.en}</span></div>}
       {hero.foregroundImage&&firstPartyPromoImage(hero.foregroundImage)&&<img src={imagePreview(hero.foregroundImage)} alt="" width="110" height="110"/>}
-      </div><p>{draft.content.products.filter(product=>product.published).length} Published products · {draft.content.categories.filter(category=>category.enabled).length} Published categories · {draft.content.tiles.filter(tile=>tile.enabled).length} Published promotional tiles</p></section>
+      </div><p>{draft.content.products.filter(product=>product.published).length} Published products · {draft.content.products.filter(product=>product.published&&isValidPublishedPromotionProduct(product)).length} customer-ready products · {draft.content.categories.filter(category=>category.enabled).length} Published categories · {draft.content.tiles.filter(tile=>tile.enabled).length} Published promotional tiles</p>{readiness.blockers.length>0&&<details open className="promo-readiness-details"><summary>{readiness.blockers.length} issues must be fixed before the campaign can go LIVE</summary><ul>{readiness.blockers.map(issue=><li key={`${issue.path}:${issue.code}`}>{issue.message}</li>)}</ul></details>}</section>
     <button type="submit" disabled={busy}>{busy?'Saving…':dirty?'Save changes':'Save campaign'}</button></form>
-    <div className="promo-campaign-actions"><button type="button" disabled={!draft.id||busy||dirty} onClick={()=>void preview()}>Preview</button>{draft.id&&<button type="button" className={draft.published?'promo-unpublish-button':'promo-publish-button'} disabled={busy||dirty} onClick={()=>setPublishIntent(!draft.published)}>{draft.published?'Unpublish campaign':'Publish campaign'}</button>}{dirty&&<span role="status">Unsaved changes · Save before Preview or campaign publication.</span>}</div>
-    {publishIntent!==null&&<div className="promo-confirm-backdrop"><section className="promo-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="promo-confirm-title" aria-describedby="promo-confirm-description"><h2 id="promo-confirm-title">{publishIntent?'Publish this campaign?':'Unpublish this campaign?'}</h2><p id="promo-confirm-description">{publishIntent?`This will make ${draft.campaignName} the only LIVE campaign and move any current LIVE campaign to DRAFT. Draft items remain hidden.`:'Customers will see the normal fallback. Campaign content and child Published/Draft states remain stored.'}</p><dl><div><dt>Campaign</dt><dd>{draft.campaignName}</dd></div><div><dt>Published products</dt><dd>{draft.content.products.filter(product=>product.published).length}</dd></div><div><dt>Published categories</dt><dd>{draft.content.categories.filter(item=>item.enabled).length}</dd></div><div><dt>Published promotional tiles</dt><dd>{draft.content.tiles.filter(item=>item.enabled).length}</dd></div><div><dt>Hero banner</dt><dd>{draft.content.hero.backgroundImage?'Configured':'Not configured'}</dd></div></dl><div><button type="button" disabled={busy} onClick={()=>setPublishIntent(null)}>Cancel</button><button type="button" disabled={busy} onClick={()=>void publish()}>{busy?'Working...':publishIntent?'Publish':'Unpublish'}</button></div></section></div>}
+    <div className="promo-campaign-actions"><button type="button" disabled={!draft.id||busy||dirty} onClick={()=>void preview()}>Preview</button>{draft.id&&<button type="button" className={draft.published?'promo-unpublish-button':'promo-publish-button'} disabled={busy||dirty} onClick={()=>{setServerBlockers([]);setPublishIntent(!draft.published)}}>{draft.published?'Unpublish campaign':'Publish campaign'}</button>}{dirty&&<span role="status">Unsaved changes · Save before Preview or campaign publication.</span>}</div>
+    {publishIntent!==null&&<div className="promo-confirm-backdrop"><section className="promo-confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="promo-confirm-title" aria-describedby="promo-confirm-description"><h2 id="promo-confirm-title">{publishIntent?'Publish this campaign?':'Unpublish this campaign?'}</h2><p id="promo-confirm-description">{publishIntent?`This will make ${draft.campaignName} the only LIVE campaign and move any current LIVE campaign to DRAFT. Draft items remain hidden.`:'Customers will see the normal fallback. Campaign content and child Published/Draft states remain stored.'}</p><dl><div><dt>Campaign</dt><dd>{draft.campaignName}</dd></div><div><dt>Published products</dt><dd>{draft.content.products.filter(product=>product.published).length}</dd></div><div><dt>Customer-ready products</dt><dd>{draft.content.products.filter(product=>product.published&&isValidPublishedPromotionProduct(product)).length}</dd></div><div><dt>Published categories</dt><dd>{draft.content.categories.filter(item=>item.enabled).length}</dd></div><div><dt>Published promotional tiles</dt><dd>{draft.content.tiles.filter(item=>item.enabled).length}</dd></div><div><dt>Hero banner</dt><dd>{draft.content.hero.backgroundImage?'Configured':'Not configured'}</dd></div></dl>{publishIntent&&(!readiness.ready||serverBlockers.length>0)&&<div className="promo-readiness-details" role="alert"><strong>{serverBlockers.length?serverBlockers.length:readiness.blockers.length} issues must be fixed</strong><ul>{(serverBlockers.length?serverBlockers:readiness.blockers).map(issue=><li key={`${issue.path}:${issue.code}`}>{issue.message}</li>)}</ul></div>}<div><button type="button" disabled={busy} onClick={()=>{setPublishIntent(null);setServerBlockers([])}}>Cancel</button><button type="button" disabled={busy||Boolean(publishIntent&&(!readiness.ready||serverBlockers.length>0))} onClick={()=>void publish()}>{busy?'Working...':publishIntent?'Publish':'Unpublish'}</button></div></section></div>}
   </div>
 }

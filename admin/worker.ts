@@ -289,7 +289,7 @@ export function createAdminApp(
   })
   app.get('/api/admin/home-promotions', async (c) => {
     if (!hasCapability(c.get('actionActor'), 'promotions_manage')) return c.json({ error: 'forbidden' }, 403)
-    try { return c.json(await listHomePromotions(c.env)) }
+    try { return c.json(await listHomePromotions(c.env, c.env.PROMO_MEDIA)) }
     catch { return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/home-promotions/:id/preview', async (c) => {
@@ -346,10 +346,13 @@ export function createAdminApp(
       if (!result.ok) {
         if (result.reason === 'not_found') return c.json({ error: 'not_found' }, 404)
         if (result.reason === 'stale_version') return c.json({ error: 'stale_promotion_version' }, 409)
-        return c.json({ error: result.reason }, 400)
+        return c.json({ error: result.reason, blockers: result.blockers ?? [] }, 422)
       }
       return c.json(result)
-    } catch { return c.json({ error: 'unavailable' }, 503) }
+    } catch {
+      console.error(JSON.stringify({ event: 'promotion_publication_failed', campaign_id: id, reason: 'database_or_runtime_failure' }))
+      return c.json({ error: 'publication_failed', message: 'The publication could not be saved. No campaign state was changed; refresh and try again.' }, 503)
+    }
   })
   app.post('/api/admin/actions/promotion-media', async (c) => {
     if (!hasCapability(c.get('actionActor'), 'promotions_manage')) return c.json({ error: 'forbidden' }, 403)

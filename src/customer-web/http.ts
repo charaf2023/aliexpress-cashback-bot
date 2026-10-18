@@ -3,7 +3,7 @@ import {
   type CustomerSessionResolution,
 } from '../auth/http'
 import type { CustomerAuthEnv } from '../auth/config'
-import { readCustomerHomePromotion } from '../promotions/read-service'
+import { readCustomerDealsCatalog, readCustomerHomePromotion } from '../promotions/read-service'
 import {
   applicationRateLimitResponse,
   applyApplicationRateLimit,
@@ -26,13 +26,14 @@ export interface CustomerWebHttpDependencies {
   resolveSession(request: Request, env: CustomerWebHttpEnv): Promise<CustomerSessionResolution>
   services?: CustomerWebServiceDependencies
   homePromotions?: typeof readCustomerHomePromotion
+  dealsCatalog?: typeof readCustomerDealsCatalog
 }
 
 const defaultDependencies: CustomerWebHttpDependencies = {
   resolveSession: resolveCustomerSession,
 }
 
-type EndpointName = 'dashboard' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'notifications' | 'home-promotions'
+type EndpointName = 'dashboard' | 'orders' | 'cashback' | 'withdrawals' | 'account' | 'notifications' | 'home-promotions' | 'deals'
 
 function response(body: object, status: number): Response {
   return Response.json(body, {
@@ -43,6 +44,12 @@ function response(body: object, status: number): Response {
       'x-content-type-options': 'nosniff',
     },
   })
+}
+
+function sharedPromotionResponse(body: object & { cacheState?: string }): Response {
+  const result = response(body, 200)
+  if (body.cacheState) result.headers.set('x-cashly-promotion-cache', body.cacheState)
+  return result
 }
 
 function sessionError(resolution: Exclude<CustomerSessionResolution, { ok: true }>): Response {
@@ -106,7 +113,10 @@ async function handleCustomerRead(
     }
     if (hasUnexpectedQuery(request)) return response({ error: 'invalid_request' }, 400)
     if (endpoint === 'home-promotions') {
-      return response(await (overrides.homePromotions ?? readCustomerHomePromotion)(env), 200)
+      return sharedPromotionResponse(await (overrides.homePromotions ?? readCustomerHomePromotion)(env, new Date(), { requestUrl: request.url }))
+    }
+    if (endpoint === 'deals') {
+      return sharedPromotionResponse(await (overrides.dealsCatalog ?? readCustomerDealsCatalog)(env, new Date(), { requestUrl: request.url }))
     }
     if (endpoint === 'dashboard') {
       return response(await getCustomerWebDashboard(userId, locale, env, overrides.services), 200)
@@ -141,6 +151,14 @@ export function getCustomerHomePromotions(
   dependencies?: CustomerWebHttpDependencies,
 ): Promise<Response> {
   return handleCustomerRead('home-promotions', request, env, dependencies)
+}
+
+export function getCustomerDeals(
+  request: Request,
+  env: CustomerWebHttpEnv,
+  dependencies?: CustomerWebHttpDependencies,
+): Promise<Response> {
+  return handleCustomerRead('deals', request, env, dependencies)
 }
 
 export function getCustomerOrders(

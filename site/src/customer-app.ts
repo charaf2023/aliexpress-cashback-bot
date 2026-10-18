@@ -1,5 +1,5 @@
 import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
-import { renderPromotionsHome, renderDealsPage, promoWords, type HomePromotionsResponse } from './customer-promotions'
+import { renderPromotionHeroHome, renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
   CustomerAccountResponse,
@@ -363,7 +363,7 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
 }
 
 function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown): string {
-  if (route === '/app') return renderPromotionsHome(locale, data as HomePromotionsResponse)
+  if (route === '/app') return renderPromotionHeroHome(locale, data as HomePromotionHeroResponse)
   if (route === '/app/deals') return renderDealsPage(locale, data as HomePromotionsResponse)
   if (route === '/app/balance') return renderDashboard(locale, data as CustomerDashboardResponse)
   if (route === '/app/shop') return renderShop(locale)
@@ -388,14 +388,15 @@ export function renderCustomerAppPage(
   return shell(locale, route, contentFor(route, locale, data), preview,unreadCount)
 }
 
-function endpointFor(route: CustomerAppRoute): string {
-  if (route === '/app' || route === '/app/deals') return '/api/customer/home-promotions'
+export function customerAppEndpointFor(route: CustomerAppRoute, search = ''): string {
+  if (route === '/app') return '/api/customer/home-promotions'
+  if (route === '/app/deals') return '/api/customer/deals'
   if (route === '/app/balance') return '/api/customer/dashboard'
   if (route === '/app/shop') return '/api/customer/account'
   if (route === '/app/orders/add') return '/api/customer/account'
   if (route.startsWith('/app/orders/')) return `/api/customer/orders/${encodeURIComponent(route.slice('/app/orders/'.length))}`
   if (route.startsWith('/app/support/')) return `/api/customer/support/${encodeURIComponent(route.slice('/app/support/'.length))}`
-  const page = route === '/app/orders' || route === '/app/notifications' ? new URLSearchParams(location.search).get('page') : null
+  const page = route === '/app/orders' || route === '/app/notifications' ? new URLSearchParams(search).get('page') : null
   return `/api/customer/${route.slice('/app/'.length)}${page ? `?page=${encodeURIComponent(page)}` : ''}`
 }
 
@@ -1034,7 +1035,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           location.replace(onboardingLocation)
           return
         }
-        const response = await fetch(endpointFor(route), { credentials: 'same-origin', cache: 'no-store' })
+        const response = await fetch(customerAppEndpointFor(route, location.search), { credentials: 'same-origin', cache: 'no-store' })
         if (response.status === 401) {
           root.innerHTML = renderCustomerLogin(locale)
           installCustomerInteractions(root, run, locale, preview, replacementPreview)

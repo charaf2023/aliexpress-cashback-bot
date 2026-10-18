@@ -5,6 +5,7 @@ import {
   getCustomerAccount,
   getCustomerCashback,
   getCustomerDashboard,
+  getCustomerDeals,
   getCustomerHomePromotions,
   getCustomerNotifications,
   getCustomerOrders,
@@ -76,6 +77,16 @@ describe('authenticated customer web HTTP reads', () => {
     expect((await getCustomerHomePromotions(new Request(`${origin}/api/customer/home-promotions?cashly_preview=promotions`), env, deps)).status).toBe(400)
     deps.resolveSession = async () => ({ ok: false, error: 'unauthenticated' })
     expect((await getCustomerHomePromotions(request, env, deps)).status).toBe(401)
+  })
+
+  it('serves only shared promotion catalog data through the authenticated Deals read', async () => {
+    deps.dealsCatalog = async () => ({ generatedAt: '2026-10-15T00:00:00.000Z', cacheState: 'CACHE_HIT', campaign: null })
+    const result = await getCustomerDeals(new Request(`${origin}/api/customer/deals`), env, deps)
+    expect(result.status).toBe(200)
+    expect(result.headers.get('cache-control')).toBe('private, no-store')
+    expect(result.headers.get('x-cashly-promotion-cache')).toBe('CACHE_HIT')
+    await expect(result.json()).resolves.toMatchObject({ campaign: null, cacheState: 'CACHE_HIT' })
+    expect((await getCustomerDeals(new Request(`${origin}/api/customer/deals?userId=71`), env, deps)).status).toBe(400)
   })
 
   it('fails closed for missing, expired or revoked sessions', async () => {

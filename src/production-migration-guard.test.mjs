@@ -60,81 +60,77 @@ describe('production migration count guard', () => {
     expect(plan.at(-1)?.filename).toBe('0068_promotion_publication_visibility.sql')
   })
 
-  it('allows 67 applied migrations with the real repository migration 0068 pending', () => {
+  it('recognizes production at the released count with no pending migration', () => {
     const plan = loadRepositoryMigrationPlan()
-    expect(verifyPreMigrationState(plan, appliedRows(plan, 67))).toEqual({
-      beforeCount: 67,
-      pendingMigration: '0068_promotion_publication_visibility.sql',
+    expect(verifyPreMigrationState(plan, appliedRows(plan, 68))).toEqual({
+      beforeCount: 68,
+      pendingMigration: null,
     })
   })
 
-  it('allows only the exact 67 to 68 transition with migration 0068 pending', () => {
+  it('accepts the released state without invoking a migration command', async () => {
     const plan = repositoryPlan()
-    expect(verifyPreMigrationState(plan, appliedRows(plan, 67))).toEqual({
-      beforeCount: 67,
-      pendingMigration: '0068_promotion_publication_visibility.sql',
+    const runMigration = vi.fn()
+    const output = []
+    await executeCountGuardedMigration({
+      repositoryMigrations: plan,
+      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 68)),
+      runMigration,
+      emit: line => output.push(line),
     })
+    expect(runMigration).not.toHaveBeenCalled()
+    expect(output).toContain('pending_migrations=0')
+    expect(output).toContain('production_migration_guard=noop')
     expect(verifyPostMigrationState(plan, appliedRows(plan, 68))).toEqual({ afterCount: 68, pendingCount: 0 })
   })
 
-  it.each([66, 68])('blocks an unexpected current production count of %s', (count) => {
+  it.each([67, 69])('blocks an unexpected current production count of %s', (count) => {
     const plan = repositoryPlan()
-    expect(() => verifyPreMigrationState(plan, appliedRows(plan, count)))
+    const rows = count > plan.length
+      ? [...appliedRows(plan, plan.length), { hash: 'unexpected-extra-row', created_at: '1700000000068' }]
+      : appliedRows(plan, count)
+    expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_current_count')
   })
 
-  it('blocks multiple pending migrations', () => {
+  it('blocks a pending repository migration until its release guard is deliberately updated', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 67)
-    rows[66] = { ...rows[66], created_at: plan[65].createdAt }
+    const rows = appliedRows(plan, 68)
+    rows[67] = { ...rows[67], created_at: plan[66].createdAt }
     expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_pending_set')
   })
 
-  it('blocks the wrong canonical 0068 identity', () => {
-    const plan = repositoryPlan({ 67: { tag: '0068_wrong', filename: '0068_wrong.sql' } })
-    expect(() => verifyPreMigrationState(plan, appliedRows(plan, 67)))
-      .toThrow('production_migration_blocked=unexpected_pending_set')
+  it('blocks repository journal divergence from the production count', () => {
+    const plan = [...repositoryPlan(), { index: 68, tag: '0069_unapproved', filename: '0069_unapproved.sql', hash: 'hash-68', createdAt: '1700000000068' }]
+    expect(() => verifyPreMigrationState(plan, appliedRows(repositoryPlan(), 68)))
+      .toThrow('production_migration_blocked=unexpected_repository_count')
   })
 
-  it('does not emit false success when the migration process fails', async () => {
+  it('does not invoke a migration for the current released state', async () => {
     const plan = repositoryPlan()
     const output = []
-    await expect(executeCountGuardedMigration({
+    const runMigration = vi.fn()
+    await executeCountGuardedMigration({
       repositoryMigrations: plan,
-      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 67)),
-      runMigration: vi.fn().mockRejectedValue(new Error('production_migration_blocked=migration_failed')),
+      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 68)),
+      runMigration,
       emit: (line) => output.push(line),
-    })).rejects.toThrow('production_migration_blocked=migration_failed')
+    })
+    expect(runMigration).not.toHaveBeenCalled()
     expect(output).not.toContain('migration_0068_applied=true')
   })
 
-  it('blocks a post-migration count other than 68', async () => {
+  it('blocks a post-migration count other than 68', () => {
     const plan = repositoryPlan()
-    const readRows = vi.fn()
-      .mockResolvedValueOnce(appliedRows(plan, 67))
-      .mockResolvedValueOnce(appliedRows(plan, 67))
-    await expect(executeCountGuardedMigration({
-      repositoryMigrations: plan,
-      readRows,
-      runMigration: vi.fn().mockResolvedValue(undefined),
-      emit: vi.fn(),
-    })).rejects.toThrow('production_migration_blocked=post_migration_count_mismatch')
-  })
-
-  it('blocks repository journal divergence at the latest applied boundary', () => {
-    const plan = repositoryPlan()
-    const rows = appliedRows(plan, 67)
-    rows[66] = { ...rows[66], created_at: '1700000009999' }
-    expect(() => verifyPreMigrationState(plan, rows))
-      .toThrow('production_migration_blocked=unexpected_pending_set')
+    expect(() => verifyPostMigrationState(plan, appliedRows(plan, 67)))
+      .toThrow('production_migration_blocked=post_migration_count_mismatch')
   })
 
   it('uses Drizzle timestamp semantics instead of unstable historical file hashes', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 67).map((row, index) => ({ ...row, hash: `historical-${index}` }))
-    expect(verifyPreMigrationState(plan, rows).pendingMigration)
-      .toBe('0068_promotion_publication_visibility.sql')
+    const rows = appliedRows(plan, 68).map((row, index) => ({ ...row, hash: `historical-${index}` }))
+    expect(verifyPreMigrationState(plan, rows).pendingMigration).toBeNull()
   })
 
   it('redacts arbitrary errors and secret-bearing diagnostics', () => {
