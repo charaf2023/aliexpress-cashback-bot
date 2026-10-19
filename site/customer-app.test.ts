@@ -94,6 +94,33 @@ describe('Cashly authenticated customer web app', () => {
     ].join(' ')).not.toMatch(/funding|تمويل|financement/i)
   })
 
+  it('renders localized, accessible static order milestones and child-specific mixed stages', () => {
+    const base = {
+      merchant: 'AliExpress' as const, reference: '4446988276117995', date: '19 Oct 2026',
+      status: 'tracking' as const,
+      milestone: { type: 'step' as const, step: 3 as const },
+      items: [{ status: 'tracking' as const, milestone: { type: 'step' as const, step: 3 as const }, estimatedAmountUsd: '0.08' }],
+      summary: { estimatedUsd: '0.08' },
+    }
+    const en = renderCustomerAppPage('/app/orders', 'en', { items: [base], page: 1, totalPages: 1, total: 1 })
+    const ar = renderCustomerAppPage('/app/orders', 'ar', { items: [base], page: 1, totalPages: 1, total: 1 })
+    const fr = renderCustomerAppPage('/app/orders', 'fr', { items: [base], page: 1, totalPages: 1, total: 1 })
+    expect(en).toContain('Step 3 of 7 — Order receipt confirmed')
+    expect(en).toContain('AliExpress confirms that the order was received')
+    expect(en).toContain('customer-order-progress-segment is-complete')
+    expect(en).toContain('Estimated')
+    expect(ar).toContain('الخطوة 3 من 7 — تم تأكيد استلام الطلب')
+    expect(fr).toContain('Étape 3 sur 7 — Réception de la commande confirmée')
+    expect(en).not.toContain('Buyer Confirmed Receipt')
+
+    const expired = renderCustomerAppPage('/app/orders', 'en', {
+      items: [{ ...base, milestone: { type: 'exception', reason: 'verification_expired' }, items: [] }], page: 1, totalPages: 1, total: 1,
+    })
+    expect(expired).toContain('Verification expired')
+    expect(expired).toContain('You may submit the Ref. Number again')
+    expect(expired).not.toContain('Step 7 of 7')
+  })
+
   it('groups one accessible language switcher with the topbar bell and mirrors navigation for RTL', () => {
     const data = {
       locale: 'en' as const, balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
@@ -360,6 +387,7 @@ describe('Cashly authenticated customer web app', () => {
     expect(css).toMatch(/\.customer-status-waiting_for_funding\s*\{[^}]*#e0c5ff/)
     expect(css).toMatch(/\.customer-status-available, \.customer-status-paid\s*\{[^}]*#8fffc8/)
     expect(css).toMatch(/\.customer-status-not_eligible[^\{]*\{[^}]*#ff9aad/)
+    expect(css).toMatch(/\.customer-status-reversed[^\{]*\{[^}]*#ffb092/)
   })
 
   it('keeps full parent IDs with identical suffixes distinguishable and mobile-safe', () => {

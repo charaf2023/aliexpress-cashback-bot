@@ -43,6 +43,8 @@ export interface CustomerOrderItem {
     | 'reversed'
   amount?: string
   estimatedAmount?: string
+  /** Provider lifecycle is reduced server-side; raw provider values never leave this reader. */
+  receiptConfirmed?: boolean
 }
 
 export interface CustomerWithdrawalHistoryItem {

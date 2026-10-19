@@ -37,6 +37,11 @@ export type CustomerSafeOrderStatus =
   | 'not_eligible'
   | 'mixed'
 
+export type CustomerOrderMilestone =
+  | { type: 'step'; step: 1 | 2 | 3 | 4 | 5 | 6 | 7 }
+  | { type: 'exception'; reason: 'verification_expired' | 'not_eligible' | 'reversed' }
+  | { type: 'mixed' }
+
 export type CustomerSafeWithdrawalStatus =
   | 'requested'
   | 'processing'
@@ -57,6 +62,7 @@ export interface CustomerWebBalance {
 
 export interface CustomerWebOrderItem {
   status: Exclude<CustomerSafeOrderStatus, 'mixed'>
+  milestone: CustomerOrderMilestone
   amountUsd?: string
   estimatedAmountUsd?: string
 }
@@ -67,6 +73,7 @@ export interface CustomerWebOrder {
   detailReference?: string
   date: string
   status: CustomerSafeOrderStatus
+  milestone: CustomerOrderMilestone
   items: CustomerWebOrderItem[]
   summary: {
     estimatedUsd?: string
@@ -236,9 +243,42 @@ function safeOrderStatus(status: CustomerOrderHistoryItem['status'] | CustomerOr
 }
 
 function safeParentOrderStatus(order: CustomerOrderHistoryItem): CustomerSafeOrderStatus {
+  if (order.status === 'expired_unverified' || order.status === 'non_eligible' || order.status === 'reversed') {
+    return safeOrderStatus(order.status)
+  }
   const itemStatuses = [...new Set((order.items ?? []).map((item) => safeOrderStatus(item.status)))]
   if (itemStatuses.length === 0) return safeOrderStatus(order.status)
   return itemStatuses.length === 1 ? itemStatuses[0] : 'mixed'
+}
+
+function milestoneForStatus(
+  status: CustomerOrderHistoryItem['status'] | CustomerOrderItem['status'],
+  receiptConfirmed = false,
+): CustomerOrderMilestone {
+  if (status === 'expired_unverified') return { type: 'exception', reason: 'verification_expired' }
+  if (status === 'non_eligible') return { type: 'exception', reason: 'not_eligible' }
+  if (status === 'reversed') return { type: 'exception', reason: 'reversed' }
+  if (status === 'mixed') return { type: 'mixed' }
+  if (status === 'awaiting_order') return { type: 'step', step: 1 }
+  if (status === 'pending') return { type: 'step', step: receiptConfirmed ? 3 : 2 }
+  if (status === 'waiting_for_funding') return { type: 'step', step: 4 }
+  if (status === 'available') return { type: 'step', step: 5 }
+  if (status === 'reserved_for_withdrawal') return { type: 'step', step: 6 }
+  if (status === 'paid') return { type: 'step', step: 7 }
+  return { type: 'step', step: 2 }
+}
+
+function parentMilestone(order: CustomerOrderHistoryItem): CustomerOrderMilestone {
+  if (order.status === 'expired_unverified' || order.status === 'non_eligible' || order.status === 'reversed') {
+    return milestoneForStatus(order.status)
+  }
+  const items = order.items ?? []
+  if (items.length === 0) return milestoneForStatus(order.status)
+  const milestones = items.map((item) => milestoneForStatus(item.status, item.receiptConfirmed))
+  const first = milestones[0]
+  return milestones.every((milestone) => JSON.stringify(milestone) === JSON.stringify(first))
+    ? first
+    : { type: 'mixed' }
 }
 
 function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
@@ -250,8 +290,10 @@ function safeOrder(order: CustomerOrderHistoryItem): CustomerWebOrder {
     ...(order.webReference ? { detailReference: order.webReference } : {}),
     date: order.date,
     status: safeParentOrderStatus(order),
+    milestone: parentMilestone(order),
     items: (order.items ?? []).map((item) => ({
       status: safeOrderStatus(item.status) as Exclude<CustomerSafeOrderStatus, 'mixed'>,
+      milestone: milestoneForStatus(item.status, item.receiptConfirmed),
       ...(item.amount ? { amountUsd: item.amount } : {}),
       ...(item.estimatedAmount ? { estimatedAmountUsd: item.estimatedAmount } : {}),
     })),

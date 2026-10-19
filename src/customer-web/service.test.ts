@@ -43,7 +43,7 @@ function dependencies(): CustomerWebServiceDependencies {
         date: locale === 'ar' ? '٠٣ أكتوبر ٢٠٢٦' : '03 Oct 2026',
         status: 'mixed' as const,
         items: [
-          { status: 'pending' as const, amount: '0.10' },
+          { status: 'pending' as const, amount: '0.10', receiptConfirmed: true },
           { status: 'available' as const, amount: '18.43' },
         ],
         summary: { pending: '0.10', waitingForFunding: '0.20', available: '18.43' },
@@ -115,6 +115,10 @@ describe('customer web read models', () => {
     expect(serialized).toContain('provider-order-secret-42-9842')
     expect(serialized).not.toContain('waiting_for_funding')
     expect(serialized).not.toContain('reserved_for_withdrawal')
+    expect(serialized).not.toContain('Buyer Confirmed Receipt')
+    expect(serialized).not.toContain('Completed Settlement')
+    expect(serialized).not.toContain('receiptConfirmed')
+    expect(result.items[0].items[0].milestone).toEqual({ type: 'step', step: 3 })
   })
 
   it.each([
@@ -135,6 +139,50 @@ describe('customer web read models', () => {
     expect(result.items).toHaveLength(1)
     expect(result.items[0].status).toBe(expectedStatus)
     expect(result.items[0].items).toHaveLength(items.length)
+  })
+
+  it.each([
+    ['awaiting order', 'awaiting_order', undefined, 'awaiting_order', { type: 'step', step: 1 }],
+    ['pending with payment only', 'pending', false, 'pending', { type: 'step', step: 2 }],
+    ['pending with receipt confirmed', 'pending', true, 'pending', { type: 'step', step: 3 }],
+    ['settlement provider fact without financial settlement', 'pending', true, 'pending', { type: 'step', step: 3 }],
+    ['cashback settled despite provider receipt evidence', 'pending', true, 'waiting_for_funding', { type: 'step', step: 4 }],
+    ['cashback available despite provider receipt evidence', 'pending', true, 'available', { type: 'step', step: 5 }],
+    ['cashback reserved for withdrawal despite provider receipt evidence', 'pending', true, 'reserved_for_withdrawal', { type: 'step', step: 6 }],
+    ['cashback paid despite provider receipt evidence', 'pending', true, 'paid', { type: 'step', step: 7 }],
+    ['verification expired', 'expired_unverified', undefined, undefined, { type: 'exception', reason: 'verification_expired' }],
+    ['not eligible', 'pending', undefined, 'non_eligible', { type: 'exception', reason: 'not_eligible' }],
+    ['cashback reversed', 'pending', undefined, 'reversed', { type: 'exception', reason: 'reversed' }],
+  ] as const)('derives UI milestone for %s without inventing stored states', async (_name, claimStatus, receiptConfirmed, itemStatus, expected) => {
+    const fixture: CustomerOrderHistoryItem = {
+      orderId: 'order-123', date: '19 Oct 2026', status: claimStatus as CustomerOrderHistoryItem['status'],
+      items: itemStatus ? [{
+        status: itemStatus as NonNullable<CustomerOrderHistoryItem['items']>[number]['status'],
+        ...(typeof receiptConfirmed === 'boolean' ? { receiptConfirmed } : {}),
+      }] : [],
+    }
+    const { dependencies: deps } = dependenciesWithOrders([fixture])
+    const [order] = (await getCustomerWebOrders(42, 'en', 1, 5, env, deps)).items
+    expect(order.milestone).toEqual(expected)
+    if (order.items.length) expect(order.items[0].milestone).toEqual(expected)
+    else expect(order.items).toEqual([])
+  })
+
+  it('keeps mixed parent orders safe while deriving each child stage independently', async () => {
+    const fixture: CustomerOrderHistoryItem = {
+      orderId: 'order-mixed', date: '19 Oct 2026', status: 'mixed',
+      items: [
+        { status: 'pending' },
+        { status: 'pending', receiptConfirmed: true },
+        { status: 'available', amount: '0.08' },
+      ],
+    }
+    const { dependencies: deps } = dependenciesWithOrders([fixture])
+    const [order] = (await getCustomerWebOrders(42, 'en', 1, 5, env, deps)).items
+    expect(order.milestone).toEqual({ type: 'mixed' })
+    expect(order.items.map((item) => item.milestone)).toEqual([
+      { type: 'step', step: 2 }, { type: 'step', step: 3 }, { type: 'step', step: 5 },
+    ])
   })
 
   it('keeps independently settling children and exact available/pending groups separate', async () => {

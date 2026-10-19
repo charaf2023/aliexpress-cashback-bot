@@ -38,6 +38,24 @@ describe('provisional customer cashback estimates', () => {
     expect(customerOrderItem(row())).toEqual({ status: 'pending', estimatedAmount: '0.075' })
   })
 
+  it('reduces Buyer Confirmed Receipt to a customer-safe fact and keeps its estimate', () => {
+    expect(customerOrderItem(row({ providerStatus: 'Buyer Confirmed Receipt' }))).toEqual({
+      status: 'pending', estimatedAmount: '0.075', receiptConfirmed: true,
+    })
+  })
+
+  it('reduces Completed Settlement to receipt confirmation without calling it financially settled', () => {
+    expect(customerOrderItem(row({ providerStatus: 'Completed Settlement' }))).toEqual({
+      status: 'pending', receiptConfirmed: true,
+    })
+  })
+
+  it('does not let provider receipt evidence override a financial cashback item state', () => {
+    for (const state of ['settled_waiting_withdrawal', 'available', 'reserved_for_withdrawal', 'paid']) {
+      expect(customerOrderItem(row({ state, providerStatus: 'Buyer Confirmed Receipt' }))).not.toHaveProperty('receiptConfirmed')
+    }
+  })
+
   it('aggregates multiple child estimates once with exact decimal arithmetic', () => {
     const items = [
       customerOrderItem(row({ claimId: 1, providerEstimatedCommission: '0.25' })),

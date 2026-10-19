@@ -33,13 +33,19 @@ export interface CustomerDestinationResponse {
 
 export type CustomerOrderStatus = 'awaiting_order' | 'tracking' | 'waiting_for_funding' | 'available' | 'withdrawal_in_progress' | 'paid' | 'not_eligible' | 'mixed'
 
+export type CustomerOrderMilestone =
+  | { type: 'step'; step: 1 | 2 | 3 | 4 | 5 | 6 | 7 }
+  | { type: 'exception'; reason: 'verification_expired' | 'not_eligible' | 'reversed' }
+  | { type: 'mixed' }
+
 export interface CustomerOrderResponseItem {
   merchant: 'AliExpress'
   reference: string
   detailReference?: string
   date: string
   status: CustomerOrderStatus
-  items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; amountUsd?: string; estimatedAmountUsd?: string }>
+  milestone: CustomerOrderMilestone
+  items: Array<{ status: Exclude<CustomerOrderStatus, 'mixed'>; milestone: CustomerOrderMilestone; amountUsd?: string; estimatedAmountUsd?: string }>
   summary: {
     estimatedUsd?: string
     confirmedPendingUsd?: string

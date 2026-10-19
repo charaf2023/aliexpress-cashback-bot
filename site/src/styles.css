@@ -621,6 +621,20 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-order-details h2 { margin: 15px 0 12px; color: #f4f8fc; font-size: .9rem; }
 .customer-order-items { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .customer-order-items li { display: grid; grid-template-columns: minmax(130px, 1fr) minmax(120px, .7fr) auto; align-items: center; gap: 14px; min-height: 52px; padding: 10px 13px; border: 1px solid rgba(77,231,255,.1); border-radius: 12px; background: rgba(53,167,255,.025); }
+.customer-order-stage-cell { min-width: 180px; }
+.customer-order-milestone { display: grid; gap: 7px; min-width: 0; }
+.customer-order-milestone-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; color: #eaf8ff; font-size: .8rem; }
+.customer-order-step-count { color: #8aa9c1; font-size: .68rem; font-weight: 750; white-space: nowrap; }
+.customer-order-milestone p { margin: 0; color: #a8bdcf; font-size: .7rem; line-height: 1.45; }
+.customer-order-progress { display: grid; grid-template-columns: repeat(7, minmax(10px, 1fr)); gap: 4px; width: min(100%, 240px); }
+.customer-order-progress-segment { height: 5px; border-radius: 99px; background: rgba(126,157,181,.24); }
+.customer-order-progress-segment.is-complete { background: #36e6ca; box-shadow: 0 0 7px rgba(54,230,202,.28); }
+.customer-order-milestone.is-step-1 .customer-order-progress-segment.is-complete { background: #ffc35b; box-shadow: 0 0 7px rgba(255,195,91,.24); }
+.customer-order-milestone.is-step-4 .customer-order-progress-segment.is-complete { background: #bd8cff; box-shadow: 0 0 7px rgba(189,140,255,.24); }
+.customer-order-milestone.is-step-5 .customer-order-progress-segment.is-complete, .customer-order-milestone.is-step-7 .customer-order-progress-segment.is-complete { background: #45e89e; box-shadow: 0 0 7px rgba(69,232,158,.24); }
+.customer-order-milestone.is-exception { padding-inline-start: 10px; border-inline-start: 2px solid #ff7f73; }
+.customer-order-milestone.is-reversed { border-color: #ff9d5b; }
+.customer-order-item-stage { grid-column: 1 / -1; }
 .customer-order-item-name { color: #c9d8e6; font-size: .78rem; font-weight: 650; }
 .customer-order-awaiting { margin: 0; padding: 14px; color: #9fb1c3; border-radius: 12px; background: rgba(53,167,255,.035); font-size: .78rem; }
 @keyframes customer-order-reveal { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
@@ -629,6 +643,7 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-status-awaiting_order { color: #ffd889; border-color: rgba(255,184,74,.48); background: rgba(255,184,74,.09); }
 .customer-status-not_eligible, .customer-status-unsuccessful, .customer-status-cancelled { color: #ff9aad; border-color: rgba(255,95,121,.38); background: rgba(255,95,121,.07); }
 .customer-status-mixed { color: #d2bfff; border-color: rgba(139,92,246,.42); background: rgba(139,92,246,.08); }
+.customer-status-reversed, .customer-status-verification_expired { color: #ffb092; border-color: rgba(255,117,97,.4); background: rgba(255,117,97,.075); }
 .customer-status-waiting_for_funding { color: #e0c5ff; border-color: rgba(173,105,255,.42); background: rgba(139,92,246,.08); }
 .customer-pagination { display: flex; align-items: center; justify-content: center; gap: 16px; margin-top: 24px; color: #9fb2c7; font-size: .8rem; }
 .customer-empty, .customer-error { min-height: 290px; display: grid; place-items: center; align-content: center; gap: 18px; padding: 34px; border-radius: 24px; text-align: center; }
@@ -824,6 +839,8 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .customer-order-toggle { width: 100%; }
   .customer-order-items li { grid-template-columns: minmax(100px, 1fr) auto; }
   .customer-order-items li .customer-status { grid-column: 1 / -1; }
+  .customer-order-item-stage { grid-column: 1 / -1; min-width: 0; }
+  .customer-order-progress { width: min(100%, 210px); }
   .customer-withdrawal { grid-template-columns: 1fr; }
   .customer-method { grid-template-columns: 1fr 1fr; }
   .customer-method-toggle { grid-column: 1 / -1; }
@@ -851,6 +868,8 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
   .customer-order-details { padding-inline: 14px; }
   .customer-order-items li { grid-template-columns: 1fr; }
   .customer-order-items li .customer-status { grid-column: auto; }
+  .customer-order-item-stage { grid-column: auto; }
+  .customer-order-stage-cell { min-width: 0; }
   .customer-pagination { gap: 8px; }
   .customer-pagination .customer-button { min-width: 0; padding-inline: 11px; font-size: .7rem; }
   .customer-withdrawal dl { grid-template-columns: 1fr 1fr; }

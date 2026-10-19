@@ -8,6 +8,7 @@ import type {
   CustomerMeResponse,
   CustomerOrderResponseItem,
   CustomerOrdersResponse,
+  CustomerOrderMilestone,
   CustomerOrderStatus,
   CustomerNotificationInboxResponse,
   CustomerSupportDetailResponse,
@@ -190,6 +191,38 @@ function orderStatus(locale: PublicLocale, status: CustomerOrderStatus): string 
   return appText(locale, `status_${status}` as CustomerAppTextKey)
 }
 
+function milestoneFromLegacyStatus(status: CustomerOrderStatus): CustomerOrderMilestone {
+  if (status === 'mixed') return { type: 'mixed' }
+  if (status === 'not_eligible') return { type: 'exception', reason: 'not_eligible' }
+  const step = status === 'awaiting_order' ? 1 : status === 'waiting_for_funding' ? 4
+    : status === 'available' ? 5 : status === 'withdrawal_in_progress' ? 6 : status === 'paid' ? 7 : 2
+  return { type: 'step', step }
+}
+
+function milestoneText(locale: PublicLocale, milestone: CustomerOrderMilestone): { title: string; description: string; className: string } {
+  if (milestone.type === 'mixed') return { title: appText(locale, 'status_mixed'), description: appText(locale, 'milestone_mixed_description'), className: 'is-mixed' }
+  if (milestone.type === 'exception') {
+    const key = milestone.reason === 'verification_expired' ? 'verification_expired'
+      : milestone.reason === 'reversed' ? 'cashback_reversed' : 'status_not_eligible'
+    const descriptionKey = milestone.reason === 'not_eligible' ? 'milestone_not_eligible_description' : `${key}_description`
+    return { title: appText(locale, key), description: appText(locale, descriptionKey as CustomerAppTextKey), className: `is-exception is-${milestone.reason}` }
+  }
+  const step = milestone.step
+  return { title: appText(locale, `milestone_${step}` as CustomerAppTextKey), description: appText(locale, `milestone_${step}_description` as CustomerAppTextKey), className: `is-step-${step}` }
+}
+
+function renderMilestone(locale: PublicLocale, milestone: CustomerOrderMilestone): string {
+  const text = milestoneText(locale, milestone)
+  if (milestone.type !== 'step') return `<div class="customer-order-milestone ${text.className}"><span class="customer-status customer-status-${milestone.type === 'exception' ? milestone.reason : 'mixed'}">${escapeHtml(text.title)}</span><p>${escapeHtml(text.description)}</p></div>`
+  const step = milestone.step
+  const segments = Array.from({ length: 7 }, (_, index) => `<span class="customer-order-progress-segment${index < step ? ' is-complete' : ''}" aria-hidden="true"></span>`).join('')
+  return `<section class="customer-order-milestone ${text.className}" aria-label="${escapeHtml(appText(locale, 'milestone_accessible').replace('{step}', String(step)).replace('{title}', text.title))}"><div class="customer-order-milestone-heading"><span class="customer-order-step-count">${escapeHtml(appText(locale, 'milestone_step_of').replace('{step}', String(step)))}</span><strong>${escapeHtml(text.title)}</strong></div><div class="customer-order-progress" aria-hidden="true">${segments}</div><p>${escapeHtml(text.description)}</p></section>`
+}
+
+function orderMilestone(order: CustomerOrderResponseItem): CustomerOrderMilestone {
+  return order.milestone ?? milestoneFromLegacyStatus(order.status)
+}
+
 function parentMoney(locale: PublicLocale, amount: string | undefined, hasUnconfirmedAmount = false): string {
   if (amount) return `<strong class="customer-order-money" dir="ltr">${formatCustomerUsd(amount)}</strong>`
   return hasUnconfirmedAmount
@@ -199,7 +232,7 @@ function parentMoney(locale: PublicLocale, amount: string | undefined, hasUnconf
 
 function renderOrderItems(locale: PublicLocale, order: CustomerOrderResponseItem): string {
   if (order.items.length === 0) return `<p class="customer-order-awaiting">${appText(locale, 'noCashbackItems')}</p>`
-  return `<ol class="customer-order-items">${order.items.map((item, index) => `<li><span class="customer-order-item-name">${appText(locale, 'cashbackItem')} ${index + 1}</span>${item.estimatedAmountUsd ? `<span class="customer-order-item-estimate" dir="ltr">${formatCustomerUsd(item.estimatedAmountUsd)} <small>${appText(locale, 'estimated')}</small></span>` : parentMoney(locale, item.amountUsd, item.status === 'tracking')}<span class="customer-status customer-status-${item.status}">${escapeHtml(orderStatus(locale, item.status))}</span></li>`).join('')}</ol>`
+  return `<ol class="customer-order-items">${order.items.map((item, index) => `<li><span class="customer-order-item-name">${appText(locale, 'cashbackItem')} ${index + 1}</span>${item.estimatedAmountUsd ? `<span class="customer-order-item-estimate" dir="ltr">${formatCustomerUsd(item.estimatedAmountUsd)} <small>${appText(locale, 'estimated')}</small></span>` : parentMoney(locale, item.amountUsd, item.status === 'tracking')}<div class="customer-order-item-stage">${renderMilestone(locale, item.milestone ?? milestoneFromLegacyStatus(item.status))}</div></li>`).join('')}</ol>`
 }
 
 function renderEstimatedCashbackNotice(locale: PublicLocale): string {
@@ -215,12 +248,13 @@ function renderOrder(locale: PublicLocale, order: CustomerOrderResponseItem, ind
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'estimatedEarning')}">${parentMoney(locale, order.summary.estimatedUsd)}</div>
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'availableCashback')}">${parentMoney(locale, order.summary.availableUsd)}</div>
       <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'pendingCashback')}">${parentMoney(locale, order.summary.confirmedPendingUsd, hasUnconfirmedPending)}</div>
-      <div class="customer-order-cell" role="cell" data-label="${appText(locale, 'status')}"><span class="customer-status customer-status-${order.status}">${escapeHtml(orderStatus(locale, order.status))}</span></div>
+      <div class="customer-order-cell customer-order-stage-cell" role="cell" data-label="${appText(locale, 'status')}">${renderMilestone(locale, orderMilestone(order))}</div>
       <div class="customer-order-cell customer-order-date" role="cell" data-label="${appText(locale, 'orderDate')}">${escapeHtml(order.date)}</div>
       <div class="customer-order-cell customer-order-action" role="cell" data-label="${appText(locale, 'details')}"><button class="customer-order-toggle" type="button" data-order-toggle aria-expanded="${expanded}" aria-controls="${detailsId}"><span data-order-toggle-label>${appText(locale, expanded ? 'hideDetails' : 'viewDetails')}</span><span aria-hidden="true">⌄</span></button></div>
     </div>
     <div class="customer-order-details" id="${detailsId}" data-order-details${expanded ? '' : ' hidden'}>
       <h2>${appText(locale, 'cashbackItemsTitle')}</h2>
+      ${renderMilestone(locale, orderMilestone(order))}
       ${renderOrderItems(locale, order)}
     </div>
   </div>`

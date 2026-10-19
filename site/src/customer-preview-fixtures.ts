@@ -61,8 +61,8 @@ if (home.campaign) {
 
 const orders: CustomerOrdersResponse = {
   items: [
-    { merchant: 'AliExpress', reference: 'PREVIEW-ORDER-20261015-123456789012345', date: '2026-10-15', status: 'tracking', items: [{ status: 'tracking', estimatedAmountUsd: '12.40' }], summary: { estimatedUsd: '12.40' } },
-    { merchant: 'AliExpress', reference: 'PREVIEW-ORDER-20261001-987654321098765', date: '2026-10-01', status: 'available', items: [{ status: 'available', amountUsd: '7.80' }], summary: { availableUsd: '7.80' } },
+    { merchant: 'AliExpress', reference: 'PREVIEW-ORDER-20261015-123456789012345', date: '2026-10-15', status: 'tracking', milestone: { type: 'step', step: 2 }, items: [{ status: 'tracking', milestone: { type: 'step', step: 2 }, estimatedAmountUsd: '12.40' }], summary: { estimatedUsd: '12.40' } },
+    { merchant: 'AliExpress', reference: 'PREVIEW-ORDER-20261001-987654321098765', date: '2026-10-01', status: 'available', milestone: { type: 'step', step: 5 }, items: [{ status: 'available', milestone: { type: 'step', step: 5 }, amountUsd: '7.80' }], summary: { availableUsd: '7.80' } },
   ],
   page: 1, totalPages: 1, total: 2,
 }

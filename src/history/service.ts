@@ -158,14 +158,20 @@ export function customerOrderItem(row: CustomerOrderItemRow): CustomerOrderItem 
     && providerEstimate !== undefined
       ? multiplyExactDecimalByBasisPoints(providerEstimate, row.customerShareBps)
       : undefined
-  return { status, ...(amount ? { amount } : {}), ...(estimatedAmount ? { estimatedAmount } : {}) }
+  const receiptConfirmed = ['Buyer Confirmed Receipt', 'Completed Settlement'].includes(row.providerStatus)
+  return {
+    status,
+    ...(amount ? { amount } : {}),
+    ...(estimatedAmount ? { estimatedAmount } : {}),
+    ...(row.state === 'pending' && receiptConfirmed ? { receiptConfirmed: true } : {}),
+  }
 }
 
 export function parentStatus(claimStatus: string, items: readonly CustomerOrderItem[]): CustomerOrderHistoryItem['status'] {
+  if (claimStatus === 'expired_unverified') return 'expired_unverified'
+  if (claimStatus === 'cancelled') return 'non_eligible'
   if (items.length === 0) {
-    return claimStatus === 'expired_unverified' ? 'expired_unverified'
-      : claimStatus === 'cancelled' ? 'non_eligible'
-        : claimStatus === 'pending' ? 'pending' : 'awaiting_order'
+    return claimStatus === 'pending' ? 'pending' : 'awaiting_order'
   }
   const statuses = [...new Set(items.map((item) => item.status))]
   return statuses.length === 1 ? statuses[0] : 'mixed'
