@@ -1,12 +1,13 @@
 const acquisitionKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const
 
-export async function captureAcquisitionEntry(): Promise<void> {
+export async function captureAcquisitionEntry(navigationReferrer?: string): Promise<void> {
   // The root document is captured by the Worker before the static response.
   if (location.pathname === '/') return
   const parameters = new URLSearchParams(location.search)
   let referrer = ''
   try {
-    if (document.referrer) referrer = new URL(document.referrer).origin
+    const source = navigationReferrer ?? document.referrer
+    if (source) referrer = new URL(source).origin
   } catch {
     // An invalid referrer is omitted rather than forwarded or persisted.
   }

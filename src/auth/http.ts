@@ -510,6 +510,8 @@ export async function getCustomerSession(
       :undefined
     return json({
       authenticated: true,
+      // Non-authorizing, domain-separated browser partition. Never accepted as a credential.
+      cacheScope: await sha256Base64Url(`cashly-browser-cache-v1:${resolution.session.userId}:${cookieValue(request, SESSION_COOKIE)}`),
       locale: resolution.session.locale,
       destinationCountryCode: resolution.session.destinationCountryCode,
       destinationCountryConfirmed: resolution.session.destinationCountryConfirmed,

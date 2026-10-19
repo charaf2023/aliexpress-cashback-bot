@@ -29,6 +29,17 @@ describe('acquisition bootstrap', () => {
     await expect(captureAcquisitionEntry()).resolves.toBeUndefined()
   })
 
+  it('preserves document-navigation attribution on internal customer navigation', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
+    vi.stubGlobal('location', { pathname: '/app/orders', search: '?utm_source=google' })
+    vi.stubGlobal('document', { referrer: 'https://external.example/old-entry' })
+    vi.stubGlobal('fetch', fetchMock)
+    await captureAcquisitionEntry('https://cash-ly.com/app/balance')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      landingPath: '/app/orders', referrer: 'https://cash-ly.com', source: 'google',
+    })
+  })
+
   it('does not duplicate the Worker capture for the root document', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('location', { pathname: '/', search: '?utm_source=tiktok' })

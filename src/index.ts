@@ -294,12 +294,12 @@ async function executeScheduledOrderSync(
   let summary: Awaited<ReturnType<typeof runLockedScheduledOrderJob>> = null
   let skippedBecauseAlreadyRunning = false
   let skippedByBreaker = false
-  const scheduledJobType = cron === '*/10 * * * *' ? 'payment_discovery'
-    : cron === '7 * * * *' ? 'lifecycle' : 'invalid'
+  const scheduledJobType = cron === '*/30 * * * *' ? 'payment_discovery'
+    : cron === '7 */3 * * *' ? 'lifecycle' : 'invalid'
   console.log('Scheduled synchronization started.', { run_id: runId, job_type: scheduledJobType })
   try {
-    const featureId: FeatureControlId = cron === '*/10 * * * *' ? 'SCHEDULED_PAYMENT_DISCOVERY'
-      : cron === '7 * * * *' ? 'SCHEDULED_LIFECYCLE_SYNC' : 'SCHEDULED_INVALID_RECONCILIATION'
+    const featureId: FeatureControlId = cron === '*/30 * * * *' ? 'SCHEDULED_PAYMENT_DISCOVERY'
+      : cron === '7 */3 * * *' ? 'SCHEDULED_LIFECYCLE_SYNC' : 'SCHEDULED_INVALID_RECONCILIATION'
     const feature = await checkFeatureControl(featureId, env, 'scheduled_provider_sync')
     if (!feature.enabled) {
       skippedByBreaker = true

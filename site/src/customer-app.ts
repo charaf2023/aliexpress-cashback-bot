@@ -1,4 +1,6 @@
 import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
+import { customerRequests } from './customer-requests'
+import { captureAcquisitionEntry } from './acquisition-bootstrap'
 import { renderPromotionHeroHome, renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
@@ -11,8 +13,6 @@ import type {
   CustomerOrderMilestone,
   CustomerOrderStatus,
   CustomerNotificationInboxResponse,
-  CustomerSupportDetailResponse,
-  CustomerSupportListResponse,
   CustomerWithdrawalsResponse,
   CustomerWithdrawalStatus,
 } from './customer-app-types'
@@ -97,13 +97,13 @@ function unreadBadge(locale:PublicLocale,count:number):string{
 function navigation(locale: PublicLocale, active: CustomerAppRoute): string {
   const links: Array<[CustomerAppRoute, CustomerAppTextKey, Parameters<typeof icon>[0]]> = [
     ['/app', 'dashboard', 'home'], ['/app/balance', 'balance', 'cashback'], ['/app/shop', 'shopPage', 'shop'], ['/app/orders/add', 'addOrder', 'orders'], ['/app/orders', 'orders', 'orders'], ['/app/cashback', 'cashback', 'cashback'],
-    ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/support', 'support', 'support'], ['/app/account', 'account', 'account'],
+    ['/app/withdrawals', 'withdrawals', 'withdrawals'], ['/app/support', 'support', 'telegram'], ['/app/account', 'account', 'account'],
   ]
   return links.map(([href, key, iconName]) => {
     const selected = active === href
       || (href === '/app/orders' && /^\/app\/orders\/[0-9a-f-]{36}$/i.test(active))
       || (href === '/app/support' && active.startsWith('/app/support/'))
-    return `<a href="${href}" class="customer-nav-link${selected ? ' is-active' : ''}" aria-label="${escapeHtml(appText(locale, key))}" title="${escapeHtml(appText(locale, key))}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`
+    return `<a href="${href === '/app/support' ? publicSiteConfig.links.bot : href}"${href === '/app/support' ? ' target="_blank" rel="noopener noreferrer"' : ''} class="customer-nav-link${selected ? ' is-active' : ''}" aria-label="${escapeHtml(appText(locale, key))}" title="${escapeHtml(appText(locale, key))}"${selected ? ' aria-current="page"' : ''}>${icon(iconName)}<span>${appText(locale, key)}</span></a>`
   }).join('')
 }
 
@@ -343,18 +343,8 @@ function renderAccount(locale: PublicLocale, data: CustomerAccountResponse): str
   return renderAccountBase(locale, data).replace('<section class="customer-account-grid">', `<section class="customer-account-grid">${methodsCard}`)
 }
 
-function supportStatus(locale: PublicLocale, status: string): string { return appText(locale, `support_${status}` as CustomerAppTextKey) }
-
-function renderSupport(locale: PublicLocale, data: CustomerSupportListResponse): string {
-  const tickets = data.items.length ? `<div class="customer-ticket-list">${data.items.map((ticket) => `<a class="customer-ticket customer-neon-card" href="/app/support/${encodeURIComponent(ticket.reference)}">${icon('support')}<span><strong>${appText(locale, `category_${ticket.category}` as CustomerAppTextKey)}</strong><small>${escapeHtml(new Date(ticket.updatedAt).toLocaleDateString(locale))}</small></span><b class="customer-status">${supportStatus(locale, ticket.status)}</b></a>`).join('')}</div>` : `<div class="customer-empty customer-neon-card">${icon('support')}<h2>${appText(locale, 'emptySupport')}</h2></div>`
-  return `${pageHeading(appText(locale, 'supportTitle'), appText(locale, 'supportIntro'))}<section class="customer-form-card customer-neon-card"><h2>${appText(locale, 'newTicket')}</h2><form data-support-create><label>${appText(locale, 'category')}<select name="category"><option value="order">${appText(locale, 'category_order')}</option><option value="cashback">${appText(locale, 'category_cashback')}</option><option value="withdrawal">${appText(locale, 'category_withdrawal')}</option><option value="other">${appText(locale, 'category_other')}</option></select></label><label>${appText(locale, 'message')}<textarea name="message" minlength="1" maxlength="3000" required></textarea></label><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'send')}</button></form><div data-support-result aria-live="polite"></div></section>${tickets}`
-}
-
-function renderSupportDetail(locale: PublicLocale, data: CustomerSupportDetailResponse): string {
-  const messages = data.messages.map((message) => `<article class="customer-message customer-message--${message.direction}" data-support-sequence="${message.sequence}"><strong>${message.direction === 'staff' ? 'Cashly Support' : appText(locale, 'account')}</strong><p>${escapeHtml(message.body)}</p><time>${escapeHtml(new Date(message.createdAt).toLocaleString(locale))}</time></article>`).join('')
-  const reply = data.ticket.status === 'closed' ? '' : `<form class="customer-reply-form" data-support-reply data-reference="${escapeHtml(data.ticket.reference)}"><label>${appText(locale, 'message')}<textarea name="message" minlength="1" maxlength="3000" required></textarea></label><button class="customer-button customer-button--orange" type="submit">${appText(locale, 'reply')}</button></form>`
-  const heading=`<div class="customer-page-heading"><div><p class="customer-eyebrow">Cashly</p><h1>${escapeHtml(appText(locale, `category_${data.ticket.category}` as CustomerAppTextKey))}</h1><p data-support-status>${escapeHtml(supportStatus(locale,data.ticket.status))}</p></div></div>`
-  return `${heading}<section class="customer-conversation customer-neon-card" data-support-live data-reference="${escapeHtml(data.ticket.reference)}"><div class="customer-messages">${messages}</div><button class="customer-button customer-button--ghost customer-new-messages" data-support-new hidden>${appText(locale, 'newMessages')}</button>${reply}<div data-support-result aria-live="polite"></div></section>`
+function renderSupport(locale: PublicLocale): string {
+  return `<section class="customer-form-card customer-neon-card"><h1>${appText(locale, 'support')}</h1><a class="customer-button customer-button--primary" href="${publicSiteConfig.links.bot}" target="_blank" rel="noopener noreferrer">${icon('telegram')}${appText(locale, 'support')}</a></section>`
 }
 
 function renderNotifications(locale: PublicLocale, data: CustomerNotificationInboxResponse): string {
@@ -407,9 +397,9 @@ function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown
   if (route.startsWith('/app/orders/')) return renderOrderDetail(locale, data as CustomerOrderResponseItem)
   if (route === '/app/cashback') return renderCashback(locale, data as CustomerCashbackResponse)
   if (route === '/app/withdrawals') return renderWithdrawals(locale, data as CustomerWithdrawalsResponse)
-  if (route === '/app/support') return renderSupport(locale, data as CustomerSupportListResponse)
+  if (route === '/app/support') return renderSupport(locale)
   if (route === '/app/notifications') return renderNotifications(locale, data as CustomerNotificationInboxResponse)
-  if (route.startsWith('/app/support/')) return renderSupportDetail(locale, data as CustomerSupportDetailResponse)
+  if (route.startsWith('/app/support/')) return renderSupport(locale)
   return renderAccount(locale, data as CustomerAccountResponse)
 }
 
@@ -427,10 +417,9 @@ export function customerAppEndpointFor(route: CustomerAppRoute, search = ''): st
   if (route === '/app') return '/api/customer/home-promotions'
   if (route === '/app/deals') return '/api/customer/deals'
   if (route === '/app/balance') return '/api/customer/dashboard'
-  if (route === '/app/shop') return '/api/customer/account'
-  if (route === '/app/orders/add') return '/api/customer/account'
+  if (route === '/app/shop' || route === '/app/orders/add') return '/api/me'
   if (route.startsWith('/app/orders/')) return `/api/customer/orders/${encodeURIComponent(route.slice('/app/orders/'.length))}`
-  if (route.startsWith('/app/support/')) return `/api/customer/support/${encodeURIComponent(route.slice('/app/support/'.length))}`
+  if (route === '/app/support' || route.startsWith('/app/support/')) return '/api/me'
   const page = route === '/app/orders' || route === '/app/notifications' ? new URLSearchParams(search).get('page') : null
   return `/api/customer/${route.slice('/app/'.length)}${page ? `?page=${encodeURIComponent(page)}` : ''}`
 }
@@ -458,6 +447,7 @@ export function renderIdentityDecision(locale: PublicLocale, conflict = false, p
 }
 
 export async function initializeIdentityDecision(root: HTMLElement): Promise<void> {
+  customerRequests.clear()
   const query = new URLSearchParams(location.search)
   const preview = import.meta.env.DEV ? query.get('cashly_preview') : null
   let locale = normalizePublicLocale(query.get('locale'))
@@ -493,12 +483,18 @@ export async function initializeIdentityDecision(root: HTMLElement): Promise<voi
 
 async function postCustomerJson(path: string, body: object): Promise<Response> {
   const csrf = csrfCookie()
-  if (!csrf) return new Response(null, { status: 401 })
-  return fetch(path, {
+  if (!csrf) {
+    customerRequests.clear()
+    return new Response(null, { status: 401 })
+  }
+  const response = await fetch(path, {
     method: 'POST', credentials: 'same-origin', cache: 'no-store',
     headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
     body: JSON.stringify(body),
   })
+  if (response.status === 401 || response.status === 403) customerRequests.clear()
+  if (response.ok) customerRequests.mutationSucceeded(path)
+  return response
 }
 
 type CustomerShopOffer = { key: string; label: string; url: string }
@@ -587,11 +583,9 @@ export async function submitCustomerShopLink(input: {
   }
 }
 
-let stopCustomerSupportPolling: (() => void) | null = null
 let stopCustomerSidebarMediaListener: (() => void) | null = null
 
 function installCustomerInteractions(root: HTMLElement, rerender: () => void, locale: PublicLocale = 'ar', preview = false, replacementPreview = false): void {
-  stopCustomerSupportPolling?.(); stopCustomerSupportPolling = null
   stopCustomerSidebarMediaListener?.(); stopCustomerSidebarMediaListener = null
   if (preview) {
     root.querySelectorAll<HTMLAnchorElement>('a[href^="/app"]').forEach((link) => {
@@ -742,6 +736,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
   root.querySelectorAll<HTMLElement>('[data-customer-mobile-close]').forEach((control) => control.addEventListener('click', () => close(true)))
   root.addEventListener('keydown', (event) => { if (event.key === 'Escape' && mobile && !mobile.hidden) close(true) })
   root.querySelectorAll('[data-customer-logout]').forEach((button) => button.addEventListener('click', async () => {
+    customerRequests.clear()
     const csrf = csrfCookie()
     if (!csrf) { rerender(); return }
     const result = await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf }, body: '{}' })
@@ -979,45 +974,48 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       }
     })
 
-    const submitSupport = async (form: HTMLFormElement, path: string) => {
-      const values = new FormData(form)
-      const response = await postCustomerJson(path, {
-        ...(values.get('category') ? { category: values.get('category') } : {}),
-        message: values.get('message'), idempotencyKey: crypto.randomUUID(),
-      })
-      if (response.ok) rerender()
-      else { const result = root.querySelector<HTMLElement>('[data-support-result]'); if (result) result.textContent = await actionFailureText(locale, response) }
-    }
-    root.querySelector<HTMLFormElement>('[data-support-create]')?.addEventListener('submit', (event) => {
-      event.preventDefault(); void submitSupport(event.currentTarget as HTMLFormElement, '/api/customer/support')
-    })
-    root.querySelector<HTMLFormElement>('[data-support-reply]')?.addEventListener('submit', (event) => {
-      event.preventDefault(); const form = event.currentTarget as HTMLFormElement
-      void submitSupport(form, `/api/customer/support/${encodeURIComponent(form.dataset.reference ?? '')}/messages`)
-    })
-    const live=root.querySelector<HTMLElement>('[data-support-live]')
-    if(live){
-      const messages=live.querySelector<HTMLElement>('.customer-messages'),newButton=live.querySelector<HTMLButtonElement>('[data-support-new]'),reference=live.dataset.reference??''
-      let last=Math.max(0,...Array.from(live.querySelectorAll<HTMLElement>('[data-support-sequence]')).map(item=>Number(item.dataset.supportSequence??0))),active=true,busy=false
-      const nearBottom=()=>!messages||messages.scrollHeight-messages.scrollTop-messages.clientHeight<80
-      const scroll=()=>messages?.scrollTo({top:messages.scrollHeight,behavior:'smooth'})
-      newButton?.addEventListener('click',()=>{newButton.hidden=true;scroll()})
-      const poll=async()=>{if(!active||busy||document.visibilityState==='hidden'||!reference)return;busy=true;const stick=nearBottom()
-        try{const response=await fetch(`/api/customer/support/${encodeURIComponent(reference)}?after=${last}`,{credentials:'same-origin',cache:'no-store'});if(!response.ok)return
-          const data=await response.json() as CustomerSupportDetailResponse
-          for(const item of data.messages.sort((a,b)=>a.sequence-b.sequence)){if(item.sequence<=last)continue;const article=document.createElement('article');article.className=`customer-message customer-message--${item.direction}`;article.dataset.supportSequence=String(item.sequence);const strong=document.createElement('strong');strong.textContent=item.direction==='staff'?'Cashly Support':appText(locale,'account');const body=document.createElement('p');body.textContent=item.body;const time=document.createElement('time');time.textContent=new Date(item.createdAt).toLocaleString(locale);article.append(strong,body,time);messages?.append(article);last=item.sequence}
-          const status=root.querySelector<HTMLElement>('[data-support-status]');if(status)status.textContent=supportStatus(locale,data.ticket.status)
-          if(data.ticket.status==='closed')live.querySelector('[data-support-reply]')?.remove()
-          if(data.messages.length){if(stick)scroll();else if(newButton)newButton.hidden=false}
-        }catch{/* scheduled retry recovers from transient polling failures */}finally{busy=false}}
-      const timer=window.setInterval(()=>void poll(),3000),visibility=()=>{if(document.visibilityState==='visible')void poll()};document.addEventListener('visibilitychange',visibility)
-      stopCustomerSupportPolling=()=>{active=false;window.clearInterval(timer);document.removeEventListener('visibilitychange',visibility)}
-    }
   }
   document.onkeydown = (event) => { if (event.key === 'Escape') close() }
 }
 
+let customerNavigationGeneration = 0
+const navigationRoots = new WeakSet<HTMLElement>()
+
+function installCustomerNavigation(root: HTMLElement): void {
+  if (navigationRoots.has(root)) return
+  navigationRoots.add(root)
+  let currentUrl = location.href
+  const navigate = () => {
+    const previous = currentUrl
+    currentUrl = location.href
+    // Match the acquisition capture and same-origin referrer of document navigation.
+    void captureAcquisitionEntry(previous)
+    void initializeCustomerApp(root)
+    window.scrollTo(0, 0)
+  }
+  root.addEventListener('click', event => {
+    const link = (event.target as Element).closest<HTMLAnchorElement>('a[href]')
+    if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey
+      || link.target || link.hasAttribute('download') || link.hasAttribute('data-customer-notification-open')) return
+    const url = new URL(link.href)
+    if (url.origin !== location.origin || url.hash || !/^\/app(?:\/|$)/.test(url.pathname)) return
+    event.preventDefault()
+    history.pushState(null, '', url)
+    navigate()
+  })
+  window.addEventListener('popstate', navigate)
+  window.addEventListener('pagehide', () => { customerRequests.clear() })
+  // A login in another tab may replace the shared HttpOnly cookie. Discard UI
+  // snapshots when this tab leaves visibility; navigation verifies /api/me again.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') customerRequests.clear()
+  })
+  window.addEventListener('pageshow', event => { if (event.persisted) { customerRequests.clear(); void initializeCustomerApp(root) } })
+}
+
 export async function initializeCustomerApp(root: HTMLElement, pathname = location.pathname): Promise<void> {
+  installCustomerNavigation(root)
+  const navigation = ++customerNavigationGeneration
   const route = normalizeCustomerAppRoute(pathname)
   const query = new URLSearchParams(location.search)
   const previewMode = import.meta.env.DEV ? query.get('cashly_preview') : null
@@ -1025,6 +1023,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
   const replacementPreview = import.meta.env.DEV && previewMode === 'replacement'
 
   const run = async () => {
+    if (navigation !== customerNavigationGeneration) return
     if (import.meta.env.DEV && previewMode === 'login') {
       root.innerHTML = renderCustomerLogin(normalizePublicLocale(query.get('locale')), true)
       return
@@ -1046,7 +1045,8 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         if (route === '/app/account') data = { ...(data as object), signInMethods: previewMode === 'providers-both'
           ? { telegram: true, google: true } : { telegram: true, google: false } }
       } else {
-        const meResponse = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
+        const meResponse = await customerRequests.get('/api/me')
+        if (navigation !== customerNavigationGeneration) return
         if (meResponse.status === 401) {
           root.innerHTML = renderCustomerLogin(locale)
           installCustomerInteractions(root, run, locale, preview, replacementPreview)
@@ -1061,6 +1061,8 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           throw new Error('session unavailable')
         }
         const me = await meResponse.json() as CustomerMeResponse
+        if (navigation !== customerNavigationGeneration) return
+        customerRequests.setScope(me.cacheScope ?? '', me.locale)
         meUnreadCount=me.unreadNotificationCount
         locale = normalizePublicLocale(me.locale)
         document.documentElement.lang = locale
@@ -1073,7 +1075,10 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           location.replace(onboardingLocation)
           return
         }
-        const response = await fetch(customerAppEndpointFor(route, location.search), { credentials: 'same-origin', cache: 'no-store' })
+        const response = route === '/app/shop' || route === '/app/orders/add' || route === '/app/support' || route.startsWith('/app/support/')
+          ? Response.json(me)
+          : await customerRequests.get(customerAppEndpointFor(route, location.search))
+        if (navigation !== customerNavigationGeneration) return
         if (response.status === 401) {
           root.innerHTML = renderCustomerLogin(locale)
           installCustomerInteractions(root, run, locale, preview, replacementPreview)
@@ -1089,7 +1094,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         }
         data = await response.json()
         if (route === '/app/account') {
-          const methodsResponse = await fetch('/api/customer/sign-in-methods', { credentials: 'same-origin', cache: 'no-store' })
+          const methodsResponse = await customerRequests.get('/api/customer/sign-in-methods')
           if (!methodsResponse.ok) {
             if (methodsResponse.status === 429) {
               root.innerHTML = renderError(locale, route, 'rateLimited')
@@ -1102,8 +1107,8 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         }
         if (route === '/app/withdrawals') {
           const [optionsResponse, replacementsResponse] = await Promise.all([
-            fetch('/api/customer/withdrawal-options', { credentials: 'same-origin', cache: 'no-store' }),
-            fetch('/api/customer/replacements', { credentials: 'same-origin', cache: 'no-store' }),
+            customerRequests.get('/api/customer/withdrawal-options'),
+            customerRequests.get('/api/customer/replacements'),
           ])
           if (!optionsResponse.ok || !replacementsResponse.ok) {
             if (optionsResponse.status === 429 || replacementsResponse.status === 429) {
@@ -1116,9 +1121,11 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           data = { ...(data as object), options: await optionsResponse.json(), replacements: await replacementsResponse.json() }
         }
       }
+      if (navigation !== customerNavigationGeneration) return
       root.innerHTML = renderCustomerAppPage(route, locale, data, preview,preview?0:meUnreadCount)
       installCustomerInteractions(root, run, locale, preview, replacementPreview)
     } catch {
+      if (navigation !== customerNavigationGeneration) return
       root.innerHTML = renderError(locale, route)
       installCustomerInteractions(root, run, locale, preview, replacementPreview)
     }

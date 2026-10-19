@@ -249,7 +249,32 @@ describe('customer web authentication HTTP foundation', () => {
       headers: { cookie: `${customerAuthCookieNames.session}=${sessionToken}` },
     }), env, deps)
     expect(me.status).toBe(200)
-    expect(await me.json()).toEqual({ authenticated: true, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true })
+    const body = await me.json() as { cacheScope: string }
+    expect(body).toEqual({ authenticated: true, locale: 'ar', destinationCountryCode: 'DZ', destinationCountryConfirmed: true,
+      cacheScope: await sha256Base64Url(`cashly-browser-cache-v1:7:${sessionToken}`) })
+    expect(JSON.stringify(body)).not.toContain(sessionToken)
+    expect(body.cacheScope).not.toBe(await sha256Base64Url(sessionToken))
+    const forged = await getCustomerSession(new Request(`${origin}/api/me`, {
+      headers: { cookie: `${customerAuthCookieNames.session}=${body.cacheScope}` },
+    }), env, deps)
+    expect(forged.status).toBe(401)
+  })
+
+  it('changes browser scope across sessions and owners without changing authorization', async () => {
+    const read = async (token: string, userId: number) => {
+      store.sessions.set(await sha256Base64Url(token), {
+        userId, locale: 'en', destinationCountryCode: 'DZ', destinationCountryConfirmed: true,
+        csrfHash: await sha256Base64Url(csrfToken), expiresAt: new Date(now.getTime() + 60_000),
+      })
+      const result = await getCustomerSession(new Request(`${origin}/api/me`, {
+        headers: { cookie: `${customerAuthCookieNames.session}=${token}` },
+      }), env, deps)
+      return (await result.json() as { cacheScope: string }).cacheScope
+    }
+    const a = await read(sessionToken, 7)
+    expect(await read(sessionToken, 7)).toBe(a)
+    expect(await read('n'.repeat(43), 7)).not.toBe(a)
+    expect(await read(sessionToken, 8)).not.toBe(a)
   })
 
   it('rejects callback replay, invalid state and invalid PKCE binding', async () => {

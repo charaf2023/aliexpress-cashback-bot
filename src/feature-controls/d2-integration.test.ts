@@ -8,8 +8,8 @@ const auth = readFileSync('src/auth/http.ts', 'utf8')
 
 describe('Control Center D2 enforcement wiring', () => {
   it.each([
-    ['*/10 * * * *', "cron === '*/10 * * * *' ? 'SCHEDULED_PAYMENT_DISCOVERY'"],
-    ['7 * * * *', "cron === '7 * * * *' ? 'SCHEDULED_LIFECYCLE_SYNC'"],
+    ['*/30 * * * *', "cron === '*/30 * * * *' ? 'SCHEDULED_PAYMENT_DISCOVERY'"],
+    ['7 */3 * * *', "cron === '7 */3 * * *' ? 'SCHEDULED_LIFECYCLE_SYNC'"],
     ['23 3 * * *', ": 'SCHEDULED_INVALID_RECONCILIATION'"],
   ])('maps %s to its scheduled control before provider lease acquisition', (_cron, mapping) => {
     expect(main).toContain(mapping)

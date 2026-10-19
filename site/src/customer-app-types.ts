@@ -121,6 +121,7 @@ export interface CustomerAccountResponse {
 }
 
 export interface CustomerMeResponse {
+  cacheScope?: string
   authenticated: true
   locale: PublicLocale
   destinationCountryCode: string

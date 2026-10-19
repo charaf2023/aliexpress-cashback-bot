@@ -160,7 +160,7 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).toContain('lang="ar" dir="rtl"')
     expect(html).toContain('0.075 USD')
     expect(html).toContain('href="/app/cashback"')
-    expect(html).not.toMatch(/telegram|attempt_count|dedupe_key|last_error|payout_destination/i)
+    expect(html).not.toMatch(/attempt_count|dedupe_key|last_error|payout_destination/i)
   })
 
   it('renders a clean notification empty state and bounded pagination links', () => {
@@ -416,7 +416,8 @@ describe('Cashly authenticated customer web app', () => {
     expect(shop).toContain('data-shop-form')
     expect(withdrawals).toContain('data-withdraw-form')
     expect(withdrawals).not.toContain('name="amount"')
-    expect(support).toContain('data-support-create')
+    expect(support).toContain('Assistance sur Telegram')
+    expect(support).not.toContain('data-support-create')
   })
 
   it.each(['ar', 'en', 'fr'] as const)('renders the %s Add Order flow and tracking guidance', (locale) => {
@@ -615,16 +616,16 @@ describe('Cashly authenticated customer web app', () => {
     expect(source).not.toContain('scrollIntoView')
   })
 
-  it('contains no public-data query or client customer authority and limits polling to the open support conversation', () => {
+  it('contains no public-data query or client customer authority and has no customer support polling', () => {
     const source = [
       readFileSync('site/src/customer-app.ts', 'utf8'),
       readFileSync('site/src/main.ts', 'utf8'),
     ].join('\n')
     expect(source).not.toMatch(/DATABASE_URL|createDatabase|drizzle|neon\(/)
     expect(source).not.toMatch(/user_id|telegram_id|provider_subject/i)
-    expect(source.match(/setInterval/g)).toHaveLength(2) // Support polling and visible-tab carousel autoplay.
-    expect(source).toContain("document.visibilityState==='hidden'")
-    expect(source).toContain('stopCustomerSupportPolling')
+    expect(source.match(/setInterval/g)).toHaveLength(1) // Only visible-tab carousel autoplay.
+    expect(source).not.toContain('/api/customer/support')
+    expect(source).not.toContain('stopCustomerSupportPolling')
     expect(source).toContain("postCustomerJson('/api/customer/country'")
     expect(source).toContain("fetch('/api/me'")
     expect(source).toContain("method: 'POST'")

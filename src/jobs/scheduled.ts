@@ -7,8 +7,8 @@ import {
 import { sql } from 'drizzle-orm'
 import { createDatabase } from '../db/client'
 
-export const PAYMENT_DISCOVERY_CRON = '*/10 * * * *'
-export const LIFECYCLE_SYNC_CRON = '7 * * * *'
+export const PAYMENT_DISCOVERY_CRON = '*/30 * * * *'
+export const LIFECYCLE_SYNC_CRON = '7 */3 * * *'
 export const INVALID_RECONCILIATION_CRON = '23 3 * * *'
 
 export interface ScheduledJobSummary {
