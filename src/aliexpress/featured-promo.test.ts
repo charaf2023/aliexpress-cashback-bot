@@ -21,7 +21,7 @@ describe('AliExpress Featured Promo fetch', () => {
   it('uses the existing signed client and preserves the preferred promotion link exactly', async () => {
     call.mockResolvedValue({ httpStatus: 200, data: {
       aliexpress_affiliate_featuredpromo_products_get_response: { resp_result: { resp_code: 200, result: { products: { product: [
-      { product_id: '1234567890', product_title: 'Watch', product_main_image_url: 'https://ae01.alicdn.com/kf/watch.jpg', target_sale_price: '9.90', target_original_price: '19.90', promotion_link: 'https://s.click.aliexpress.com/e/_abc?aff=x%2By', product_detail_url: 'https://www.aliexpress.com/item/1234567890.html', lastest_volume: '10', evaluate_rate: '4.8' },
+      { product_id: '1234567890', product_title: 'Watch', product_main_image_url: 'https://ae01.alicdn.com/kf/watch.jpg?token=exact%2Bvalue', target_sale_price: '9.90', target_original_price: '19.90', promotion_link: 'https://s.click.aliexpress.com/e/_abc?aff=x%2By', product_detail_url: 'https://www.aliexpress.com/item/1234567890.html', lastest_volume: '10', evaluate_rate: '4.8' },
       { product_id: '1234567891', product_title: 'Fallback', target_sale_price: '4.00', product_detail_url: 'https://www.aliexpress.com/item/1234567891.html' },
     ] } } } },
     } })
@@ -29,7 +29,7 @@ describe('AliExpress Featured Promo fetch', () => {
     const result = await fetchFeaturedPromoProducts(parsed, { ALIEXPRESS_TRACKING_ID: 'track' })
     expect(call).toHaveBeenCalledTimes(2)
     expect(call).toHaveBeenCalledWith('aliexpress.affiliate.featuredpromo.products.get', expect.objectContaining({ page_no: 1, page_size: 50, target_currency: 'USD', tracking_id: 'track', category_id: '12', promotion_name: '11.11' }), expect.anything(), { retryTransientRead: true })
-    expect(result.items[0]).toMatchObject({ destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=x%2By', image: 'https://ae01.alicdn.com/kf/watch.jpg', salePrice: '9.90', priceCurrency: 'USD', providerProductId: '1234567890' })
+    expect(result.items[0]).toMatchObject({ destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=x%2By', image: 'https://ae01.alicdn.com/kf/watch.jpg?token=exact%2Bvalue', salePrice: '9.90', priceCurrency: 'USD', providerProductId: '1234567890' })
     expect(result.imageDiagnostics).toEqual([
       { providerProductId: '1234567890', mainImagePresent: true, mainImageLocation: { scheme: 'https', hostname: 'ae01.alicdn.com' }, smallImageCount: 0, smallImageSchemes: [], smallImageHostCounts: [], selectedApprovedImageUrl: 'https://ae01.alicdn.com/kf/watch.jpg' },
       { providerProductId: '1234567891', mainImagePresent: false, mainImageLocation: { scheme: 'missing', hostname: null }, smallImageCount: 0, smallImageSchemes: [], smallImageHostCounts: [], selectedApprovedImageUrl: null },
@@ -66,23 +66,23 @@ describe('AliExpress Featured Promo fetch', () => {
     expect(JSON.stringify(result.imageDiagnostics)).not.toContain('/kf/')
   })
 
-  it('uses the first approved small image only when the main provider image is absent or invalid', async () => {
+  it.each(['ae01.alicdn.com', 'ae-pic-a1.aliexpress-media.com'])('selects the main image or first approved small fallback from %s', async host => {
     call.mockResolvedValue({ httpStatus: 200, data: {
       aliexpress_affiliate_featuredpromo_products_get_response: { resp_result: { resp_code: 200, result: { products: { product: [
-        { product_id: '1234567890', product_title: 'Watch', product_main_image_url: 'https://ae01.alicdn.com/kf/example.jpg', target_sale_price: '9.90', product_detail_url: 'https://www.aliexpress.com/item/1234567890.html' },
-        { product_id: '1234567891', product_title: 'Earbuds', product_small_image_urls: { string: ['https://evil.example/a.jpg', 'https://ae01.alicdn.com/kf/fallback.webp'] }, target_sale_price: '8.90', product_detail_url: 'https://www.aliexpress.com/item/1234567891.html' },
+        { product_id: '1234567890', product_title: 'Watch', product_main_image_url: `https://${host}/kf/example.jpg`, product_small_image_urls: { string: [`https://${host}/kf/other.jpg`] }, target_sale_price: '9.90', product_detail_url: 'https://www.aliexpress.com/item/1234567890.html' },
+        { product_id: '1234567891', product_title: 'Earbuds', product_main_image_url: 'https://evil.example/main.jpg', product_small_image_urls: { string: ['https://evil.example/a.jpg', `https://${host}/kf/fallback.webp`] }, target_sale_price: '8.90', product_detail_url: 'https://www.aliexpress.com/item/1234567891.html' },
         { product_id: '1234567892', product_title: 'No approved image', product_main_image_url: 'https://evil.example/a.jpg', product_small_image_urls: { string: ['https://evil.example/b.jpg'] }, target_sale_price: '7.90', product_detail_url: 'https://www.aliexpress.com/item/1234567892.html' },
       ] } } } },
     } })
     const result = await fetchFeaturedPromoProducts({ ...parseFeaturedPromoInput(input)!, pageCount: 1 }, {})
     expect(result.items.map(item => item.image)).toEqual([
-      'https://ae01.alicdn.com/kf/example.jpg',
-      'https://ae01.alicdn.com/kf/fallback.webp',
+      `https://${host}/kf/example.jpg`,
+      `https://${host}/kf/fallback.webp`,
       null,
     ])
     expect(result.imageDiagnostics.map(item => [item.mainImagePresent, item.smallImageCount, item.selectedApprovedImageUrl])).toEqual([
-      [true, 0, 'https://ae01.alicdn.com/kf/example.jpg'],
-      [false, 2, 'https://ae01.alicdn.com/kf/fallback.webp'],
+      [true, 1, `https://${host}/kf/example.jpg`],
+      [true, 2, `https://${host}/kf/fallback.webp`],
       [true, 1, null],
     ])
     expect(parseFeaturedPromoItems(result.items)).toEqual(result.items)

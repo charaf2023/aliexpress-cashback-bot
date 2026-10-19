@@ -70,16 +70,16 @@ describe('signed-in promotional Home', () => {
     expect(html).not.toContain('data-featured-product=')
     expect(html.match(/data-deal-item/g)).toHaveLength(12)
   })
-  it('renders approved provider images in Deals and permits only that CDN in the customer CSP', () => {
+  it.each(['ae01.alicdn.com', 'ae-pic-a1.aliexpress-media.com'])('renders %s images in Deals and permits exactly the approved CDNs in CSP', host => {
     const fixture = promotionPreviewData('/app/deals') as Parameters<typeof renderDealsPage>[1]
-    const image = 'https://ae01.alicdn.com/kf/example.jpg'
+    const image = `https://${host}/kf/example.jpg`
     const campaign = fixture.campaign!
     const html = renderDealsPage('en', { ...fixture, campaign: { ...campaign, content: {
       ...campaign.content, products: [{ ...campaign.content.products[0], image }],
     } } })
     expect(html).toContain(`<img src="${image}"`)
     const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')
-    expect(headers).toMatch(/img-src 'self' data: https:\/\/ae01\.alicdn\.com;/)
+    expect(headers).toContain("img-src 'self' data: https://ae01.alicdn.com https://ae-pic-a1.aliexpress-media.com;")
     expect(headers).not.toMatch(/img-src[^;]*\*/)
   })
   it('shows a localized safe empty state on Deals when a LIVE campaign has no ready products', () => {

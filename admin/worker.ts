@@ -222,7 +222,7 @@ export function createAdminApp(
   const app: AdminApp = new Hono()
   app.use('*', async (c, next) => {
     await next()
-    c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cash-ly.com https://ae01.alicdn.com data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://cash-ly.com`)
+    c.header('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://cash-ly.com https://ae01.alicdn.com https://ae-pic-a1.aliexpress-media.com data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://cash-ly.com`)
     c.header('X-Content-Type-Options', 'nosniff')
     c.header('Referrer-Policy', 'no-referrer')
     c.header('X-Frame-Options', 'DENY')

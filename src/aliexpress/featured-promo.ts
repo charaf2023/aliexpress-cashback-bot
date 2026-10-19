@@ -1,5 +1,6 @@
 import { AliExpressClientError, callAliExpress, type AliExpressBusinessParameters, type AliExpressEnv } from './client'
 import { preserveCashlyAliExpressDestination } from './url'
+import { approvedPromotionProviderImage as approvedProviderImage } from '../promotions/provider-image'
 
 export const FEATURED_PROMO_METHOD = 'aliexpress.affiliate.featuredpromo.products.get'
 export const FEATURED_PROMO_INFO_METHOD = 'aliexpress.affiliate.featuredpromo.get'
@@ -249,14 +250,6 @@ function extractApiProducts(data: unknown): ApiProduct[] {
   return Array.isArray(raw) ? raw.map(asObject).filter((item): item is ApiProduct => item !== null) : asObject(raw) ? [asObject(raw)!] : []
 }
 
-function approvedProviderImage(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length > 2048) return null
-  try {
-    const url = new URL(value)
-    return url.protocol === 'https:' && url.hostname === 'ae01.alicdn.com' && !url.port && !url.username && !url.password ? value : null
-  } catch { return null }
-}
-
 function firstApprovedProviderImage(raw: ApiProduct): string | null {
   const main = approvedProviderImage(raw.product_main_image_url)
   if (main) return main
@@ -341,7 +334,7 @@ export async function fetchFeaturedPromoProducts(
           mainImageLocation: providerImageLocation(product.product_main_image_url),
           smallImageCount: smallProviderImages(product).length,
           ...smallImageLocationSummary(smallProviderImages(product)),
-          selectedApprovedImageUrl: normalized.image,
+          selectedApprovedImageUrl: normalized.image?.split(/[?#]/, 1)[0] ?? null,
         })
       }
     })

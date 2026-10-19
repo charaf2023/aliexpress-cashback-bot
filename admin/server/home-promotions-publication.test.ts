@@ -205,7 +205,7 @@ describe('Home Promotions publication validation', () => {
     const manual = product('owner-watch', { source: 'manual', image: manualImage })
     state.campaign = stored({ content: { ...content(), products: [manual, existingAuto] } })
     const incoming = {
-      providerProductId: '1234567890', title: 'Provider watch', image: 'https://ae01.alicdn.com/kf/new.jpg',
+      providerProductId: '1234567890', title: 'Provider watch', image: 'https://ae-pic-a1.aliexpress-media.com/kf/new.jpg',
       salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90',
       destinationUrl: 'https://s.click.aliexpress.com/e/_abc', rating: null, volume: null,
       categoryId: null, couponCode: null, promotionName: '11.11', providerRank: 1,
@@ -219,7 +219,7 @@ describe('Home Promotions publication validation', () => {
     expect(savedProducts.find((item: { id: string }) => item.id === 'ae-1234567890').image).toBe(incoming.image)
   })
 
-  it('persists a provider image when re-importing an existing image-less auto product', async () => {
+  it.each(['ae01.alicdn.com', 'ae-pic-a1.aliexpress-media.com'])('persists and reads back %s on re-import of an image-less auto product', async host => {
     const existing = product('ae-1234567890', {
       image: null, source: 'aliexpress_auto', providerProductId: '1234567890',
       title: { en: 'Provider watch', ar: 'Provider watch', fr: 'Provider watch' },
@@ -230,7 +230,7 @@ describe('Home Promotions publication validation', () => {
       categoryKeys: [], coupons: [], published: true,
     })
     state.campaign = stored({ content: { ...content(), products: [existing] } })
-    const image = 'https://ae01.alicdn.com/kf/example.jpg'
+    const image = `https://${host}/kf/example.jpg?width=800&token=exact%2Bvalue`
     const incoming = {
       providerProductId: '1234567890', title: 'Provider watch', image,
       salePrice: '9.90', priceCurrency: 'USD', originalPriceUsd: '19.90',
@@ -249,6 +249,7 @@ describe('Home Promotions publication validation', () => {
     const readback = await listHomePromotions({ DATABASE_URL: 'unused' })
     const savedProduct = readback.campaigns[0].content.products[0]
     expect(savedProduct.image).toBe(image)
+    expect(readback.campaigns[0].readiness.blockers).toEqual([])
     expect(promotionProductReadinessIssues(savedProduct)).toEqual([])
     expect(activePromotionContent(readback.campaigns[0].content, '2026-11-11T12:00:00.000Z').products[0]?.image).toBe(image)
   })

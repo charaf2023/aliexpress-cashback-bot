@@ -1,4 +1,5 @@
 import { isCashlyAliExpressDestination, preserveCashlyAliExpressDestination } from '../aliexpress/url'
+import { approvedPromotionProviderImage } from './provider-image'
 
 export type PromoLocale = 'ar' | 'en' | 'fr'
 export type LocalizedPromoText = Record<PromoLocale, string>
@@ -138,14 +139,7 @@ export function firstPartyPromoImage(value: unknown): string | null | undefined 
   const builtIn = /^\/assets\/[A-Za-z0-9_./-]+\.(?:png|webp|svg)$/.test(value)
     && value.length <= 200 && !value.includes('..') && !value.includes('//')
   const uploaded = /^\/media\/promotions\/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.(?:jpg|png|webp)$/.test(value)
-  let approvedProviderImage = false
-  if (/^https:\/\//i.test(value)) {
-    try {
-      const parsed = new URL(value)
-      approvedProviderImage = parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'ae01.alicdn.com'
-        && !parsed.username && !parsed.password && !parsed.port && value.length <= 2048
-    } catch { /* invalid provider URL */ }
-  }
+  const approvedProviderImage = approvedPromotionProviderImage(value) !== null
   if (!builtIn && !uploaded && !approvedProviderImage) return undefined
   return value
 }

@@ -87,6 +87,7 @@ describe('Admin Home Promotions authorization', () => {
     const result = await owner.request(url, { headers }, env)
     expect(result.status).toBe(200)
     expect(result.headers.get('cache-control')).toBe('private, no-store')
+    expect(result.headers.get('content-security-policy')).toContain("img-src 'self' https://cash-ly.com https://ae01.alicdn.com https://ae-pic-a1.aliexpress-media.com data:;")
     expect(await result.json()).toMatchObject({ adminPreview: { campaignId: 1, state: 'DRAFT' }, campaign: { content: { products: [] } } })
     for (const role of ['finance','operations','support','read_only'] as const) {
       expect((await appFor(role).request(url, { headers }, env)).status).toBe(403)
