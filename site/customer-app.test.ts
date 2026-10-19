@@ -35,6 +35,31 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).not.toContain('userId')
   })
 
+  it('places the shared static How to Cashly journey directly under the signed-in hero', () => {
+    const html = renderCustomerAppPage('/app', 'en', { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
+    expect(html.indexOf('promo-home-hero')).toBeLessThan(html.indexOf('class="how-cashly"'))
+    expect(html).toContain('Your account is ready')
+    expect(html).toContain('href="/app/deals"')
+    expect(html.match(/class="how-cashly-card how-cashly-card--/g)).toHaveLength(5)
+    expect(html).not.toContain('data-deal-item')
+    expect(html).not.toContain('promo-product-image')
+  })
+
+  it('starts the desktop sidebar expanded by default, keeps a local preference, and exposes a directional accessible toggle', () => {
+    const html = renderCustomerAppPage('/app', 'ar', { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
+    expect(html).toContain('data-customer-sidebar-toggle aria-expanded="false" aria-controls="customer-sidebar-navigation"')
+    expect(html).toContain('customer-sidebar-chevron')
+    const source = readFileSync('site/src/customer-app.ts', 'utf8')
+    expect(source).toContain("window.matchMedia('(min-width: 901px)').matches")
+    expect(source).toContain("window.matchMedia('(min-width: 821px)').matches")
+    expect(source).toContain("window.localStorage.getItem('cashly.sidebar.expanded')")
+    expect(source).toContain("window.localStorage.setItem('cashly.sidebar.expanded', String(expanded))")
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(css).toContain('[dir="rtl"] .customer-sidebar-toggle[aria-expanded="true"] .customer-sidebar-chevron{transform:rotate(180deg)}')
+    expect(css).toContain('@media(min-width:821px) and (max-width:900px)')
+    expect(css).toContain('@media(max-width:820px){.customer-layout{transition:none}.customer-sidebar-toggle{display:none}}')
+  })
+
   it('renders complete Arabic, English and French portal translations', () => {
     expect(customerAppTranslationsComplete()).toBe(true)
     expect(renderCustomerLogin('ar', true)).toContain('المتابعة عبر Google')

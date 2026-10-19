@@ -77,10 +77,32 @@ describe('signed-in promotional Home', () => {
     const html = renderDealsPage('en', { ...fixture, campaign: { ...campaign, content: {
       ...campaign.content, products: [{ ...campaign.content.products[0], image }],
     } } })
-    expect(html).toContain(`<img src="${image}"`)
+    expect(html).toContain(`<img data-promo-image src="${image}"`)
     const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')
     expect(headers).toContain("img-src 'self' data: https://ae01.alicdn.com https://ae-pic-a1.aliexpress-media.com;")
     expect(headers).not.toMatch(/img-src[^;]*\*/)
+  })
+  it('uses a rounded square clipped image frame and an in-frame safe fallback for marketplace products', () => {
+    const fixture = promotionPreviewData('/app/deals') as Parameters<typeof renderDealsPage>[1]
+    const campaign = fixture.campaign!
+    const html = renderDealsPage('en', { ...fixture, campaign: { ...campaign, content: {
+      ...campaign.content, products: [
+        { ...campaign.content.products[0], image: '/assets/manual-product.webp' },
+        { ...campaign.content.products[1], image: 'https://ae-pic-a1.aliexpress-media.com/kf/provider.jpg' },
+        { ...campaign.content.products[2], image: 'https://ae01.alicdn.com/kf/provider.jpg' },
+        { ...campaign.content.products[3], image: null },
+      ],
+    } } })
+    expect(html).toContain('class="promo-product-image"')
+    expect(html).toContain('data-promo-image src="/assets/manual-product.webp"')
+    expect(html).toContain('data-promo-image src="https://ae-pic-a1.aliexpress-media.com/kf/provider.jpg"')
+    expect(html).toContain('data-promo-image src="https://ae01.alicdn.com/kf/provider.jpg"')
+    expect(html).toContain('class="promo-image-fallback" aria-hidden="true">✦</span>')
+    expect(html.match(/loading="lazy" decoding="async" width="320" height="320"/g)).toHaveLength(3)
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(css).toContain('overflow:hidden;border:1px solid #37d9f270;border-radius:17px')
+    expect(css).toContain('aspect-ratio:1/1;object-fit:cover')
+    expect(css).toContain('scale(1.035)')
   })
   it('shows a localized safe empty state on Deals when a LIVE campaign has no ready products', () => {
     const fixture = promotionPreviewData('/app/deals') as Parameters<typeof renderDealsPage>[1]

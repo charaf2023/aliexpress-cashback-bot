@@ -16,6 +16,7 @@ import type {
   CustomerWithdrawalStatus,
 } from './customer-app-types'
 import { normalizePublicLocale, type PublicLocale } from './i18n'
+import { renderHowToCashly } from './how-to-cashly'
 import {
   DESTINATION_COUNTRIES,
   destinationCountryFlag,
@@ -130,7 +131,7 @@ function shell(locale: PublicLocale, route: CustomerAppRoute, content: string, p
       <div class="customer-topbar-actions">${notificationBell(locale, route, unreadCount)}${customerLanguageControl(locale)}<button class="customer-logout customer-button customer-button--ghost" type="button" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></div>
     </header>
     <div class="customer-layout" data-customer-layout>
-      <aside class="customer-sidebar" aria-label="${escapeHtml(appText(locale, 'appName'))}"><button class="customer-sidebar-toggle" type="button" data-customer-sidebar-toggle aria-expanded="false" aria-label="${escapeHtml(appText(locale, 'expandNavigation'))}" title="${escapeHtml(appText(locale, 'expandNavigation'))}">${icon('menu')}</button><nav>${nav}</nav><div class="customer-sidebar-glow" aria-hidden="true"></div></aside>
+      <aside class="customer-sidebar" aria-label="${escapeHtml(appText(locale, 'appName'))}"><button class="customer-sidebar-toggle" type="button" data-customer-sidebar-toggle aria-expanded="false" aria-controls="customer-sidebar-navigation" aria-label="${escapeHtml(appText(locale, 'expandNavigation'))}" title="${escapeHtml(appText(locale, 'expandNavigation'))}"><svg class="customer-sidebar-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 5-7 7 7 7"/></svg></button><nav id="customer-sidebar-navigation">${nav}</nav><div class="customer-sidebar-glow" aria-hidden="true"></div></aside>
       <button class="customer-mobile-nav-backdrop" type="button" data-customer-mobile-close aria-label="${escapeHtml(appText(locale, 'closeMenu'))}" hidden></button>
       <nav class="customer-mobile-nav" id="customer-mobile-nav" data-customer-mobile-nav aria-label="${escapeHtml(appText(locale, 'appName'))}" hidden><button type="button" class="customer-mobile-nav-close" data-customer-mobile-close aria-label="${escapeHtml(appText(locale, 'closeMenu'))}">×</button>${nav}<button type="button" class="customer-nav-link customer-nav-logout" data-customer-logout>${icon('logout')}<span>${appText(locale, 'logout')}</span></button></nav>
       <main id="customer-content" class="customer-content" tabindex="-1">${content}</main>
@@ -363,7 +364,7 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
 }
 
 function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown): string {
-  if (route === '/app') return renderPromotionHeroHome(locale, data as HomePromotionHeroResponse)
+  if (route === '/app') return `${renderPromotionHeroHome(locale, data as HomePromotionHeroResponse)}${renderHowToCashly(locale, true)}`
   if (route === '/app/deals') return renderDealsPage(locale, data as HomePromotionsResponse)
   if (route === '/app/balance') return renderDashboard(locale, data as CustomerDashboardResponse)
   if (route === '/app/shop') return renderShop(locale)
@@ -553,9 +554,11 @@ export async function submitCustomerShopLink(input: {
 }
 
 let stopCustomerSupportPolling: (() => void) | null = null
+let stopCustomerSidebarMediaListener: (() => void) | null = null
 
 function installCustomerInteractions(root: HTMLElement, rerender: () => void, locale: PublicLocale = 'ar', preview = false, replacementPreview = false): void {
   stopCustomerSupportPolling?.(); stopCustomerSupportPolling = null
+  stopCustomerSidebarMediaListener?.(); stopCustomerSidebarMediaListener = null
   if (preview) {
     root.querySelectorAll<HTMLAnchorElement>('a[href^="/app"]').forEach((link) => {
       const url = new URL(link.href)
@@ -566,8 +569,20 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
   }
   const layout = root.querySelector<HTMLElement>('[data-customer-layout]')
   const sidebarToggle = root.querySelector<HTMLButtonElement>('[data-customer-sidebar-toggle]')
-  let expanded = false
-  try { expanded = window.localStorage.getItem('cashly.sidebar.expanded') === 'true' } catch { /* private mode */ }
+  root.querySelectorAll<HTMLImageElement>('[data-promo-image]').forEach((image) => {
+    image.addEventListener('error', () => {
+      image.hidden = true
+      const fallback = image.parentElement?.querySelector<HTMLElement>('.promo-image-fallback')
+      if (fallback) fallback.hidden = false
+    }, { once: true })
+  })
+  const wideScreen = window.matchMedia('(min-width: 901px)').matches
+  const sidebarCanExpand = window.matchMedia('(min-width: 821px)').matches
+  let expanded = wideScreen
+  try {
+    const preference = window.localStorage.getItem('cashly.sidebar.expanded')
+    if (sidebarCanExpand && preference !== null) expanded = preference === 'true'
+  } catch { /* private mode */ }
   const applySidebar = () => {
     layout?.classList.toggle('is-expanded', expanded)
     sidebarToggle?.setAttribute('aria-expanded', String(expanded))
@@ -576,6 +591,20 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
     sidebarToggle?.setAttribute('title', label)
   }
   applySidebar()
+  const desktopSidebar = window.matchMedia('(min-width: 901px)')
+  const sidebarBreakpoint = window.matchMedia('(min-width: 821px)')
+  const syncSidebarToViewport = () => {
+    let preference: string | null = null
+    try { preference = window.localStorage.getItem('cashly.sidebar.expanded') } catch { /* private mode */ }
+    expanded = sidebarBreakpoint.matches && (preference === null ? desktopSidebar.matches : preference === 'true')
+    applySidebar()
+  }
+  sidebarBreakpoint.addEventListener('change', syncSidebarToViewport)
+  desktopSidebar.addEventListener('change', syncSidebarToViewport)
+  stopCustomerSidebarMediaListener = () => {
+    sidebarBreakpoint.removeEventListener('change', syncSidebarToViewport)
+    desktopSidebar.removeEventListener('change', syncSidebarToViewport)
+  }
   sidebarToggle?.addEventListener('click', () => {
     expanded = !expanded; applySidebar()
     try { window.localStorage.setItem('cashly.sidebar.expanded', String(expanded)) } catch { /* private mode */ }

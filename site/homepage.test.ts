@@ -50,10 +50,10 @@ describe('Cashly public homepage', () => {
     expect(html.match(/class="button button-primary" href="\/app\/"/g)).toHaveLength(2)
     expect(html).toContain('class="button button-secondary" href="#how"')
     expect(html).toContain(`<span>${learnLabel}</span>`)
-    expect(html).toContain('<section class="section" id="how">')
+    expect(html).toContain('<section class="how-cashly" id="how"')
   })
 
-  it('renders the approved Arabic, English, and French hero and seven-step customer flow', () => {
+  it('renders the approved Arabic, English, and French hero and shared five-step journey', () => {
     expect(translations.ar).toMatchObject({
       eyebrow: 'تسوّق واربح كاش باك. تسوّق بذكاء!',
       heroTitle: 'استرجع جزءاً من أموالك',
@@ -69,8 +69,9 @@ describe('Cashly public homepage', () => {
     })
     for (const locale of ['ar', 'en', 'fr'] as const) {
       const html = renderHomepage(locale)
-      expect(html.match(/class="glass-card step-card reveal"/g)).toHaveLength(7)
-      expect(html).not.toContain('cashly-flow-arrow')
+      expect(html.match(/class="how-cashly-card how-cashly-card--/g)).toHaveLength(5)
+      expect(html).toContain('how-cashly-connector-line')
+      expect(html).toContain(translations[locale].journeyCtaButton)
       expect(html).toContain('AliExpress')
       expect(html).not.toContain('tracking-warning')
       expect(html).not.toContain('⚠️')

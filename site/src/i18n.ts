@@ -34,6 +34,29 @@ const ar = {
   howKicker: 'سبع خطوات واضحة',
   howTitle: 'كيف يعمل Cashly؟',
   howLead: 'رحلة بسيطة من التسوق إلى السحب، مع معلومات واضحة في كل مرحلة.',
+  journeyKicker: 'رحلتك مع Cashly',
+  journeyTitle: 'كيف تربح مع Cashly؟',
+  journeySubtitle: 'من التسوق إلى السحب',
+  journeyLead: 'تسوّق من AliExpress عبر Cashly واسترجع جزءًا من قيمة مشترياتك.',
+  journeyAccountTitle: 'سجّل دخولك',
+  journeyAccountBody: 'أنشئ حسابك في Cashly أو سجّل دخولك لبدء رحلتك.',
+  journeyAccountReadyTitle: 'حسابك جاهز',
+  journeyAccountReadyBody: 'حسابك في Cashly جاهز — ابدأ باكتشاف العروض المناسبة لك.',
+  journeyStepTwoTitle: 'تسوّق من AliExpress',
+  journeyStepTwoBody: 'تصفّح العروض واختر المنتج الذي يناسبك.',
+  journeyStepThreeTitle: 'أكمل عملية الشراء',
+  journeyStepThreeBody: 'انتقل إلى AliExpress عبر الرابط وأكمل شراءك كالمعتاد.',
+  journeyStepFourTitle: 'تابع طلبك والكاش باك',
+  journeyStepFourBody: 'بعد تأكيد طلبك يظهر الكاش باك ويتدرج حسب حالة الطلب. أضف طلبك إلى Cashly: افتح AliExpress ← طلباتي. ابحث عن طلبك وانسخ رقم المرجع، ثم ارجع إلى حسابك في Cashly والصقه في إضافة طلب. إذا كان الطلب مؤهلاً، يواصل الكاش باك التقدّم عبر مراحله.',
+  journeyStepFiveTitle: 'اسحب أرباحك',
+  journeyStepFiveBody: 'عندما يصبح الكاش باك متاحًا، يمكنك طلب السحب عبر الطرق المتاحة.',
+  journeyEstimated: 'تقديري',
+  journeyConfirmed: 'مؤكد · غير متاح للسحب',
+  journeyAvailable: 'متاح',
+  journeyCtaKicker: 'خطوتك التالية تبدأ هنا',
+  journeyCtaTitle: 'تسوّق، تتبّع، واسحب كاش باك',
+  journeyCtaBody: 'اكتشف العروض وابدأ رحلتك مع Cashly.',
+  journeyCtaButton: 'استكشف العروض',
   howOneTitle: 'تسوّق عبر Cashly',
   howOneBody: 'ابدأ من Cashly واستخدم رابط AliExpress المتتبّع قبل إتمام طلبك.',
   howTwoTitle: 'اجمع الكاش باك',
@@ -103,6 +126,7 @@ export type TranslationKey = keyof typeof ar
 type TranslationTable = Record<TranslationKey, string>
 
 const en: TranslationTable = {
+  ...ar,
   heroTitleLead: 'Shopping that',
   heroTitleAccent: 'gives back.',
   previewAdded: 'Cashback added',
@@ -111,6 +135,7 @@ const en: TranslationTable = {
 }
 
 const fr: TranslationTable = {
+  ...ar,
   heroTitleLead: 'Vos achats vous',
   heroTitleAccent: 'récompensent.',
   previewAdded: 'Cashback ajouté',
@@ -129,6 +154,10 @@ const approvedHomepageCopy: Record<PublicLocale, Partial<TranslationTable>> = {
     howKicker: 'سبع خطوات واضحة',
   },
   en: {
+    journeyKicker: 'Your Cashly journey', journeyTitle: 'How does Cashly work?', journeySubtitle: 'From shopping to withdrawal', journeyLead: 'Shop on AliExpress through Cashly and get part of your purchase back.',
+    journeyAccountTitle: 'Sign in to Cashly', journeyAccountBody: 'Create your Cashly account or sign in to begin your journey.', journeyAccountReadyTitle: 'Your account is ready', journeyAccountReadyBody: 'Your Cashly account is ready — start exploring deals picked for you.',
+    journeyStepTwoTitle: 'Shop on AliExpress', journeyStepTwoBody: 'Browse the deals and choose a product that suits you.', journeyStepThreeTitle: 'Complete your purchase', journeyStepThreeBody: 'Continue to AliExpress through the link and check out as usual.', journeyStepFourTitle: 'Track your order and cashback', journeyStepFourBody: 'Once your order is confirmed, cashback appears. If eligible, your cashback continues through its stages. Add your order to Cashly: Open AliExpress → My Orders. Find your order and copy its Ref. Number. Then return to your Cashly account and paste it into Add Order.', journeyStepFiveTitle: 'Withdraw your earnings', journeyStepFiveBody: 'When cashback becomes available, request a withdrawal using an available method.',
+    journeyEstimated: 'Estimated', journeyConfirmed: 'Confirmed · not withdrawable', journeyAvailable: 'Available', journeyCtaKicker: 'Your next step starts here', journeyCtaTitle: 'Shop, track, and withdraw cashback', journeyCtaBody: 'Explore deals and begin your Cashly journey.', journeyCtaButton: 'Discover deals',
     heroTitle: 'Buy and earn cashback. Shop smarter!',
     heroTitleLead: 'Buy and earn cashback.',
     heroTitleAccent: 'Shop smarter!',
@@ -147,6 +176,10 @@ const approvedHomepageCopy: Record<PublicLocale, Partial<TranslationTable>> = {
     finalLead: 'Start your Cashly journey on Web or Telegram.',
   },
   fr: {
+    journeyKicker: 'Votre parcours avec Cashly', journeyTitle: 'Comment fonctionne Cashly ?', journeySubtitle: 'De l’achat au retrait', journeyLead: 'Achetez sur AliExpress via Cashly et récupérez une partie de vos achats.',
+    journeyAccountTitle: 'Connectez-vous', journeyAccountBody: 'Créez votre compte Cashly ou connectez-vous pour commencer.', journeyAccountReadyTitle: 'Votre compte est prêt', journeyAccountReadyBody: 'Votre compte Cashly est prêt — découvrez les offres qui vous correspondent.',
+    journeyStepTwoTitle: 'Achetez sur AliExpress', journeyStepTwoBody: 'Parcourez les offres et choisissez le produit qui vous convient.', journeyStepThreeTitle: 'Finalisez votre achat', journeyStepThreeBody: 'Continuez vers AliExpress via le lien et payez comme d’habitude.', journeyStepFourTitle: 'Suivez votre commande et votre cashback', journeyStepFourBody: 'Après confirmation de la commande, le cashback apparaît et progresse selon son statut. Ajoutez votre commande à Cashly : Ouvrez AliExpress → Mes commandes. Trouvez votre commande et copiez son numéro de référence, puis revenez sur votre compte Cashly et collez-le dans Ajouter une commande.', journeyStepFiveTitle: 'Retirez vos gains', journeyStepFiveBody: 'Lorsque le cashback devient disponible, demandez un retrait via les moyens proposés.',
+    journeyEstimated: 'Estimé', journeyConfirmed: 'Confirmé · non retirable', journeyAvailable: 'Disponible', journeyCtaKicker: 'La suite commence ici', journeyCtaTitle: 'Achetez, suivez et retirez votre cashback', journeyCtaBody: 'Découvrez les offres et commencez votre parcours avec Cashly.', journeyCtaButton: 'Découvrir les offres',
     heroTitle: 'Achetez et gagnez du cashback. Achetez plus malin !',
     heroTitleLead: 'Achetez et gagnez du cashback.',
     heroTitleAccent: 'Achetez plus malin !',
