@@ -31,12 +31,39 @@ describe('AliExpress Featured Promo fetch', () => {
     expect(call).toHaveBeenCalledWith('aliexpress.affiliate.featuredpromo.products.get', expect.objectContaining({ page_no: 1, page_size: 50, target_currency: 'USD', tracking_id: 'track', category_id: '12', promotion_name: '11.11' }), expect.anything(), { retryTransientRead: true })
     expect(result.items[0]).toMatchObject({ destinationUrl: 'https://s.click.aliexpress.com/e/_abc?aff=x%2By', image: 'https://ae01.alicdn.com/kf/watch.jpg', salePrice: '9.90', priceCurrency: 'USD', providerProductId: '1234567890' })
     expect(result.imageDiagnostics).toEqual([
-      { providerProductId: '1234567890', mainImagePresent: true, smallImageCount: 0, selectedApprovedImageUrl: 'https://ae01.alicdn.com/kf/watch.jpg' },
-      { providerProductId: '1234567891', mainImagePresent: false, smallImageCount: 0, selectedApprovedImageUrl: null },
+      { providerProductId: '1234567890', mainImagePresent: true, mainImageLocation: { scheme: 'https', hostname: 'ae01.alicdn.com' }, smallImageCount: 0, smallImageSchemes: [], smallImageHostCounts: [], selectedApprovedImageUrl: 'https://ae01.alicdn.com/kf/watch.jpg' },
+      { providerProductId: '1234567891', mainImagePresent: false, mainImageLocation: { scheme: 'missing', hostname: null }, smallImageCount: 0, smallImageSchemes: [], smallImageHostCounts: [], selectedApprovedImageUrl: null },
     ])
     expect(result.items[1]?.destinationUrl).toBe('https://www.aliexpress.com/item/1234567891.html')
     expect(parseFeaturedPromoItems(result.items)).toEqual(result.items)
     expect(parseFeaturedPromoItems([{ ...result.items[0], image: 'https://evil.example/x.png' }])).toBeNull()
+  })
+
+  it('reports only safe scheme and hostname diagnostics for rejected provider formats', async () => {
+    call.mockResolvedValue({ httpStatus: 200, data: {
+      aliexpress_affiliate_featuredpromo_products_get_response: { resp_result: { resp_code: 200, result: { products: { product: [{
+        product_id: '1005005961780007', product_title: 'Provider item', target_sale_price: '9.90',
+        product_detail_url: 'https://www.aliexpress.com/item/1005005961780007.html',
+        product_main_image_url: '//ae01.alicdn.com/kf/main.jpg?private=do-not-log',
+        product_small_image_urls: { string: [
+          'https://cdn.example.invalid/a.jpg?secret=do-not-log',
+          '//ae01.alicdn.com/kf/b.jpg?secret=do-not-log',
+          'javascript:alert(1)',
+        ] },
+      }] } } } },
+    } })
+    const result = await fetchFeaturedPromoProducts({ ...parseFeaturedPromoInput(input)!, pageCount: 1 }, {})
+    expect(result.items[0]?.image).toBeNull()
+    expect(result.imageDiagnostics[0]).toMatchObject({
+      mainImageLocation: { scheme: 'protocol-relative', hostname: 'ae01.alicdn.com' },
+      smallImageSchemes: ['https', 'javascript', 'protocol-relative'],
+      smallImageHostCounts: [
+        { hostname: 'ae01.alicdn.com', count: 1 },
+        { hostname: 'cdn.example.invalid', count: 1 },
+      ],
+    })
+    expect(JSON.stringify(result.imageDiagnostics)).not.toContain('do-not-log')
+    expect(JSON.stringify(result.imageDiagnostics)).not.toContain('/kf/')
   })
 
   it('uses the first approved small image only when the main provider image is absent or invalid', async () => {

@@ -62,7 +62,10 @@ export function parseFeaturedPromoItems(value: unknown): FeaturedPromoItem[] | n
 export type FeaturedPromoImageDiagnostic = {
   providerProductId: string
   mainImagePresent: boolean
+  mainImageLocation: { scheme: string; hostname: string | null }
   smallImageCount: number
+  smallImageSchemes: string[]
+  smallImageHostCounts: { hostname: string; count: number }[]
   selectedApprovedImageUrl: string | null
 }
 export type FeaturedPromoFetchResult = { items: FeaturedPromoItem[]; pagesFetched: number; imageDiagnostics: FeaturedPromoImageDiagnostic[] }
@@ -270,6 +273,37 @@ function smallProviderImages(raw: ApiProduct): unknown[] {
   return Array.isArray(values) ? values : values === undefined || values === null ? [] : [values]
 }
 
+// Diagnostics intentionally omit image paths, query strings and raw URLs.
+// Discovery of a hostname does not itself approve that image source.
+function providerImageLocation(value: unknown): { scheme: string; hostname: string | null } {
+  if (typeof value !== 'string' || !value.trim()) return { scheme: 'missing', hostname: null }
+  const candidate = value.trim()
+  const protocolRelative = candidate.startsWith('//')
+  try {
+    const url = new URL(protocolRelative ? `https:${candidate}` : candidate)
+    return {
+      scheme: protocolRelative ? 'protocol-relative' : url.protocol.slice(0, -1).toLowerCase(),
+      hostname: url.hostname.toLowerCase() || null,
+    }
+  } catch {
+    return { scheme: 'malformed', hostname: null }
+  }
+}
+
+function smallImageLocationSummary(values: unknown[]): Pick<FeaturedPromoImageDiagnostic, 'smallImageSchemes' | 'smallImageHostCounts'> {
+  const schemes = new Set<string>()
+  const hosts = new Map<string, number>()
+  for (const value of values) {
+    const location = providerImageLocation(value)
+    schemes.add(location.scheme)
+    if (location.hostname) hosts.set(location.hostname, (hosts.get(location.hostname) ?? 0) + 1)
+  }
+  return {
+    smallImageSchemes: [...schemes].sort(),
+    smallImageHostCounts: [...hosts].sort(([a], [b]) => a.localeCompare(b)).map(([hostname, count]) => ({ hostname, count })),
+  }
+}
+
 function normalizeApiProduct(raw: ApiProduct, promotionName: string, rank: number, currency: string): FeaturedPromoItem | null {
   const providerProductId = text(raw.product_id)
   const title = text(raw.product_title)
@@ -304,7 +338,9 @@ export async function fetchFeaturedPromoProducts(
         imageDiagnostics.push({
           providerProductId: normalized.providerProductId,
           mainImagePresent: typeof product.product_main_image_url === 'string' && product.product_main_image_url.trim().length > 0,
+          mainImageLocation: providerImageLocation(product.product_main_image_url),
           smallImageCount: smallProviderImages(product).length,
+          ...smallImageLocationSummary(smallProviderImages(product)),
           selectedApprovedImageUrl: normalized.image,
         })
       }
