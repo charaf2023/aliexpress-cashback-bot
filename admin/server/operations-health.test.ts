@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { deriveOperationsHealth, type OperationsFacts } from './operations-health'
+import { EXCEPTION_THRESHOLDS } from './exception-thresholds'
 
 const now=Date.parse('2026-10-01T12:00:00.000Z')
 const facts:OperationsFacts={
@@ -22,6 +23,26 @@ describe('operations health rules',()=>{
   it('marks missing or overdue schedules critical',()=>{
     const stale={...facts,jobs:facts.jobs.filter(job=>job.jobType!=='payment_discovery')}
     expect(deriveOperationsHealth(stale,now).health.scheduledJobs).toBe('critical')
+  })
+  it.each([
+    {jobType:'payment_discovery',normalMinutes:30,warningMinutes:35,criticalMinutes:45},
+    {jobType:'lifecycle',normalMinutes:180,warningMinutes:195,criticalMinutes:240},
+    {jobType:'invalid',normalMinutes:1440,warningMinutes:1500,criticalMinutes:1620},
+  ])('keeps $jobType healthy between runs and surfaces missed runs',({jobType,normalMinutes,warningMinutes,criticalMinutes})=>{
+    const key=jobType as keyof typeof EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds
+    expect(EXCEPTION_THRESHOLDS.scheduledJobWarningWindowSeconds[key]).toBe(warningMinutes*60)
+    expect(EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds[key]).toBe(criticalMinutes*60)
+    const statusAt=(ageMinutes:number)=>{
+      const timestamp=new Date(now-ageMinutes*60_000).toISOString()
+      const jobs=facts.jobs.map(job=>job.jobType===jobType
+        ? {...job,completedAt:timestamp,lastSuccessAt:timestamp} : job)
+      return deriveOperationsHealth({...facts,jobs},now).jobs.find(job=>job.jobType===jobType)?.status
+    }
+    expect(statusAt(normalMinutes)).toBe('healthy')
+    expect(statusAt(warningMinutes)).toBe('healthy')
+    expect(statusAt(warningMinutes+1)).toBe('warning')
+    expect(statusAt(criticalMinutes)).toBe('warning')
+    expect(statusAt(criticalMinutes+1)).toBe('critical')
   })
   it('warns on repeated job/provider issues, notification backlog, stale draft, stuck withdrawal and old conflict',()=>{
     const stressed:OperationsFacts={...facts,recentJobFailures:3,providerStaleOrders:1,

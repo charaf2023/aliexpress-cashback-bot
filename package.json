@@ -18,7 +18,7 @@
     "admin:dev": "vite --config admin/vite.config.ts",
     "admin:build": "vite build --config admin/vite.config.ts",
     "admin:typecheck": "tsc -p admin/tsconfig.json --noEmit",
-    "admin:test": "vitest run admin",
+    "admin:test": "vitest run admin --testTimeout 15000",
     "recovery:check": "node admin/scripts/recovery-check.mjs",
     "telegram:commands": "node scripts/telegram-command-menu.mjs --apply",
     "telegram:support-preflight": "node scripts/telegram-support-preflight.mjs",

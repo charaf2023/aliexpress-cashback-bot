@@ -65,16 +65,23 @@ describe('Cashly public information website', () => {
     }
   })
 
-  it('presents Web and Telegram as two interfaces for the same Cashly platform', () => {
+  it('keeps Web customer features while directing support to Telegram in every locale', () => {
     const ar = publicContent('ar').pages['/faq'].faq.map((item) => item.answer).join(' ')
     const en = publicContent('en').pages['/faq'].faq.map((item) => item.answer).join(' ')
     const fr = publicContent('fr').pages['/faq'].faq.map((item) => item.answer).join(' ')
     expect(ar).toContain('Cashly متاح عبر الموقع وTelegram')
     expect(en).toContain('Cashly is available on Web and Telegram')
     expect(fr).toContain('Cashly est disponible sur le Web et Telegram')
-    expect(ar).toContain('يمكنك استخدام حساب Cashly نفسه عبر الموقع وTelegram')
-    expect(en).toContain('Use the same Cashly account on Web and Telegram')
-    expect(fr).toContain('Utilisez le même compte Cashly sur le Web et Telegram')
+    expect(ar).toContain('يمكنك استخدام حساب Cashly عبر الموقع لمتابعة طلباتك')
+    expect(en).toContain('Use your Cashly account on the website to follow orders')
+    expect(fr).toContain('Utilisez votre compte Cashly sur le site pour suivre les commandes')
+    for (const locale of locales) {
+      const faq = publicContent(locale).pages['/faq']
+      const support = publicContent(locale).pages['/support']
+      expect(`${faq.lead} ${faq.faq?.at(-2)?.answer} ${support.lead} ${support.note}`).toMatch(/Telegram/)
+      expect(`${faq.lead} ${faq.faq?.at(-2)?.answer} ${support.lead} ${support.note}`).not.toMatch(/support on Web|Support on the Web|assistance sur le Web|assistance est disponible sur le Web|الدعم عبر الموقع|يتوفر الدعم عبر الموقع|choose the issue|sélectionnez le problème|حدّد نوع المشكلة/i)
+      expect(renderPublicPage(locale, '/support', '/support')).toContain(publicSiteConfig.links.bot)
+    }
     expect(`${ar}${en}${fr}`).not.toMatch(/future web portal|future connexion Web|واجهة العميل المتاحة حالياً/i)
   })
 

@@ -26,10 +26,12 @@ function jobHealth(jobType: string, completedAt: string | null | undefined, last
   if (lastStatus === 'skipped_disabled' || lastStatus === 'lease_busy') return 'healthy'
   if (!completedAt) return 'critical'
   const age = operationalAgeHours(completedAt, now)
-  const maximumHours = (EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds[jobType as keyof typeof EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds]??0) / 3_600
+  const scheduledType = jobType as keyof typeof EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds
+  const maximumHours = (EXCEPTION_THRESHOLDS.scheduledJobEvidenceWindowSeconds[scheduledType]??0) / 3_600
+  const warningHours = (EXCEPTION_THRESHOLDS.scheduledJobWarningWindowSeconds[scheduledType]??0) / 3_600
   if (age === null || age > maximumHours) return 'critical'
   const expectedDurationMs=jobType==='payment_discovery'?8*60_000:jobType==='lifecycle'?45*60_000:18*60*60_000
-  if (age > maximumHours * 0.75 || recentFailures > 0 || lastStatus==='failed' || durationMs>expectedDurationMs) return 'warning'
+  if (age > warningHours || recentFailures > 0 || lastStatus==='failed' || durationMs>expectedDurationMs) return 'warning'
   return 'healthy'
 }
 

@@ -22,8 +22,8 @@ describe('Phase 18 read-only safety',()=>{
   })
   it('keeps exactly the three existing cron expressions',()=>{
     const config=readFileSync(new URL('../../wrangler.jsonc',import.meta.url),'utf8')
-    expect(config).toContain('*/10 * * * *')
-    expect(config).toContain('7 * * * *')
+    expect(config).toContain('*/30 * * * *')
+    expect(config).toContain('7 */3 * * *')
     expect(config).toContain('23 3 * * *')
     expect((config.match(/"crons"/g)??[])).toHaveLength(1)
   })

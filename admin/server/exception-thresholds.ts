@@ -5,6 +5,15 @@ import {
 
 const HOUR = 60 * 60
 const DAY = 24 * HOUR
+const MINUTE = 60
+
+// A job may finish shortly after its next scheduled start. Warn after the
+// normal interval plus a small grace; treat a missed run as critical later.
+const SCHEDULED_JOB_INTERVAL_SECONDS = Object.freeze({
+  payment_discovery: 30 * MINUTE,
+  lifecycle: 3 * HOUR,
+  invalid: DAY,
+})
 
 export const EXCEPTION_THRESHOLDS = Object.freeze({
   claimUrgentAfterDeadlineSeconds: 2 * HOUR,
@@ -27,10 +36,15 @@ export const EXCEPTION_THRESHOLDS = Object.freeze({
   deliveryStaleLockSeconds: NOTIFICATION_STALE_LOCK_MINUTES * 60,
   notificationRetryCeiling: NOTIFICATION_AUTOMATIC_RETRY_CEILING,
   repeatedJobFailureCount: 3,
+  scheduledJobWarningWindowSeconds: Object.freeze({
+    payment_discovery: SCHEDULED_JOB_INTERVAL_SECONDS.payment_discovery + 5 * MINUTE,
+    lifecycle: SCHEDULED_JOB_INTERVAL_SECONDS.lifecycle + 15 * MINUTE,
+    invalid: SCHEDULED_JOB_INTERVAL_SECONDS.invalid + HOUR,
+  }),
   scheduledJobEvidenceWindowSeconds: Object.freeze({
-    payment_discovery: 15 * 60,
-    lifecycle: 2 * HOUR,
-    invalid: 26 * HOUR,
+    payment_discovery: SCHEDULED_JOB_INTERVAL_SECONDS.payment_discovery + 15 * MINUTE,
+    lifecycle: SCHEDULED_JOB_INTERVAL_SECONDS.lifecycle + HOUR,
+    invalid: SCHEDULED_JOB_INTERVAL_SECONDS.invalid + 3 * HOUR,
   }),
 })
 

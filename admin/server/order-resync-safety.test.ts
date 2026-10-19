@@ -11,7 +11,7 @@ describe('manual order resync safety contract',()=>{
   it('adds exactly one finance action route and leaves cron cadence unchanged',()=>{
     expect(worker.match(/app\.post\(['"]\/api\/admin\/actions\/orders\/:orderId\/resync/g)).toHaveLength(1)
     expect(source('admin/server/action-security.ts')).toContain("order_resync: ['finance']")
-    expect(source('wrangler.jsonc')).toContain('"crons": ["*/10 * * * *", "7 * * * *", "23 3 * * *"]')
+    expect(source('wrangler.jsonc')).toContain('"crons": ["*/30 * * * *", "7 */3 * * *", "23 3 * * *"]')
   })
 
   it('fetches AliExpress outside the completion transaction and reuses shared reconciliation',()=>{

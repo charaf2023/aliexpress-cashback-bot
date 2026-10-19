@@ -81,8 +81,8 @@ describe('financial reconciliation queue safety boundary',()=>{
   })
   it('attaches the metadata-only scan to the existing invalid schedule without adding a cron',()=>{
     expect(scheduled).toContain("scan_financial_reconciliation_findings('scheduled_invalid')")
-    expect(scheduled).toContain("export const PAYMENT_DISCOVERY_CRON = '*/10 * * * *'")
-    expect(scheduled).toContain("export const LIFECYCLE_SYNC_CRON = '7 * * * *'")
+    expect(scheduled).toContain("export const PAYMENT_DISCOVERY_CRON = '*/30 * * * *'")
+    expect(scheduled).toContain("export const LIFECYCLE_SYNC_CRON = '7 */3 * * *'")
     expect(scheduled).toContain("export const INVALID_RECONCILIATION_CRON = '23 3 * * *'")
     expect((scheduled.match(/export const .*_CRON =/g)||[])).toHaveLength(3)
   })
