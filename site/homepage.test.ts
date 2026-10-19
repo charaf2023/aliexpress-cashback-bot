@@ -174,6 +174,15 @@ describe('Cashly public homepage', () => {
     }
   })
 
+  it('frames the infographic in a static responsive Cashly neon panel', () => {
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(css).toContain('max-width:1440px;margin:clamp(28px,4vw,56px) auto;padding:0;overflow:hidden;border:1px solid transparent;border-radius:24px')
+    expect(css).toContain('linear-gradient(rgba(5,14,28,.94),rgba(5,14,28,.94)) padding-box,linear-gradient(135deg')
+    expect(css).toContain('.how-cashly-artwork picture{display:block;width:100%;overflow:hidden;border-radius:inherit')
+    expect(css).toMatch(/\.how-cashly-artwork img\{[^}]*height:auto/)
+    expect(css).not.toMatch(/how-cashly.*(?:animation|@keyframes)/)
+  })
+
   it('positions Web and Telegram as two interfaces for one Cashly platform', () => {
     const html = renderHomepage('en')
     expect(html).toContain('Cashly is available on Web and Telegram — two ways to access the same Cashly platform.')
