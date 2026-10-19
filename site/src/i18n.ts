@@ -209,6 +209,20 @@ export function normalizePublicLocale(value: string | null | undefined): PublicL
   return supportedLocales.includes(value as PublicLocale) ? value as PublicLocale : 'ar'
 }
 
+const localeStorageKey = 'cashly_public_locale'
+
+/** Presentation hint only; authenticated customer locale still comes from /api/me. */
+export function storedPublicLocale(): PublicLocale | null {
+  try {
+    const value = window.localStorage.getItem(localeStorageKey)
+    return supportedLocales.includes(value as PublicLocale) ? value as PublicLocale : null
+  } catch { return null }
+}
+
+export function persistPublicLocale(locale: PublicLocale): void {
+  try { window.localStorage.setItem(localeStorageKey, locale) } catch { /* Preference storage is optional. */ }
+}
+
 export function localeDirection(locale: PublicLocale): 'rtl' | 'ltr' {
   return locale === 'ar' ? 'rtl' : 'ltr'
 }

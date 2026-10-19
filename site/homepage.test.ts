@@ -93,7 +93,8 @@ describe('Cashly public homepage', () => {
     expect(html).toContain('aria-expanded="false"')
     expect(html).toContain('data-language')
     expect(html).toContain('aria-live="polite"')
-    expect(readFileSync('site/src/main.ts', 'utf8')).toContain('cashly_public_locale')
+    expect(readFileSync('site/src/main.ts', 'utf8')).toContain('storedPublicLocale()')
+    expect(readFileSync('site/src/i18n.ts', 'utf8')).toContain('cashly_public_locale')
   })
 
   it('keeps the approved cinematic hero composition responsive and mascot-ready', () => {

@@ -1,6 +1,6 @@
 import './styles.css'
 import { publicSiteConfig } from './config'
-import { normalizePublicLocale, publicText, type PublicLocale } from './i18n'
+import { normalizePublicLocale, persistPublicLocale, publicText, storedPublicLocale, type PublicLocale } from './i18n'
 import { renderHomepage } from './homepage'
 import { normalizePublicPath, type PublicRoute } from './public-pages-content'
 import { metadataForRoute, renderPublicPage } from './public-pages'
@@ -10,22 +10,9 @@ import { captureAcquisitionEntry } from './acquisition-bootstrap'
 
 void captureAcquisitionEntry()
 
-const storageKey = 'cashly_public_locale'
 const rootElement = document.querySelector<HTMLElement>('#app')
 if (!rootElement) throw new Error('Cashly site root is unavailable.')
 const root: HTMLElement = rootElement
-
-function storedLocale(): PublicLocale {
-  try {
-    return normalizePublicLocale(localStorage.getItem(storageKey))
-  } catch {
-    return 'ar'
-  }
-}
-
-function persistLocale(locale: PublicLocale): void {
-  try { localStorage.setItem(storageKey, locale) } catch { /* Preference storage is optional. */ }
-}
 
 function setMetadata(locale: PublicLocale, route: PublicRoute | null): void {
   const metadata = metadataForRoute(locale, route)
@@ -68,7 +55,7 @@ function render(locale: PublicLocale): void {
 
   root.querySelector<HTMLSelectElement>('[data-language]')?.addEventListener('change', (event) => {
     const next = normalizePublicLocale((event.currentTarget as HTMLSelectElement).value)
-    persistLocale(next)
+    persistPublicLocale(next)
     render(next)
   })
 
@@ -127,5 +114,5 @@ if (location.pathname.startsWith('/auth/identity/')) {
 } else if (location.pathname === '/app' || location.pathname.startsWith('/app/')) {
   void initializeCustomerApp(root)
 } else {
-  render(storedLocale())
+  render(storedPublicLocale() ?? 'ar')
 }

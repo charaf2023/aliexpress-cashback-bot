@@ -16,7 +16,7 @@ import type {
   CustomerWithdrawalsResponse,
   CustomerWithdrawalStatus,
 } from './customer-app-types'
-import { normalizePublicLocale, type PublicLocale } from './i18n'
+import { normalizePublicLocale, persistPublicLocale, type PublicLocale } from './i18n'
 import { renderHowToCashlyArtwork } from './how-to-cashly'
 import {
   DESTINATION_COUNTRIES,
@@ -737,6 +737,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
   root.addEventListener('keydown', (event) => { if (event.key === 'Escape' && mobile && !mobile.hidden) close(true) })
   root.querySelectorAll('[data-customer-logout]').forEach((button) => button.addEventListener('click', async () => {
     customerRequests.clear()
+    verifiedCustomerLocale = null
     const csrf = csrfCookie()
     if (!csrf) { rerender(); return }
     const result = await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-csrf-token': csrf }, body: '{}' })
@@ -954,8 +955,13 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
         location.assign(url.href)
         return
       }
-      const response = await postCustomerJson('/api/customer/locale', { locale: new FormData(form).get('locale') })
-      if (response.ok) rerender()
+      const selectedLocale = normalizePublicLocale(String(new FormData(form).get('locale')))
+      const response = await postCustomerJson('/api/customer/locale', { locale: selectedLocale })
+      if (response.ok) {
+        verifiedCustomerLocale = selectedLocale
+        persistPublicLocale(selectedLocale)
+        rerender()
+      }
       else { const result = root.querySelector<HTMLElement>('[data-locale-result]'); if (result) result.textContent = await actionFailureText(locale, response) }
     })
 
@@ -979,6 +985,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
 }
 
 let customerNavigationGeneration = 0
+let verifiedCustomerLocale: PublicLocale | null = null
 const navigationRoots = new WeakSet<HTMLElement>()
 
 function installCustomerNavigation(root: HTMLElement): void {
@@ -1004,11 +1011,11 @@ function installCustomerNavigation(root: HTMLElement): void {
     navigate()
   })
   window.addEventListener('popstate', navigate)
-  window.addEventListener('pagehide', () => { customerRequests.clear() })
+  window.addEventListener('pagehide', () => { customerRequests.clear(); verifiedCustomerLocale = null })
   // A login in another tab may replace the shared HttpOnly cookie. Discard UI
   // snapshots when this tab leaves visibility; navigation verifies /api/me again.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') customerRequests.clear()
+    if (document.visibilityState === 'hidden') { customerRequests.clear(); verifiedCustomerLocale = null }
   })
   window.addEventListener('pageshow', event => { if (event.persisted) { customerRequests.clear(); void initializeCustomerApp(root) } })
 }
@@ -1028,13 +1035,22 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
       root.innerHTML = renderCustomerLogin(normalizePublicLocale(query.get('locale')), true)
       return
     }
-    let locale: PublicLocale = preview ? normalizePublicLocale(query.get('locale')) : 'ar'
-    document.documentElement.lang = locale
-    document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+    // A public-site preference may differ from this authenticated account's
+    // server locale. Only a locale verified in this document can label loading.
+    const bootstrapLocale = preview ? normalizePublicLocale(query.get('locale')) : verifiedCustomerLocale
+    let locale: PublicLocale = bootstrapLocale ?? 'ar'
+    if (bootstrapLocale) {
+      document.documentElement.lang = locale
+      document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+    } else {
+      document.documentElement.lang = 'und'
+      document.documentElement.dir = 'auto'
+    }
     document.querySelector<HTMLMetaElement>('meta[name="robots"]')?.setAttribute('content', 'noindex,nofollow')
-    document.title = `Cashly · ${appText(locale, 'appName')}`
-    root.innerHTML = renderCustomerLoading(locale, route)
-    installCustomerInteractions(root, run, locale, preview, replacementPreview)
+    document.title = bootstrapLocale ? `Cashly · ${appText(locale, 'appName')}` : 'Cashly'
+    root.innerHTML = bootstrapLocale ? renderCustomerLoading(locale, route)
+      : '<div class="customer-loading" role="status"><span class="customer-loader" aria-hidden="true"></span></div>'
+    if (bootstrapLocale) installCustomerInteractions(root, run, locale, preview, replacementPreview)
     let meUnreadCount=0
     try {
       let data: unknown
@@ -1048,6 +1064,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         const meResponse = await customerRequests.get('/api/me')
         if (navigation !== customerNavigationGeneration) return
         if (meResponse.status === 401) {
+          verifiedCustomerLocale = null
           root.innerHTML = renderCustomerLogin(locale)
           installCustomerInteractions(root, run, locale, preview, replacementPreview)
           return
@@ -1065,8 +1082,14 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
         customerRequests.setScope(me.cacheScope ?? '', me.locale)
         meUnreadCount=me.unreadNotificationCount
         locale = normalizePublicLocale(me.locale)
+        verifiedCustomerLocale = locale
+        persistPublicLocale(locale)
         document.documentElement.lang = locale
         document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+        if (bootstrapLocale !== locale) {
+          root.innerHTML = renderCustomerLoading(locale, route)
+          installCustomerInteractions(root, run, locale, preview, replacementPreview)
+        }
         const onboardingLocation = countryOnboardingLocation(
           me.destinationCountryConfirmed,
           `${location.pathname}${location.search}`,
@@ -1080,6 +1103,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           : await customerRequests.get(customerAppEndpointFor(route, location.search))
         if (navigation !== customerNavigationGeneration) return
         if (response.status === 401) {
+          verifiedCustomerLocale = null
           root.innerHTML = renderCustomerLogin(locale)
           installCustomerInteractions(root, run, locale, preview, replacementPreview)
           return
@@ -1136,12 +1160,15 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
 export async function initializeCountryOnboarding(root: HTMLElement): Promise<void> {
   const query = new URLSearchParams(location.search)
   const returnTarget = safeCountryOnboardingReturn(query.get('return_to'))
-  let locale = normalizePublicLocale(query.get('locale'))
-  document.documentElement.lang = locale
-  document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
+  const bootstrapLocale = query.has('locale') ? normalizePublicLocale(query.get('locale')) : null
+  let locale = bootstrapLocale ?? 'ar'
+  document.documentElement.lang = bootstrapLocale ?? 'und'
+  document.documentElement.dir = bootstrapLocale ? locale === 'ar' ? 'rtl' : 'ltr' : 'auto'
   document.querySelector<HTMLMetaElement>('meta[name="robots"]')?.setAttribute('content', 'noindex,nofollow')
-  document.title = `Cashly · ${appText(locale, 'countryOnboardingTitle')}`
-  root.innerHTML = `<main class="customer-login country-onboarding" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="country-onboarding-card customer-neon-card"><span class="customer-loader" aria-hidden="true"></span><p>${appText(locale, 'loading')}</p></section></main>`
+  document.title = bootstrapLocale ? `Cashly · ${appText(locale, 'countryOnboardingTitle')}` : 'Cashly'
+  root.innerHTML = bootstrapLocale
+    ? `<main class="customer-login country-onboarding" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="country-onboarding-card customer-neon-card"><span class="customer-loader" aria-hidden="true"></span><p>${appText(locale, 'loading')}</p></section></main>`
+    : '<main class="customer-login country-onboarding" lang="und" dir="auto"><section class="country-onboarding-card customer-neon-card" role="status"><span class="customer-loader" aria-hidden="true"></span></section></main>'
 
   const meResponse = await fetch('/api/me', { credentials: 'same-origin', cache: 'no-store' })
   if (meResponse.status === 401) {
@@ -1155,6 +1182,7 @@ export async function initializeCountryOnboarding(root: HTMLElement): Promise<vo
   }
   const me = await meResponse.json() as CustomerMeResponse
   locale = normalizePublicLocale(me.locale)
+  persistPublicLocale(locale)
   document.documentElement.lang = locale
   document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
   document.title = `Cashly · ${appText(locale, 'countryOnboardingTitle')}`
