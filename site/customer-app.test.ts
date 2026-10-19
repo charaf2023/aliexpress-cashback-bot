@@ -35,12 +35,12 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).not.toContain('userId')
   })
 
-  it('places the shared static How to Cashly journey directly under the signed-in hero', () => {
+  it('places the shared responsive How to Cashly artwork directly under the signed-in hero', () => {
     const html = renderCustomerAppPage('/app', 'en', { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
-    expect(html.indexOf('promo-home-hero')).toBeLessThan(html.indexOf('class="how-cashly"'))
-    expect(html).toContain('Your account is ready')
-    expect(html).toContain('href="/app/deals"')
-    expect(html.match(/class="how-cashly-card how-cashly-card--/g)).toHaveLength(5)
+    expect(html.indexOf('promo-home-hero')).toBeLessThan(html.indexOf('class="how-cashly-artwork"'))
+    expect(html).toContain('how-to-en-mobile.webp')
+    expect(html).toContain('how-to-en-tablet.webp')
+    expect(html).toContain('how-to-en-desktop.webp')
     expect(html).not.toContain('data-deal-item')
     expect(html).not.toContain('promo-product-image')
   })

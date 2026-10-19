@@ -1,7 +1,7 @@
 import { publicSiteConfig } from './config'
 import { localeDirection, publicText, type PublicLocale, type TranslationKey } from './i18n'
 import { escapeHtml, external, icon, renderAuthToast, renderFooter, renderHeader } from './shared'
-import { renderHowToCashly } from './how-to-cashly'
+import { renderHowToCashlyArtwork } from './how-to-cashly'
 
 const homepageExperience: Record<PublicLocale, {
   steps: Array<{ title: string; body: string }>
@@ -196,7 +196,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
         </div>
       </section>
 
-      ${renderHowToCashly(locale, false)}
+      ${renderHowToCashlyArtwork(locale)}
 
       <section class="section section-soft" id="journey">
         <div class="container">

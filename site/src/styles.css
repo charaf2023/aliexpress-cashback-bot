@@ -875,63 +875,20 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 @media(max-width:600px){.promo-hero{grid-template-columns:1fr;min-height:0}.promo-hero-mascot{position:absolute;inset-inline-end:6px;inset-block-start:8px;width:95px;opacity:.38}.promo-carousel{grid-auto-columns:minmax(0,88%)}.promo-tiles{grid-template-columns:1fr}.promo-home{gap:24px}.promo-hero h1{max-width:85%;font-size:clamp(2rem,9vw,3rem)}}
 @media(prefers-reduced-motion:reduce){.promo-product,.promo-product-image img{transition:none}.promo-carousel{scroll-behavior:auto}}
 
-/* Shared, static five-step Cashly journey used on the public and signed-in Homes. */
-.how-cashly{position:relative;isolation:isolate;width:100%;margin:clamp(36px,6vw,92px) auto;padding:clamp(28px,5vw,64px) clamp(12px,3vw,40px);color:#f2fbff;overflow:visible}
-.how-cashly::before{content:"";position:absolute;z-index:-1;inset:0;background:radial-gradient(ellipse at 18% 18%,#15386a55,transparent 38%),radial-gradient(ellipse at 82% 70%,#45206b44,transparent 42%);pointer-events:none}
-.how-cashly-heading{max-width:850px;margin:0 auto clamp(38px,6vw,76px);text-align:center}
-.how-cashly-kicker{display:inline-flex;align-items:center;gap:9px;color:#73f8f2;font-size:.78rem;font-weight:850;letter-spacing:.12em;text-transform:uppercase}
-.how-cashly-kicker i{width:8px;height:8px;border-radius:50%;background:#56ffe3;box-shadow:0 0 10px #22ffe1,0 0 24px #13ceff;animation:how-cashly-pulse 2.6s ease-in-out infinite}
-.how-cashly-heading h2{margin:12px 0 5px;font-size:clamp(2rem,5vw,4rem);line-height:1.08;letter-spacing:-.045em;background:linear-gradient(100deg,#f7ffff 5%,#72faff 48%,#d4a1ff 90%);color:transparent;background-clip:text;-webkit-background-clip:text;text-shadow:0 0 36px #37dfff31}
-.how-cashly-subtitle{margin:10px 0 6px;color:#b99dff;font-size:clamp(1rem,2vw,1.35rem);font-weight:750}
-.how-cashly-lead{max-width:680px;margin:0 auto;color:#c3d5e7;font-size:clamp(.95rem,1.5vw,1.12rem);line-height:1.8}
-.how-cashly-track{position:relative;display:grid;grid-template-columns:minmax(0,1fr);gap:clamp(32px,5vw,66px);max-width:1230px;margin:0 auto}
-.how-cashly-connector{position:absolute;z-index:-1;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
-.how-cashly-connector-halo,.how-cashly-connector-line{fill:none;vector-effect:non-scaling-stroke;stroke-linecap:round}
-.how-cashly-connector-halo{stroke:#20dfff;stroke-width:12;opacity:.24;filter:url(#how-cashly-glow)}
-.how-cashly-connector-line{stroke:url(#how-cashly-gradient);stroke-width:3;stroke-dasharray:13 13;animation:how-cashly-flow 10s linear infinite;filter:drop-shadow(0 0 7px #35e8ff)}
-.how-cashly-card{--journey-accent:#47f0f4;position:relative;display:grid;grid-template-columns:minmax(100px,.72fr) minmax(0,1fr);align-items:center;gap:clamp(14px,2.4vw,30px);min-height:220px;padding:clamp(20px,3vw,36px);border:1px solid color-mix(in srgb,var(--journey-accent) 72%,transparent);border-radius:28px;background:linear-gradient(145deg,#101e35ed,#081424f5 70%);box-shadow:inset 0 1px 0 #ffffff18,inset 0 0 32px color-mix(in srgb,var(--journey-accent) 10%,transparent),0 18px 50px #0207139c,0 0 22px color-mix(in srgb,var(--journey-accent) 20%,transparent);backdrop-filter:blur(14px);transition:transform .26s ease,border-color .26s ease,box-shadow .26s ease}
-.how-cashly-card::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;background:linear-gradient(140deg,color-mix(in srgb,var(--journey-accent) 75%,white),transparent 38%,#ffffff06 68%,color-mix(in srgb,var(--journey-accent) 42%,transparent));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;pointer-events:none}
-.how-cashly-card:hover{transform:translateY(-4px);border-color:var(--journey-accent);box-shadow:inset 0 1px 0 #ffffff22,inset 0 0 38px color-mix(in srgb,var(--journey-accent) 14%,transparent),0 22px 54px #020713b5,0 0 30px color-mix(in srgb,var(--journey-accent) 30%,transparent)}
-.how-cashly-card--left{grid-column:1;width:min(78%,900px);margin-inline-end:auto}.how-cashly-card--right{grid-column:1;width:min(78%,900px);margin-inline-start:auto}.how-cashly-card--violet{--journey-accent:#be79ff}.how-cashly-card--amber{--journey-accent:#ffb44b}.how-cashly-card--green{--journey-accent:#5cffba}
-.how-cashly-card--right .how-cashly-copy{order:1}.how-cashly-card--right .how-cashly-illustration{order:2}
-.how-cashly-number{position:absolute;z-index:2;inset-block-start:-19px;inset-inline-start:clamp(16px,2.3vw,28px);display:grid;place-items:center;width:58px;height:58px;border:2px solid var(--journey-accent);border-radius:50%;background:radial-gradient(circle at 38% 28%,#152b45,#06101e 70%);color:white;font-size:1.55rem;font-weight:900;font-variant-numeric:tabular-nums;box-shadow:inset 0 0 14px color-mix(in srgb,var(--journey-accent) 27%,transparent),0 0 0 5px #081322,0 0 21px color-mix(in srgb,var(--journey-accent) 70%,transparent);text-shadow:0 0 12px var(--journey-accent)}
-.how-cashly-illustration{position:relative;isolation:isolate;display:grid;place-items:center;min-height:145px;border:1px solid color-mix(in srgb,var(--journey-accent) 38%,transparent);border-radius:23px;background:radial-gradient(circle at 50% 42%,color-mix(in srgb,var(--journey-accent) 18%,transparent),#071321 72%);color:var(--journey-accent);box-shadow:inset 0 0 24px color-mix(in srgb,var(--journey-accent) 13%,transparent),0 0 20px color-mix(in srgb,var(--journey-accent) 9%,transparent)}
-.how-cashly-art-icon{position:relative;z-index:1;width:clamp(76px,9vw,112px);height:auto;filter:drop-shadow(0 0 13px currentColor)}
-.how-cashly-orbit{position:absolute;width:78%;aspect-ratio:1;border:1px dashed color-mix(in srgb,var(--journey-accent) 36%,transparent);border-radius:50%;animation:how-cashly-orbit 24s linear infinite}
-.how-cashly-coin{position:absolute;inset-block-start:17%;inset-inline-end:15%;display:grid;place-items:center;width:31px;height:31px;border:1px solid #ffdc78;border-radius:50%;background:radial-gradient(circle at 35% 28%,#fff2a5,#d98a22 55%,#7b4715);color:#fff8d8;font-weight:950;text-shadow:0 1px 5px #74450a;box-shadow:0 0 18px #ffc14b99;animation:how-cashly-float 3.8s ease-in-out infinite}
-.how-cashly-illustration--violet{color:#ce93ff}.how-cashly-illustration--amber{color:#ffc162}.how-cashly-illustration--green{color:#6fffc2}
-.how-cashly-lifecycle{position:absolute;inset-inline:5px;inset-block-end:9px;display:flex;align-items:center;justify-content:center;gap:5px;color:#c6d6e7;font-size:clamp(.47rem,.66vw,.64rem);white-space:nowrap}
-.how-cashly-lifecycle span:last-child{color:#8dffce}.how-cashly-lifecycle i{width:10px;height:1px;background:linear-gradient(90deg,#4af6f1,#a474ff)}
-.how-cashly-copy{min-width:0}.how-cashly-step-label{display:inline-flex;gap:7px;align-items:center;color:var(--journey-accent);font-size:.7rem;font-weight:900;letter-spacing:.14em}.how-cashly-step-label span{opacity:.55}
-.how-cashly-copy h3{margin:9px 0 8px;color:#f5fbff;font-size:clamp(1.12rem,1.7vw,1.55rem);line-height:1.26}.how-cashly-copy p{margin:0;color:#b9cadd;font-size:clamp(.86rem,1.08vw,1rem);line-height:1.75}
-.how-cashly-cta{position:relative;isolation:isolate;display:flex;align-items:center;gap:clamp(14px,3vw,40px);max-width:1230px;min-height:150px;margin:clamp(38px,7vw,88px) auto 0;padding:clamp(20px,3.5vw,38px) clamp(20px,4vw,48px);overflow:hidden;border:1px solid #35f6da;border-radius:30px;background:linear-gradient(110deg,#0a2632,#10233d 55%,#102a28);box-shadow:inset 0 0 36px #00edcb20,0 0 32px #00ddbd3a,0 20px 50px #02071388}
-.how-cashly-cta::before{content:"";position:absolute;z-index:-1;inset:-60%;background:linear-gradient(105deg,transparent 42%,#57fff014 50%,transparent 58%);transform:translateX(-45%);animation:how-cashly-shimmer 8s ease-in-out infinite}
-.how-cashly-mascot{width:clamp(90px,14vw,170px);height:auto;object-fit:contain;filter:drop-shadow(0 0 16px #29f1d966);animation:how-cashly-float 4.2s ease-in-out infinite}
-.how-cashly-cta-copy{flex:1;min-width:0}.how-cashly-cta-copy h3{margin:7px 0;color:#efffff;font-size:clamp(1.15rem,2.1vw,1.9rem)}.how-cashly-cta-copy p{margin:0;color:#b9d5dc;line-height:1.6}
-.how-cashly-button{display:inline-flex;align-items:center;justify-content:center;gap:12px;min-height:52px;padding:12px 22px;border:1px solid #67ffe0;border-radius:999px;background:linear-gradient(105deg,#0bd3ce,#48efad);color:#031923;font-weight:950;text-decoration:none;white-space:nowrap;box-shadow:inset 0 1px #ffffff88,0 0 19px #20ffcc88;transition:transform .2s ease,box-shadow .2s ease}
-.how-cashly-button:hover{transform:translateY(-2px);box-shadow:inset 0 1px #ffffffaa,0 0 28px #20ffccbb}.how-cashly-button:focus-visible{outline:3px solid #fff;outline-offset:4px}
-.how-cashly-cta-coin{position:absolute;z-index:-1;display:grid;place-items:center;width:29px;height:29px;border:1px solid #ffdc78;border-radius:50%;background:linear-gradient(140deg,#fff2a5,#d98a22 65%,#784313);color:#fff8d8;font-weight:950;box-shadow:0 0 15px #ffc14b99;animation:how-cashly-float 4.8s ease-in-out infinite}
-.how-cashly-cta-coin--one{inset-block-start:16%;inset-inline-end:29%}.how-cashly-cta-coin--two{inset-block-end:13%;inset-inline-end:8%;animation-delay:-2s}
-@keyframes how-cashly-pulse{50%{opacity:.55;box-shadow:0 0 5px #22ffe1,0 0 12px #13ceff}}
-@keyframes how-cashly-flow{to{stroke-dashoffset:-208}}
-@keyframes how-cashly-orbit{to{transform:rotate(360deg)}}
-@keyframes how-cashly-float{50%{transform:translateY(-6px) rotate(4deg)}}
-@keyframes how-cashly-shimmer{50%{transform:translateX(45%)}}
-@media(max-width:900px){.how-cashly{padding-inline:8px}.how-cashly-track{gap:34px}.how-cashly-card{width:min(88%,900px);grid-template-columns:minmax(80px,.65fr) minmax(0,1fr);min-height:205px;padding:22px}.how-cashly-illustration{min-height:130px}.how-cashly-cta{gap:18px}}
-@media(max-width:600px){.how-cashly{margin:26px auto 44px;padding:34px 2px}.how-cashly-heading{margin-bottom:40px}.how-cashly-track{grid-template-columns:minmax(0,1fr);gap:25px;padding-inline-start:22px}.how-cashly-connector{inset-inline-start:0;width:30%;opacity:.64}.how-cashly-card--left,.how-cashly-card--right{grid-column:1;width:100%;margin:0;transform:none}.how-cashly-card--right:hover{transform:translateY(-3px)}.how-cashly-card{grid-template-columns:minmax(78px,.62fr) minmax(0,1fr);min-height:172px;gap:15px;padding:22px 16px 18px;border-radius:22px}.how-cashly-number{inset-block-start:-13px;inset-inline-start:12px;width:45px;height:45px;font-size:1.18rem}.how-cashly-illustration{min-height:116px;border-radius:17px}.how-cashly-art-icon{width:70px}.how-cashly-coin{width:25px;height:25px}.how-cashly-lifecycle{inset-inline:2px;gap:3px;font-size:.47rem}.how-cashly-lifecycle i{width:6px}.how-cashly-copy h3{font-size:1rem}.how-cashly-copy p{font-size:.82rem;line-height:1.55}.how-cashly-step-label{font-size:.62rem}.how-cashly-cta{display:grid;grid-template-columns:66px minmax(0,1fr);gap:10px 14px;margin-top:44px;padding:20px 17px;border-radius:23px}.how-cashly-mascot{grid-row:1/3;width:66px}.how-cashly-cta-copy h3{font-size:1.13rem}.how-cashly-cta-copy p{font-size:.85rem}.how-cashly-button{grid-column:1/-1;min-height:48px}.how-cashly-cta-coin--one{inset-inline-end:17%;inset-block-start:8%}.how-cashly-cta-coin--two{inset-inline-end:5%;inset-block-end:28%}}
-[dir="rtl"] .how-cashly-connector{transform:scaleX(-1)}
-@media(max-width:380px){.how-cashly-track{padding-inline-start:15px}.how-cashly-card{grid-template-columns:74px minmax(0,1fr);gap:12px;padding-inline:12px}.how-cashly-lifecycle{font-size:.42rem}.how-cashly-lifecycle i{width:4px}}
-@media(prefers-reduced-motion:reduce){.how-cashly *, .how-cashly *::before,.how-cashly *::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
+/* Static responsive How to Cashly artwork; each supplied layout keeps its native ratio. */
+.how-cashly-artwork{width:100%;max-width:1440px;margin:clamp(24px,4vw,56px) auto;overflow:hidden;border-radius:18px}
+.how-cashly-artwork picture,.how-cashly-artwork img{display:block;width:100%;height:auto}
+.how-cashly-artwork img{max-width:100%;margin-inline:auto;border-radius:inherit}
 
 /* Make desktop navigation open by default while keeping the compact rail as the user's saved choice. */
-.customer-layout{transition:grid-template-columns .24s ease-out}
-.customer-sidebar{transition:padding .24s ease-out}
+.customer-layout{transition:grid-template-columns .18s ease-out}
+.customer-sidebar{transition:padding .18s ease-out}
 .customer-sidebar-toggle{display:grid;place-items:center}
-.customer-sidebar-chevron{width:21px;height:21px;transition:transform .22s ease-out}
+.customer-sidebar-chevron{width:21px;height:21px;transition:transform .16s ease-out}
 .customer-sidebar-toggle[aria-expanded="false"] .customer-sidebar-chevron{transform:rotate(180deg)}
 [dir="rtl"] .customer-sidebar-toggle[aria-expanded="true"] .customer-sidebar-chevron{transform:rotate(180deg)}
 [dir="rtl"] .customer-sidebar-toggle[aria-expanded="false"] .customer-sidebar-chevron{transform:none}
-.customer-nav-link span{transition:opacity .18s ease-out,transform .18s ease-out}
+.customer-nav-link span{transition:opacity .12s ease-out,transform .12s ease-out}
 @media(min-width:1024px){.customer-layout.is-expanded{grid-template-columns:250px minmax(0,1fr)}[dir="rtl"] .customer-layout.is-expanded{grid-template-columns:250px minmax(0,1fr)}}
 @media(min-width:821px) and (max-width:900px){.customer-layout.is-expanded{grid-template-columns:230px minmax(0,1fr)}[dir="rtl"] .customer-layout.is-expanded{grid-template-columns:230px minmax(0,1fr)}.customer-layout.is-expanded .customer-sidebar{padding-inline:16px}.customer-layout.is-expanded .customer-sidebar .customer-nav-link{justify-content:flex-start;padding-inline:15px}.customer-layout.is-expanded .customer-sidebar .customer-nav-link span{display:inline}.customer-sidebar-toggle{display:grid}}
 @media(max-width:820px){.customer-layout{transition:none}.customer-sidebar-toggle{display:none}}

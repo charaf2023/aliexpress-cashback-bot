@@ -50,10 +50,13 @@ describe('Cashly public homepage', () => {
     expect(html.match(/class="button button-primary" href="\/app\/"/g)).toHaveLength(2)
     expect(html).toContain('class="button button-secondary" href="#how"')
     expect(html).toContain(`<span>${learnLabel}</span>`)
-    expect(html).toContain('<section class="how-cashly" id="how"')
+    expect(html).toContain('<section class="how-cashly-artwork" id="how"')
+    expect(html).toContain(`how-to-${locale}-mobile.webp`)
+    expect(html).toContain(`how-to-${locale}-tablet.webp`)
+    expect(html).toContain(`how-to-${locale}-desktop.webp`)
   })
 
-  it('renders the approved Arabic, English, and French hero and shared five-step journey', () => {
+  it('renders the approved Arabic, English, and French hero with localized responsive artwork', () => {
     expect(translations.ar).toMatchObject({
       eyebrow: 'تسوّق واربح كاش باك. تسوّق بذكاء!',
       heroTitle: 'استرجع جزءاً من أموالك',
@@ -69,10 +72,14 @@ describe('Cashly public homepage', () => {
     })
     for (const locale of ['ar', 'en', 'fr'] as const) {
       const html = renderHomepage(locale)
-      expect(html.match(/class="how-cashly-card how-cashly-card--/g)).toHaveLength(5)
-      expect(html).toContain('how-cashly-connector-line')
-      expect(html).toContain(translations[locale].journeyCtaButton)
-      expect(html).toContain('AliExpress')
+      expect(html).toContain(`how-to-${locale}-mobile.webp`)
+      expect(html).toContain(`how-to-${locale}-tablet.webp`)
+      expect(html).toContain(`how-to-${locale}-desktop.webp`)
+      expect(html).toContain('media="(max-width: 600px)"')
+      expect(html).toContain('media="(max-width: 1000px)"')
+      expect(html).toContain('loading="lazy" decoding="async"')
+      expect(html).not.toContain('how-cashly-card')
+      expect(html).not.toContain('how-cashly-connector')
       expect(html).not.toContain('tracking-warning')
       expect(html).not.toContain('⚠️')
     }
@@ -146,7 +153,6 @@ describe('Cashly public homepage', () => {
   it('renders the required education, withdrawal, trust, and FAQ content conservatively', () => {
     const html = renderHomepage('en')
     expect(html).toContain('How Cashly works')
-    expect(html).toContain('If eligible, your cashback continues through its stages')
     expect(html).toContain('full available balance')
     expect(html).toContain('$5.00 minimum')
     expect(html).toContain('USDT')
@@ -156,22 +162,16 @@ describe('Cashly public homepage', () => {
     expect(html).not.toContain('One cashback item is never split between payouts')
   })
 
-  it('uses localized Ref. Number terminology and customer-safe lifecycle wording', () => {
-    const en = renderHomepage('en')
-    const ar = renderHomepage('ar')
-    const fr = renderHomepage('fr')
-    expect(en).toContain('Add your order to Cashly')
-    expect(en).toContain('Open AliExpress → My Orders. Find your order and copy its Ref. Number. Then return to your Cashly account and paste it into Add Order.')
-    expect(en).not.toMatch(/رقم المرجع|طلباتي|affiliate reporting|provider reconciliation/i)
-    expect(ar).toContain('أضف طلبك إلى Cashly')
-    expect(ar).toContain('افتح AliExpress ← طلباتي. ابحث عن طلبك وانسخ رقم المرجع، ثم ارجع إلى حسابك في Cashly والصقه في إضافة طلب.')
-    expect(ar).not.toMatch(/Ref\. Number|My Orders|تقارير AliExpress/)
-    expect(fr).toContain('Ajoutez votre commande à Cashly')
-    expect(fr).toContain('Ouvrez AliExpress → Mes commandes. Trouvez votre commande et copiez son numéro de référence, puis revenez sur votre compte Cashly et collez-le dans Ajouter une commande.')
-    expect(en).toContain('Waiting for platform update')
-    expect(en).toContain('Cashback confirmed')
-    expect(en).toContain('not yet available to withdraw')
-    expect(en).toContain('Cashback available')
+  it('uses one localized static artwork without duplicate reconstructed journey content', () => {
+    for (const [locale, direction] of [['ar', 'rtl'], ['en', 'ltr'], ['fr', 'ltr']] as const) {
+      const html = renderHomepage(locale)
+      expect(html).toContain(`class="how-cashly-artwork" id="how" lang="${locale}" dir="${direction}"`)
+      expect(html).toContain(`how-to-${locale}-mobile.webp`)
+      expect(html).toContain(`how-to-${locale}-tablet.webp`)
+      expect(html).toContain(`how-to-${locale}-desktop.webp`)
+      expect(html).not.toContain('how-cashly-card')
+      expect(html).not.toContain('how-cashly-connector')
+    }
   })
 
   it('positions Web and Telegram as two interfaces for one Cashly platform', () => {

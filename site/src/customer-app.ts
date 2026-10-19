@@ -16,7 +16,7 @@ import type {
   CustomerWithdrawalStatus,
 } from './customer-app-types'
 import { normalizePublicLocale, type PublicLocale } from './i18n'
-import { renderHowToCashly } from './how-to-cashly'
+import { renderHowToCashlyArtwork } from './how-to-cashly'
 import {
   DESTINATION_COUNTRIES,
   destinationCountryFlag,
@@ -364,7 +364,7 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
 }
 
 function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown): string {
-  if (route === '/app') return `${renderPromotionHeroHome(locale, data as HomePromotionHeroResponse)}${renderHowToCashly(locale, true)}`
+  if (route === '/app') return `${renderPromotionHeroHome(locale, data as HomePromotionHeroResponse)}${renderHowToCashlyArtwork(locale)}`
   if (route === '/app/deals') return renderDealsPage(locale, data as HomePromotionsResponse)
   if (route === '/app/balance') return renderDashboard(locale, data as CustomerDashboardResponse)
   if (route === '/app/shop') return renderShop(locale)
