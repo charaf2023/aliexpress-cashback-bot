@@ -98,7 +98,6 @@ describe('admin Worker hardening', () => {
   it('resolves staff roles through the full Access identity when the JWT omitted group claims', async () => {
     const app = createAdminApp(
       async () => ({ email: 'staff@example.test', subject: 'staff', groups: [], issuedAt: null }),
-      undefined,
       async (_request, identity) => ({ ...identity, groups: ['finance'] }),
     )
     const response = await app.request('https://admin.test/api/admin/me', { headers: { 'Cf-Access-Jwt-Assertion': 'test-token' } }, env)
@@ -236,9 +235,9 @@ describe('admin Worker hardening', () => {
     expect((await app.request('https://admin.test/api/admin/users/7/orders',{headers},env)).status).toBe(403)
   })
 
-  it('requires finance, Origin, CSRF, JSON, recent Access auth, reason, and confirmation for review actions',async()=>{
+  it('requires finance, Origin, CSRF, JSON, reason, and confirmation for review actions',async()=>{
     const finance=async()=>({email:'finance@example.test',subject:'finance-subject',groups:['finance'],issuedAt:null})
-    const request=(headers:Record<string,string>,body:unknown)=>createAdminApp(finance,async()=>{}).request('https://admin.test/api/admin/actions/financial-reconciliation/8/acknowledge',{
+    const request=(headers:Record<string,string>,body:unknown)=>createAdminApp(finance).request('https://admin.test/api/admin/actions/financial-reconciliation/8/acknowledge',{
       method:'POST',headers:{'Cf-Access-Jwt-Assertion':'test-token',...headers},body:JSON.stringify(body),
     },{...env,ADMIN_ACTIONS_DATABASE_URL:'unused'})
     const valid={idempotencyKey:'reconciliation-review-0001',reason:'Reviewing provider discrepancy',confirmReview:true}

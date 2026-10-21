@@ -42,13 +42,13 @@ describe('Admin Team & Roles HTTP authorization', () => {
 
   it('denies unknown, pending, and disabled principals after valid Access authentication', async () => {
     for (const unresolved of [null, null, null]) {
-      const app = createAdminApp(verified, async () => ({ verifiedAt: Date.now() }) as never, identity as never, async () => unresolved, true)
+      const app = createAdminApp(verified, identity as never, async () => unresolved, true)
       expect((await app.request('https://admin.test/api/admin/me', { headers: { 'Cf-Access-Jwt-Assertion': 'verified-token' } }, env)).status).toBe(403)
     }
   })
 
   it('fails closed when the production authorization database binding is unavailable', async () => {
-    const app = createAdminApp(verified, undefined, identity as never, async () => actor('owner'), true)
+    const app = createAdminApp(verified, identity as never, async () => actor('owner'), true)
     const response = await app.request('https://admin.test/api/admin/me', { headers: { 'Cf-Access-Jwt-Assertion': 'verified-token' } }, {
       ...env, DATABASE_URL: 'postgres://read-only-production', CF_ACCESS_TEAM_DOMAIN: 'https://cashly-production.cloudflareaccess.com', ADMIN_ACTIONS_DATABASE_URL: undefined,
     })
@@ -57,39 +57,37 @@ describe('Admin Team & Roles HTTP authorization', () => {
   })
 
   it('allows Owner to read the bounded team list and denies non-Owners', async () => {
-    const ownerApp = createAdminApp(verified, undefined, identity as never, async () => actor('owner'), true)
+    const ownerApp = createAdminApp(verified, identity as never, async () => actor('owner'), true)
     expect((await ownerApp.request('https://admin.test/api/admin/team?page=1', { headers }, env)).status).toBe(200)
     expect(services.list).toHaveBeenCalledWith(1, expect.anything())
-    const financeApp = createAdminApp(verified, undefined, identity as never, async () => actor('finance'), true)
+    const financeApp = createAdminApp(verified, identity as never, async () => actor('finance'), true)
     expect((await financeApp.request('https://admin.test/api/admin/team?page=1', { headers }, env)).status).toBe(403)
   })
 
   it('enforces Origin, CSRF, body caps, confirmation, reason, and Owner capability', async () => {
-    const app = createAdminApp(verified, undefined, identity as never, async () => actor('owner'), true)
+    const app = createAdminApp(verified, identity as never, async () => actor('owner'), true)
     expect((await app.request('https://admin.test/api/admin/actions/team', { method: 'POST', headers: { 'Cf-Access-Jwt-Assertion': 'verified-token', 'content-type': 'application/json' }, body: body() }, env)).status).toBe(403)
     expect((await app.request('https://admin.test/api/admin/actions/team', { method: 'POST', headers: { ...headers, 'content-length': '4097' }, body: '{}' }, env)).status).toBe(413)
     expect((await app.request('https://admin.test/api/admin/actions/team', { method: 'POST', headers, body: body({ reason: '' }) }, env)).status).toBe(400)
-    const supportApp = createAdminApp(verified, undefined, identity as never, async () => actor('support'), true)
+    const supportApp = createAdminApp(verified, identity as never, async () => actor('support'), true)
     expect((await supportApp.request('https://admin.test/api/admin/actions/team', { method: 'POST', headers, body: body() }, env)).status).toBe(403)
     expect(services.create).not.toHaveBeenCalled()
   })
 
-  it('creates a pending member once and requires recent Access authentication for Owner grants', async () => {
-    const recent = vi.fn(async () => ({ verifiedAt: Date.now() }))
-    const app = createAdminApp(verified, recent as never, identity as never, async () => actor('owner'), true)
+  it('creates a pending member and allows Owner grants with a valid older Access identity', async () => {
+    const olderIdentity = async () => ({ ...(await verified()), issuedAt: 1 })
+    const app = createAdminApp(olderIdentity, identity as never, async () => actor('owner'), true)
     const created = await app.request('https://admin.test/api/admin/actions/team', { method: 'POST', headers, body: body() }, env)
     expect(created.status).toBe(200)
     expect(services.create).toHaveBeenCalledTimes(1)
     const ownerGrant = await app.request('https://admin.test/api/admin/actions/team', { method: 'POST', headers, body: body({ role: 'owner' }) }, env)
     expect(ownerGrant.status).toBe(200)
-    expect(recent).toHaveBeenCalledTimes(1)
-    const staleAuth = createAdminApp(verified, async () => { throw new Error('stale') }, identity as never, async () => actor('owner'), true)
-    expect((await staleAuth.request('https://admin.test/api/admin/actions/team', { method: 'POST', headers, body: body({ role: 'owner' }) }, env)).status).toBe(403)
+    expect(services.create).toHaveBeenCalledTimes(2)
   })
 
   it('returns safe conflicts for stale versions and last-Owner protection', async () => {
     services.change.mockResolvedValueOnce({ result_code: 'stale', resulting_role: 'owner', resulting_state: 'active', version: 4 })
-    const app = createAdminApp(verified, undefined, identity as never, async () => actor('owner'), true)
+    const app = createAdminApp(verified, identity as never, async () => actor('owner'), true)
     const changeBody = JSON.stringify({ action: 'disable', role: null, expectedVersion: 3, reason: 'Staff departure', confirmed: true, idempotencyKey: 'team-change-123456' })
     const stale = await app.request('https://admin.test/api/admin/actions/team/7', { method: 'POST', headers, body: changeBody }, env)
     expect(stale.status).toBe(409)

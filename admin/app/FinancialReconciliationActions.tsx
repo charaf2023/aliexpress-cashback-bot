@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { adminGet, adminSensitivePost, AdminApiError } from './api'
+import { adminGet, adminSensitivePost } from './api'
 
 type ReviewAction = 'acknowledge' | 'resolve-external' | 'false-positive'
 
@@ -37,9 +37,7 @@ function ReviewButton({ conflictId, action, disabled, onComplete }: {
       dialog.current?.close();key.current=null;setReason('');setConfirmed(false)
       onComplete(action==='acknowledge'?'Finding acknowledged.':action==='resolve-external'?'Finding resolved after external verification.':'Finding marked false positive with durable history.')
     }catch(caught){
-      setError(caught instanceof AdminApiError&&caught.code==='recent_auth_required'
-        ?'A fresh Cloudflare Access login is required.'
-        :caught instanceof Error?caught.message:'The review action failed safely.')
+      setError(caught instanceof Error?caught.message:'The review action failed safely.')
     }finally{setBusy(false)}
   }
   return <>

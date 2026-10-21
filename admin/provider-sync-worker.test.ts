@@ -3,7 +3,6 @@ import { createAdminApp } from './worker'
 
 const syncNow = vi.fn()
 const getFeatureControlDecision = vi.fn()
-const fresh = vi.fn(async () => ({ authenticatedAt: Math.floor(Date.now() / 1000) }))
 const url = 'https://admin.test/api/admin/actions/provider/sync'
 const headers: Record<string, string> = {
   'Cf-Access-Jwt-Assertion': 'test-token',
@@ -34,24 +33,22 @@ const identity = (groups: string[]) => async () => ({
 })
 
 beforeEach(() => {
-  fresh.mockClear()
   syncNow.mockReset().mockResolvedValue({ status: 'completed', summaries: [] })
   getFeatureControlDecision.mockReset().mockResolvedValue({ featureId: 'MANUAL_FULL_SYNC', enabled: true })
 })
 
 describe('manual AliExpress synchronization route', () => {
   it.each(['operations', 'finance'])('allows an authorized %s operator without recent auth', async (role) => {
-    const response = await createAdminApp(identity([role]), fresh).request(url, {
+    const response = await createAdminApp(identity([role])).request(url, {
       method: 'POST', headers, body: JSON.stringify(validBody),
     }, env)
     expect(response.status).toBe(200)
-    expect(fresh).not.toHaveBeenCalled()
     expect(syncNow).toHaveBeenCalledOnce()
     await expect(response.json()).resolves.toMatchObject({ status: 'completed' })
   })
 
   it.each(['support', 'read_only', 'unknown'])('rejects unauthorized %s capability', async (role) => {
-    const response = await createAdminApp(identity([role]), fresh).request(url, {
+    const response = await createAdminApp(identity([role])).request(url, {
       method: 'POST', headers, body: JSON.stringify(validBody),
     }, env)
     expect(response.status).toBe(403)
@@ -59,7 +56,7 @@ describe('manual AliExpress synchronization route', () => {
   })
 
   it('rejects a request without valid Cloudflare Access authentication', async () => {
-    const response = await createAdminApp(async () => { throw new Error('unauthenticated') }, fresh)
+    const response = await createAdminApp(async () => { throw new Error('unauthenticated') })
       .request(url, { method: 'POST', headers, body: JSON.stringify(validBody) }, env)
     expect(response.status).toBe(401)
     expect(syncNow).not.toHaveBeenCalled()
@@ -71,7 +68,7 @@ describe('manual AliExpress synchronization route', () => {
     { ...validBody, confirmSync: false },
     { ...validBody, idempotencyKey: 'short' },
   ])('requires a valid reason and explicit confirmation %#', async (body) => {
-    const response = await createAdminApp(identity(['operations']), fresh).request(url, {
+    const response = await createAdminApp(identity(['operations'])).request(url, {
       method: 'POST', headers, body: JSON.stringify(body),
     }, env)
     expect(response.status).toBe(400)
@@ -80,7 +77,7 @@ describe('manual AliExpress synchronization route', () => {
 
   it('returns a friendly conflict when synchronization already owns the shared lease', async () => {
     syncNow.mockResolvedValue({ status: 'already_running', summaries: [] })
-    const response = await createAdminApp(identity(['operations']), fresh).request(url, {
+    const response = await createAdminApp(identity(['operations'])).request(url, {
       method: 'POST', headers, body: JSON.stringify(validBody),
     }, env)
     expect(response.status).toBe(409)
@@ -89,7 +86,7 @@ describe('manual AliExpress synchronization route', () => {
 
   it('returns a safe 503 without invoking the shared sync when manual sync is disabled', async () => {
     getFeatureControlDecision.mockResolvedValue({ featureId: 'MANUAL_FULL_SYNC', enabled: false })
-    const response = await createAdminApp(identity(['operations']), fresh).request(url, {
+    const response = await createAdminApp(identity(['operations'])).request(url, {
       method: 'POST', headers, body: JSON.stringify(validBody),
     }, env)
     expect(response.status).toBe(503)
@@ -107,7 +104,7 @@ describe('manual AliExpress synchronization route', () => {
       }],
     })
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
-    const response = await createAdminApp(identity(['operations']), fresh).request(url, {
+    const response = await createAdminApp(identity(['operations'])).request(url, {
       method: 'POST', headers, body: JSON.stringify(validBody),
     }, env)
     expect(response.status).toBe(200)

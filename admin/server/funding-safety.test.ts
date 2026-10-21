@@ -11,9 +11,9 @@ describe('Phase 3E.1 funding mutation boundary',()=>{
     expect(worker).toContain("app.post('/api/admin/actions/funding/:id/cancel'")
     expect(worker).not.toMatch(/actions\/funding\/[^'`]*edit|actions\/funding\/[^'`]*status/i)
   })
-  it('uses finance capability, recent auth for confirmation, Origin/CSRF, reason, exact amount and idempotency',()=>{
+  it('uses finance capability, Origin/CSRF, reason, exact amount and idempotency without a fresh-login gate',()=>{
     expect(worker).toContain("hasCapability(actor,'funding_confirm')")
-    expect(worker).toContain('recentAuthVerifier(c.req.raw,c.get(\'accessIdentity\'),c.env)')
+    expect(worker).not.toContain('recentAuthVerifier')
     expect(worker).toContain('validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)')
     expect(actions).toContain('confirmFundsReceived !== true')
     expect(actions).toContain('validateIdempotencyKey')

@@ -29,10 +29,8 @@ const identity = (groups: string[]) => async () => ({
   email: 'finance@example.test', subject: 'verified-access-subject', groups,
   issuedAt: Math.floor(Date.now() / 1000),
 })
-const fresh = vi.fn(async () => ({ authenticatedAt: Math.floor(Date.now() / 1000) }))
 
 beforeEach(() => {
-  fresh.mockClear()
   markAllocationFailed.mockReset().mockResolvedValue({
     resultCode: 'failed_recorded', resultingState: 'failed',
     failedAt: '2026-09-24T10:00:00Z', failureCategory: 'provider_rejected',
@@ -40,12 +38,11 @@ beforeEach(() => {
 })
 
 describe('finance allocation failure route', () => {
-  it('records confirmed unpaid only after finance, HTTP, and recent-auth checks', async () => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+  it('records confirmed unpaid only after finance and HTTP checks', async () => {
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('no-store')
-    expect(fresh).toHaveBeenCalledOnce()
     expect(markAllocationFailed).toHaveBeenCalledWith(expect.objectContaining({
       withdrawalId: 12, allocationId: 34, actorSubject: 'verified-access-subject',
       actorRole: 'finance', failureCategory: 'provider_rejected',
@@ -57,27 +54,24 @@ describe('finance allocation failure route', () => {
   })
 
   it.each(['operations', 'support', 'read_only', 'unknown'])('denies %s', async role => {
-    const response = await createAdminApp(identity([role]), fresh)
+    const response = await createAdminApp(identity([role]))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(403)
-    expect(fresh).not.toHaveBeenCalled()
     expect(markAllocationFailed).not.toHaveBeenCalled()
   })
 
-  it('denies stale or unverifiable Access authentication', async () => {
-    const stale = vi.fn(async () => { throw new Error('stale') })
-    const response = await createAdminApp(identity(['finance']), stale)
+  it('allows an older but valid finance Access session', async () => {
+    const response = await createAdminApp(async () => ({ ...(await identity(['finance'])()), issuedAt: 1 }))
       .request(url, { method: 'POST', headers, body }, env)
-    expect(response.status).toBe(403)
-    await expect(response.json()).resolves.toEqual({ error: 'recent_auth_required' })
-    expect(markAllocationFailed).not.toHaveBeenCalled()
+    expect(response.status).toBe(200)
+    expect(markAllocationFailed).toHaveBeenCalledOnce()
   })
 
   it.each([
     [{ Origin: 'https://other.test' }, 403], [{ 'X-CSRF-Token': '' }, 403],
     [{ Cookie: 'CF_Authorization=aaa.bbb.ccc' }, 403], [{ 'Content-Type': 'text/plain' }, 403],
   ] as const)('enforces the action HTTP boundary %j', async (changes, status) => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers: { ...headers, ...changes }, body }, env)
     expect(response.status).toBe(status)
     expect(markAllocationFailed).not.toHaveBeenCalled()
@@ -90,7 +84,7 @@ describe('finance allocation failure route', () => {
     [JSON.stringify({ ...validBody, confirmNoValueDelivered: false })],
     [JSON.stringify({ ...validBody, confirmNoValueDelivered: undefined })],
   ])('rejects malformed or uncertain input %s', async invalidBody => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body: invalidBody }, env)
     expect(response.status).toBe(400)
     expect(markAllocationFailed).not.toHaveBeenCalled()
@@ -100,14 +94,14 @@ describe('finance allocation failure route', () => {
     markAllocationFailed.mockResolvedValue({
       resultCode, resultingState: null, failedAt: null, failureCategory: null,
     })
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(status)
   })
 
   it('logs no reason, destination, or identity token', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
-    await createAdminApp(identity(['finance']), fresh)
+    await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     const output = log.mock.calls.flat().join(' ')
     expect(output).not.toContain(validBody.reason)

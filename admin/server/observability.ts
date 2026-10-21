@@ -7,7 +7,7 @@ export interface AdminOperationalLog {
   orderId?: string
   conflictId?: number
   batchId?: number
-  outcome: 'started' | 'completed' | 'failed' | 'success' | 'duplicate' | 'created' | 'confirmed' | 'cancelled' | 'not_found' | 'conflict' | 'already_acknowledged' | 'wrong_state' | 'forbidden' | 'recent_auth_required' | 'unavailable' | 'disabled' | 'replacement_requested' | 'no_change' | 'needs_review' | 'stale' | 'rate_limited' | 'malformed' | 'cooldown'
+  outcome: 'started' | 'completed' | 'failed' | 'success' | 'duplicate' | 'created' | 'confirmed' | 'cancelled' | 'not_found' | 'conflict' | 'already_acknowledged' | 'wrong_state' | 'forbidden' | 'unavailable' | 'disabled' | 'replacement_requested' | 'no_change' | 'needs_review' | 'stale' | 'rate_limited' | 'malformed' | 'cooldown'
   durationMs: number
   actorCapability?: string
   actorSubject?: string

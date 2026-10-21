@@ -31,10 +31,8 @@ const identity = (groups: string[]) => async () => ({
   groups,
   issuedAt: Math.floor(Date.now() / 1000),
 })
-const fresh = vi.fn(async () => ({ authenticatedAt: Math.floor(Date.now() / 1000) }))
 
 beforeEach(() => {
-  fresh.mockClear()
   revealWithdrawalAllocationDestination.mockReset().mockResolvedValue({
     resultCode: 'revealed',
     methodCode: 'usdt',
@@ -47,13 +45,12 @@ beforeEach(() => {
 })
 
 describe('finance destination reveal route', () => {
-  it('returns a no-store destination only after finance and recent-auth checks', async () => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+  it('returns a no-store destination only after finance authorization', async () => {
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('no-store')
     expect(response.headers.get('pragma')).toBe('no-cache')
-    expect(fresh).toHaveBeenCalledOnce()
     expect(revealWithdrawalAllocationDestination).toHaveBeenCalledWith(
       expect.objectContaining({
         withdrawalId: 12,
@@ -70,22 +67,19 @@ describe('finance destination reveal route', () => {
     })
   })
 
-  it.each(['operations', 'support', 'read_only', 'unknown'])('denies %s before recent auth and database access', async role => {
-    const response = await createAdminApp(identity([role]), fresh)
+  it.each(['operations', 'support', 'read_only', 'unknown'])('denies %s before database access', async role => {
+    const response = await createAdminApp(identity([role]))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(403)
-    expect(fresh).not.toHaveBeenCalled()
     expect(revealWithdrawalAllocationDestination).not.toHaveBeenCalled()
   })
 
-  it('fails closed when recent authentication cannot be verified', async () => {
-    const stale = vi.fn(async () => { throw new Error('stale') })
-    const response = await createAdminApp(identity(['finance']), stale)
+  it('allows an older but valid finance Access session', async () => {
+    const response = await createAdminApp(async () => ({ ...(await identity(['finance'])()), issuedAt: 1 }))
       .request(url, { method: 'POST', headers, body }, env)
-    expect(response.status).toBe(403)
+    expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('no-store')
-    await expect(response.json()).resolves.toEqual({ error: 'recent_auth_required' })
-    expect(revealWithdrawalAllocationDestination).not.toHaveBeenCalled()
+    expect(revealWithdrawalAllocationDestination).toHaveBeenCalledOnce()
   })
 
   it.each([
@@ -94,7 +88,7 @@ describe('finance destination reveal route', () => {
     [{ Cookie: 'CF_Authorization=aaa.bbb.ccc' }, 403],
     [{ 'Content-Type': 'text/plain' }, 403],
   ] as const)('enforces the action HTTP boundary %j', async (changes, status) => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers: { ...headers, ...changes }, body }, env)
     expect(response.status).toBe(status)
     expect(revealWithdrawalAllocationDestination).not.toHaveBeenCalled()
@@ -105,7 +99,7 @@ describe('finance destination reveal route', () => {
     [JSON.stringify({ reason: 'xx' }), 400],
     [JSON.stringify({ reason: 'Valid reason', actor: 'fake' }), 400],
   ] as const)('rejects untrusted or malformed body %s', async (invalidBody, status) => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body: invalidBody }, env)
     expect(response.status).toBe(status)
     expect(revealWithdrawalAllocationDestination).not.toHaveBeenCalled()
@@ -115,7 +109,7 @@ describe('finance destination reveal route', () => {
     ['0', '34'], ['12', '0'], ['2147483648', '34'], ['12', 'not-an-id'],
   ])('rejects invalid identifiers %s/%s', async (withdrawalId, allocationId) => {
     const target = url.replace('/12/allocations/34/', '/' + withdrawalId + '/allocations/' + allocationId + '/')
-    expect((await createAdminApp(identity(['finance']), fresh)
+    expect((await createAdminApp(identity(['finance']))
       .request(target, { method: 'POST', headers, body }, env)).status).toBe(400)
   })
 
@@ -123,7 +117,7 @@ describe('finance destination reveal route', () => {
     revealWithdrawalAllocationDestination.mockResolvedValue({
       resultCode, methodCode: null, destination: null,
     })
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(status)
     expect(await response.text()).not.toContain('SYNTHETIC')
@@ -131,7 +125,7 @@ describe('finance destination reveal route', () => {
 
   it('never logs destination content', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
-    await createAdminApp(identity(['finance']), fresh)
+    await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     expect(log.mock.calls.flat().join(' ')).not.toContain('SYNTHETIC-FULL-WALLET')
     log.mockRestore()

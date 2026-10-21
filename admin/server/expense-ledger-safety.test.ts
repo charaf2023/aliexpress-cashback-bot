@@ -24,9 +24,9 @@ describe('expense ledger static security boundary',()=>{
     expect(migration).toContain("status='superseded'")
     expect(migration).toContain("status='voided'")
   })
-  it('requires Finance, recent authentication, Origin/CSRF/JSON, reason, confirmation, and idempotency',()=>{
+  it('requires Finance, Origin/CSRF/JSON, reason, confirmation, and idempotency',()=>{
     expect(worker).toContain("hasCapability(actor,'expense_manage')")
-    expect(worker).toContain('recentAuthVerifier')
+    expect(worker).not.toContain('recentAuthVerifier')
     expect(worker).toContain('validateActionHttpRequest')
     expect(actions).toContain('validateIdempotencyKey')
     expect(actions).toContain('value.confirm !== true')

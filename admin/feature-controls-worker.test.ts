@@ -55,12 +55,10 @@ describe('Admin System Controls routes', () => {
   })
 
   it.each(['operations', 'finance'])('lets authorized %s change a control without recent auth', async (role) => {
-    const recent = vi.fn()
-    const response = await createAdminApp(identity([role]), recent).request(url, {
+    const response = await createAdminApp(identity([role])).request(url, {
       method: 'POST', headers, body: JSON.stringify(body),
     }, env)
     expect(response.status).toBe(200)
-    expect(recent).not.toHaveBeenCalled()
     expect(changeFeatureControl).toHaveBeenCalledWith(expect.objectContaining({
       featureId: 'ORDER_CLAIM_SUBMISSION', actorRole: role, reason: body.reason,
     }), env)

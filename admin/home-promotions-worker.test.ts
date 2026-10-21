@@ -30,7 +30,7 @@ const env = { ASSETS: { fetch: async () => new Response('asset') } as unknown as
 const verified = async () => ({ email: 'owner@example.test', subject: 'owner-subject', groups: [], issuedAt: null })
 const identity = async (_request: Request, value: Awaited<ReturnType<typeof verified>>) => value
 const actor = (role: AdminActor['roles'][number]): AdminActor => ({ subject: `${role}-subject`, email: null, roles: [role], authenticatedAt: null })
-const appFor = (role: AdminActor['roles'][number]) => createAdminApp(verified, undefined, identity as never, async () => actor(role), true)
+const appFor = (role: AdminActor['roles'][number]) => createAdminApp(verified, identity as never, async () => actor(role), true)
 const headers = { 'Cf-Access-Jwt-Assertion': 'verified-token', 'content-type': 'application/json', origin: 'https://admin.test', cookie: 'admin_csrf=test-csrf', 'x-csrf-token': 'test-csrf' }
 const local = { en: 'Deal', ar: 'عرض', fr: 'Offre' }
 const body = JSON.stringify({ id: null, expectedVersion: null, campaignName: '11.11', priority: 1, enabled: true, published: false,

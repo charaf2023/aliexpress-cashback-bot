@@ -31,10 +31,8 @@ const identity = (groups: string[]) => async () => ({
   email: 'finance@example.test', subject: 'verified-access-subject', groups,
   issuedAt: Math.floor(Date.now() / 1000),
 })
-const fresh = vi.fn(async () => ({ authenticatedAt: Math.floor(Date.now() / 1000) }))
 
 beforeEach(() => {
-  fresh.mockClear()
   markMobileAllocationPaid.mockReset().mockResolvedValue({
     resultCode: 'paid_recorded', resultingState: 'paid', paidAt: '2026-09-23T10:01:00Z',
     actualPayoutAmount: '2120', actualPayoutCurrency: 'DZD', exchangeRate: '265',
@@ -44,12 +42,11 @@ beforeEach(() => {
 })
 
 describe('finance mobile allocation paid route', () => {
-  it('records evidence after finance, HTTP-boundary, and recent-auth checks', async () => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+  it('records evidence after finance and HTTP-boundary checks', async () => {
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('no-store')
-    expect(fresh).toHaveBeenCalledOnce()
     expect(markMobileAllocationPaid).toHaveBeenCalledWith(expect.objectContaining({
       withdrawalId: 12, allocationId: 34, actorSubject: 'verified-access-subject',
       actorRole: 'finance', actualDzdAmount: '2120.00', usdToDzdRate: '265',
@@ -61,27 +58,24 @@ describe('finance mobile allocation paid route', () => {
   })
 
   it.each(['operations', 'support', 'read_only', 'unknown'])('denies %s', async role => {
-    const response = await createAdminApp(identity([role]), fresh)
+    const response = await createAdminApp(identity([role]))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(403)
-    expect(fresh).not.toHaveBeenCalled()
     expect(markMobileAllocationPaid).not.toHaveBeenCalled()
   })
 
-  it('requires a fresh Access authentication', async () => {
-    const stale = vi.fn(async () => { throw new Error('stale') })
-    const response = await createAdminApp(identity(['finance']), stale)
+  it('allows an older but valid finance Access session', async () => {
+    const response = await createAdminApp(async () => ({ ...(await identity(['finance'])()), issuedAt: 1 }))
       .request(url, { method: 'POST', headers, body }, env)
-    expect(response.status).toBe(403)
-    await expect(response.json()).resolves.toEqual({ error: 'recent_auth_required' })
-    expect(markMobileAllocationPaid).not.toHaveBeenCalled()
+    expect(response.status).toBe(200)
+    expect(markMobileAllocationPaid).toHaveBeenCalledOnce()
   })
 
   it.each([
     [{ Origin: 'https://other.test' }, 403], [{ 'X-CSRF-Token': '' }, 403],
     [{ Cookie: 'CF_Authorization=aaa.bbb.ccc' }, 403], [{ 'Content-Type': 'text/plain' }, 403],
   ] as const)('enforces the action HTTP boundary %j', async (changes, status) => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers: { ...headers, ...changes }, body }, env)
     expect(response.status).toBe(status)
     expect(markMobileAllocationPaid).not.toHaveBeenCalled()
@@ -93,7 +87,7 @@ describe('finance mobile allocation paid route', () => {
     [JSON.stringify({ ...validBody, actualDzdAmount: '2120.001' })],
     [JSON.stringify({ ...validBody, confirmedExternalTopup: false })],
   ])('rejects malformed or untrusted body %s', async invalidBody => {
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body: invalidBody }, env)
     expect(response.status).toBe(400)
     expect(markMobileAllocationPaid).not.toHaveBeenCalled()
@@ -105,7 +99,7 @@ describe('finance mobile allocation paid route', () => {
       actualPayoutCurrency: null, exchangeRate: null, exchangeRateSource: null,
       exchangeRateQuotedAt: null, maskedExternalReference: null,
     })
-    const response = await createAdminApp(identity(['finance']), fresh)
+    const response = await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     expect(response.status).toBe(status)
     expect(await response.text()).not.toContain('SAFE-REFERENCE-001')
@@ -113,7 +107,7 @@ describe('finance mobile allocation paid route', () => {
 
   it('never logs payout evidence, operator destination, or provider reference', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
-    await createAdminApp(identity(['finance']), fresh)
+    await createAdminApp(identity(['finance']))
       .request(url, { method: 'POST', headers, body }, env)
     const output = log.mock.calls.flat().join(' ')
     expect(output).not.toMatch(/2120|265|SAFE-REFERENCE|phone|operator/i)

@@ -86,14 +86,12 @@ describe('Admin unified Support routes', () => {
   })
 
   it.each(['close', 'reopen'] as const)('requires reason and confirmation to %s without recent authentication', async action => {
-    const recent = vi.fn()
-    const response = await createAdminApp(identity('operations'), recent).request(
+    const response = await createAdminApp(identity('operations')).request(
       `https://admin.test/api/admin/actions/support/${reference}/${action}`,
       { method: 'POST', headers, body: JSON.stringify({ reason: 'Customer request resolved', idempotencyKey: `support-${action}-key-0001`, confirmed: true }) }, env,
     )
     expect(response.status).toBe(200)
     expect(mocks.state).toHaveBeenCalledWith(action, reference, expect.anything(), expect.objectContaining({ role: 'operations' }), env)
-    expect(recent).not.toHaveBeenCalled()
   })
 
   it('preserves Origin, CSRF, body validation, and does not kick delivery after rejection', async () => {

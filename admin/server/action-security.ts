@@ -121,8 +121,8 @@ export function actorFromAccessIdentity(
     subject: identity.subject ?? 'unknown',
     email: identity.email,
     roles,
-    // Access application JWT issuance is not proof of a fresh interactive login.
-    // Sensitive routes must use verifyRecentAccessAuthentication separately.
+    // The application JWT is validated on every Admin request; its issue time
+    // is not an additional authorization or capability requirement.
     authenticatedAt: null,
   }
 }

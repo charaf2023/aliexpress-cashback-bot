@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
 import type { AliExpressEnv } from '../src/aliexpress/client'
-import { AccessIdentityUnavailableError, resolveAccessIdentity, verifyAccessJwt, verifyRecentAccessAuthentication, type AccessConfig, type AccessIdentity, type AccessIdentityDiagnostic } from './server/auth'
+import { AccessIdentityUnavailableError, resolveAccessIdentity, verifyAccessJwt, type AccessConfig, type AccessIdentity, type AccessIdentityDiagnostic } from './server/auth'
 import { ADMIN_CAPABILITIES, actorFromAccessIdentity, adminRoleLabel, hasCapability, isKnownAdminReader, validateActionHttpRequest, validateActionRequest, validateReason, type AdminActor, type AdminSubjectRoleConfig } from './server/action-security'
 import { acknowledgeFailedNotification, retryFailedNotification } from './server/notification-actions'
 import { getNotificationDetail, listNotificationActionAudit } from './server/notification-read-service'
@@ -214,7 +214,6 @@ export function parseExpenseListInput(url: URL): ExpenseListInput | null {
 
 export function createAdminApp(
   accessVerifier: typeof verifyAccessJwt = verifyAccessJwt,
-  recentAuthVerifier: typeof verifyRecentAccessAuthentication = verifyRecentAccessAuthentication,
   identityResolver: typeof resolveAccessIdentity = resolveAccessIdentity,
   principalResolver: typeof resolveAdminPrincipal = resolveAdminPrincipal,
   useDatabasePrincipals = false,
@@ -518,7 +517,6 @@ export function createAdminApp(
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
     const bounded=await readBoundedBody(c.req.raw,4*1024).catch(()=>null);if(!bounded)return c.json({error:'invalid_request'},400);if(!bounded.ok)return c.json({error:'payload_too_large'},413)
     const parsed=parseTeamMemberCreate(parseJsonObject(bounded.bytes));if(!parsed)return c.json({error:'invalid_request'},400)
-    if(parsed.role==='owner'){try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}}
     try{const result=await createAdminTeamMember(parsed,{subject:actor.subject,email:actor.email,role:'owner',requestId:crypto.randomUUID()},c.env);return c.json({status:result?.result_code,principalId:Number(result?.principal_id),version:Number(result?.version)})}catch{return c.json({error:'unavailable'},503)}
   })
   app.post('/api/admin/actions/team/:id',async(c)=>{
@@ -527,7 +525,6 @@ export function createAdminApp(
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
     const bounded=await readBoundedBody(c.req.raw,4*1024).catch(()=>null);if(!bounded)return c.json({error:'invalid_request'},400);if(!bounded.ok)return c.json({error:'payload_too_large'},413)
     const parsed=parseTeamMemberChange(parseJsonObject(bounded.bytes));if(!parsed)return c.json({error:'invalid_request'},400)
-    if((parsed.action==='change_role'&&parsed.role==='owner')||parsed.action==='restore'){try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}}
     try{const result=await changeAdminTeamMember(id,parsed,{subject:actor.subject,email:actor.email,role:'owner',requestId:crypto.randomUUID()},c.env);if(result?.result_code==='stale')return c.json({error:'stale_admin_principal_version',currentVersion:Number(result.version)},409);if(['last_owner','invalid_state'].includes(String(result?.result_code)))return c.json({error:result?.result_code},409);if(result?.result_code==='not_found')return c.json({error:'not_found'},404);return c.json({status:result?.result_code,role:result?.resulting_role,state:result?.resulting_state,version:Number(result?.version)})}catch{return c.json({error:'unavailable'},503)}
   })
   app.get('/api/admin/operations', async (c) => {
@@ -841,16 +838,6 @@ export function createAdminApp(
     const startedAt = Date.now()
     const actorCapability = actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only'
     try {
-      await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env)
-    } catch {
-      logAdminOperationalEvent({
-        event: 'withdrawal.allocation.destination_reveal', requestId,
-        withdrawalId, allocationId, outcome: 'recent_auth_required',
-        durationMs: Date.now() - startedAt, actorCapability,
-      })
-      return c.json({ error: 'recent_auth_required' }, 403)
-    }
-    try {
       const result = await revealWithdrawalAllocationDestination({
         withdrawalId, allocationId, actorSubject: actor.subject,
         actorEmail: actor.email, actorRole: 'finance', requestId,
@@ -898,16 +885,6 @@ export function createAdminApp(
     const requestId = crypto.randomUUID()
     const startedAt = Date.now()
     const actorCapability = actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only'
-    try {
-      await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env)
-    } catch {
-      logAdminOperationalEvent({
-        event: 'withdrawal.allocation.mark_paid_usdt', requestId,
-        withdrawalId, allocationId, outcome: 'recent_auth_required',
-        durationMs: Date.now() - startedAt, actorCapability,
-      })
-      return c.json({ error: 'recent_auth_required' }, 403)
-    }
     try {
       const result = await markUsdtAllocationPaid({
         withdrawalId, allocationId, actorSubject: actor.subject,
@@ -959,16 +936,6 @@ export function createAdminApp(
     const requestId = crypto.randomUUID()
     const startedAt = Date.now()
     const actorCapability = actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only'
-    try {
-      await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env)
-    } catch {
-      logAdminOperationalEvent({
-        event: 'withdrawal.allocation.mark_paid_mobile', requestId,
-        withdrawalId, allocationId, outcome: 'recent_auth_required',
-        durationMs: Date.now() - startedAt, actorCapability,
-      })
-      return c.json({ error: 'recent_auth_required' }, 403)
-    }
     try {
       const result = await markMobileAllocationPaid({
         withdrawalId, allocationId, actorSubject: actor.subject,
@@ -1024,16 +991,6 @@ export function createAdminApp(
     const startedAt = Date.now()
     const actorCapability = actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only'
     try {
-      await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env)
-    } catch {
-      logAdminOperationalEvent({
-        event: 'withdrawal.allocation.mark_failed', requestId,
-        withdrawalId, allocationId, outcome: 'recent_auth_required',
-        durationMs: Date.now() - startedAt, actorCapability,
-      })
-      return c.json({ error: 'recent_auth_required' }, 403)
-    }
-    try {
       const result = await markAllocationFailed({
         withdrawalId, allocationId, actorSubject: actor.subject,
         actorEmail: actor.email, actorRole: 'finance', requestId, ...parsed,
@@ -1082,12 +1039,6 @@ export function createAdminApp(
     const startedAt = Date.now()
     const actorCapability = actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only'
     try {
-      await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env)
-    } catch {
-      logAdminOperationalEvent({ event: 'withdrawal.allocation.retry_failed', requestId, withdrawalId, allocationId, outcome: 'recent_auth_required', durationMs: Date.now() - startedAt, actorCapability })
-      return c.json({ error: 'recent_auth_required' }, 403)
-    }
-    try {
       const result = await retryFailedAllocation({
         withdrawalId, allocationId, actorSubject: actor.subject, actorEmail: actor.email,
         actorRole: 'finance', requestId, ...parsed,
@@ -1113,7 +1064,6 @@ export function createAdminApp(
     let body: unknown; try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
     const parsed = parseReplacementRequestBody(body); if (!parsed) return c.json({ error: 'invalid_request' }, 400)
     const requestId = crypto.randomUUID(); const startedAt = Date.now(); const actorCapability = actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only'
-    try { await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env) } catch { logAdminOperationalEvent({ event:'withdrawal.allocation.replacement_requested', requestId, withdrawalId, allocationId, outcome:'recent_auth_required', durationMs:Date.now()-startedAt, actorCapability }); return c.json({ error:'recent_auth_required' },403) }
     try {
       const result = await requestAllocationReplacement({ withdrawalId, allocationId, actorSubject: actor.subject, actorEmail: actor.email, requestId, ...parsed }, c.env)
       const outcome = result.resultCode === 'replacement_requested' ? 'success' : result.resultCode === 'duplicate' ? 'duplicate' : result.resultCode === 'not_found' ? 'not_found' : 'conflict'
@@ -1136,10 +1086,6 @@ export function createAdminApp(
     const parsed = parseFinalizeWithdrawalBody(body)
     if (!parsed) return c.json({ error: 'invalid_request' }, 400)
     const requestId = crypto.randomUUID(); const startedAt = Date.now(); const actorCapability = actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only'
-    try { await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env) } catch {
-      logAdminOperationalEvent({ event:'withdrawal.finalize_paid', requestId, withdrawalId, outcome:'recent_auth_required', durationMs:Date.now()-startedAt, actorCapability })
-      return c.json({ error:'recent_auth_required' },403)
-    }
     try {
       const result = await finalizeWithdrawalPaid({ withdrawalId, actorSubject: actor.subject, actorEmail: actor.email, actorRole:'finance', requestId, ...parsed }, c.env)
       const outcome = result.resultCode === 'finalized' ? 'success' : result.resultCode === 'duplicate' ? 'duplicate' : result.resultCode === 'not_found' ? 'not_found' : 'conflict'
@@ -1279,10 +1225,6 @@ export function createAdminApp(
       try { body=await c.req.json() } catch { return c.json({ error:'invalid_request' },400) }
       const parsed=parseFinancialReconciliationReviewBody(body)
       if (!parsed) return c.json({ error:'invalid_request' },400)
-      try { await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env) } catch {
-        logAdminOperationalEvent({ event:'financial_reconciliation.review', requestId, conflictId, outcome:'recent_auth_required', durationMs:Date.now()-startedAt, actorCapability })
-        return c.json({ error:'recent_auth_required' },403)
-      }
       try {
         const result=await reviewFinancialReconciliationConflict({
           conflictId,action:action==='acknowledge'?'acknowledge':action==='resolve-external'?'external_verified':'false_positive',
@@ -1316,7 +1258,6 @@ export function createAdminApp(
       if (!hasCapability(actor, 'withdrawal_method_manage')) return c.json({ error: 'forbidden' }, 403)
       const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
       if (!http.ok) return c.json({ error: http.error }, 403)
-      try { await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env) } catch { return c.json({ error: 'recent_auth_required' }, 403) }
       const methodId = operation === 'update' ? positiveId(c.req.param('methodId')) : null
       if (operation === 'update' && !methodId) return c.json({ error: 'invalid_request' }, 400)
       let body: unknown
@@ -1340,7 +1281,6 @@ export function createAdminApp(
       if (!hasCapability(actor, 'withdrawal_method_manage')) return c.json({ error: 'forbidden' }, 403)
       const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
       if (!http.ok) return c.json({ error: http.error }, 403)
-      try { await recentAuthVerifier(c.req.raw, c.get('accessIdentity'), c.env) } catch { return c.json({ error: 'recent_auth_required' }, 403) }
       const methodId = positiveId(c.req.param('methodId'))
       if (!methodId) return c.json({ error: 'invalid_request' }, 400)
       let body: unknown
@@ -1502,10 +1442,6 @@ export function createAdminApp(
     const parsed=parseConfirmFundingBody(body)
     if(!parsed) return c.json({error:'invalid_request'},400)
     const requestId=crypto.randomUUID(),startedAt=Date.now(),actorCapability=actor.roles[0]==='owner'?'finance':actor.roles.join(',')||'read_only'
-    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{
-      logAdminOperationalEvent({event:'funding.confirm',requestId,batchId,outcome:'recent_auth_required',durationMs:Date.now()-startedAt,actorCapability})
-      return c.json({error:'recent_auth_required'},403)
-    }
     try{
       const result=await confirmFundingReceived({batchId,...parsed,actorSubject:actor.subject,actorEmail:actor.email,requestId},c.env)
       logAdminOperationalEvent({event:'funding.confirm',requestId,batchId,outcome:result.resultCode==='confirmed'?'confirmed':result.resultCode==='duplicate'?'duplicate':result.resultCode==='not_found'?'not_found':'conflict',durationMs:Date.now()-startedAt,actorCapability})
@@ -1675,7 +1611,6 @@ export function createAdminApp(
     if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
     if(!http.ok)return c.json({error:http.error},403)
-    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
     let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
     const parsed=parseExpenseMutation(body);if(!parsed)return c.json({error:'invalid_request'},400)
     try{
@@ -1689,7 +1624,6 @@ export function createAdminApp(
     if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
     if(!expenseId)return c.json({error:'invalid_request'},400)
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
-    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
     let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
     const parsed=parseExpenseMutation(body);if(!parsed)return c.json({error:'invalid_request'},400)
     try{
@@ -1704,7 +1638,6 @@ export function createAdminApp(
     if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
     if(!expenseId)return c.json({error:'invalid_request'},400)
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
-    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
     let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
     const parsed=parseVoidExpense(body);if(!parsed)return c.json({error:'invalid_request'},400)
     try{
@@ -1717,7 +1650,6 @@ export function createAdminApp(
   app.post('/api/admin/actions/expense-categories', async (c) => {
     const actor=c.get('actionActor');if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
-    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
     let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
     const parsed=parseCreateExpenseCategory(body);if(!parsed)return c.json({error:'invalid_request'},400)
     try{
@@ -1731,7 +1663,6 @@ export function createAdminApp(
     if(!hasCapability(actor,'expense_manage'))return c.json({error:'forbidden'},403)
     if(!categoryId)return c.json({error:'invalid_request'},400)
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin);if(!http.ok)return c.json({error:http.error},403)
-    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
     let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
     const parsed=parseUpdateExpenseCategory(body);if(!parsed)return c.json({error:'invalid_request'},400)
     try{
@@ -1750,7 +1681,6 @@ export function createAdminApp(
     if(!hasCapability(actor,'business_settings_manage')) return c.json({error:'forbidden'},403)
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
     if(!http.ok) return c.json({error:http.error},403)
-    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
     let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
     const parsed=parseMinimumWithdrawalAction(body)
     if(!parsed)return c.json({error:'invalid_request'},400)
@@ -1765,7 +1695,6 @@ export function createAdminApp(
     if(!hasCapability(actor,'business_settings_manage')) return c.json({error:'forbidden'},403)
     const http=validateActionHttpRequest(c.req.raw,new URL(c.req.url).origin)
     if(!http.ok) return c.json({error:http.error},403)
-    try{await recentAuthVerifier(c.req.raw,c.get('accessIdentity'),c.env)}catch{return c.json({error:'recent_auth_required'},403)}
     let body:unknown;try{body=await c.req.json()}catch{return c.json({error:'invalid_request'},400)}
     const parsed=parseCustomerShareAction(body)
     if(!parsed)return c.json({error:'invalid_request'},400)
@@ -1780,4 +1709,4 @@ export function createAdminApp(
   return app
 }
 
-export default createAdminApp(verifyAccessJwt,verifyRecentAccessAuthentication,resolveAccessIdentity,resolveAdminPrincipal,true)
+export default createAdminApp(verifyAccessJwt,resolveAccessIdentity,resolveAdminPrincipal,true)
