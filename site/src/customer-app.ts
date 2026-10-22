@@ -1,6 +1,7 @@
 import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
 import { customerRequests } from './customer-requests'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
+import { trackMetaPageView } from './meta-pixel'
 import { renderPromotionHeroHome, renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
@@ -1005,6 +1006,7 @@ function installCustomerNavigation(root: HTMLElement): void {
   const navigate = () => {
     const previous = currentUrl
     currentUrl = location.href
+    trackMetaPageView()
     // Match the acquisition capture and same-origin referrer of document navigation.
     void captureAcquisitionEntry(previous)
     void initializeCustomerApp(root)

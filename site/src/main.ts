@@ -7,8 +7,10 @@ import { metadataForRoute, renderPublicPage } from './public-pages'
 import { initializeCountryOnboarding, initializeCustomerApp, initializeIdentityDecision } from './customer-app'
 import { canonicalUrl } from './production-origin'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
+import { trackMetaPageView } from './meta-pixel'
 
 void captureAcquisitionEntry()
+trackMetaPageView()
 
 const rootElement = document.querySelector<HTMLElement>('#app')
 if (!rootElement) throw new Error('Cashly site root is unavailable.')

@@ -79,7 +79,7 @@ describe('signed-in promotional Home', () => {
     } } })
     expect(html).toContain(`<img data-promo-image src="${image}"`)
     const headers = readFileSync(new URL('../public/_headers', import.meta.url), 'utf8')
-    expect(headers).toContain("img-src 'self' data: https://ae01.alicdn.com https://ae-pic-a1.aliexpress-media.com;")
+    expect(headers).toContain("img-src 'self' data: https://ae01.alicdn.com https://ae-pic-a1.aliexpress-media.com https://www.facebook.com;")
     expect(headers).not.toMatch(/img-src[^;]*\*/)
   })
   it('uses a rounded square clipped image frame and an in-frame safe fallback for marketplace products', () => {
