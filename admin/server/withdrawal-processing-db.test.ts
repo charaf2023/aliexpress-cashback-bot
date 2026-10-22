@@ -870,6 +870,25 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select destination_type || '|' || payout_currency || '|' || enabled::text || '|' || customer_presentation_revision from public.withdrawal_payment_methods where code='manual_builder';").output).toBe('manual_payout|DZD|true|2')
     expect(query("set role admin_actions; update public.withdrawal_payment_methods set enabled=false where code='manual_builder';", true).status).not.toBe(0)
   })
+  it.each(['DZD', 'USD'])('enables a newly created %s manual method with one required rip field', currency => {
+    const code = `ccp_baridimob_${currency.toLowerCase()}`
+    const schema = JSON.stringify({
+      version: 2,
+      name: { ar: 'بريدي موب', en: 'BaridiMob', fr: 'BaridiMob' },
+      instructions: { ar: 'أدخل بيانات الحساب', en: 'Enter account details', fr: 'Saisissez les coordonnées' },
+      fields: [{ key: 'rip', order: 10, required: true, type: 'text', validation: 'plain_text',
+        label: { ar: 'رقم الحساب', en: 'Account number', fr: 'Numéro de compte' },
+        help: { ar: 'أدخل رقم الحساب', en: 'Enter account number', fr: 'Saisissez le numéro' } }],
+    }).replace(/'/g, "''")
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.configure_manual_withdrawal_method('create',null,'${code}','BaridiMob','${currency}',30,5,null,'Enter destination','Manual payment only','finance-actor','finance@example.invalid','finance','${code}-create','${code}-create-key-0001','Create manual payout Draft');`).output).toBe('created')
+    const id = query(`select id from public.withdrawal_payment_methods where code='${code}';`).output
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.configure_withdrawal_method_presentation(${id},'${schema}'::jsonb,'finance-actor','finance@example.invalid','finance','${code}-form','${code}-form-key-000001','Configure customer form');`).output).toBe('updated')
+    expect(query(`select destination_type || '|' || payout_currency || '|' || enabled::text || '|' || customer_presentation_revision::text || '|' || (customer_presentation->'fields'->0->>'key') from public.withdrawal_payment_methods where id=${id};`).output).toBe(`manual_payout|${currency}|false|2|rip`)
+    expect(query(`select code || '|' || minimum_allocation_usd::text || '|' || coalesce(maximum_allocation_usd::text,'none') || '|' || display_order::text || '|' || (customer_presentation->'name'->>'en') || '|' || (customer_presentation->'fields'->0->'label'->>'fr') from public.withdrawal_payment_methods where id=${id};`).output)
+      .toBe(`${code}|5|none|30|BaridiMob|Numéro de compte`)
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.set_manual_withdrawal_method_enabled(${id},true,'finance-actor','finance@example.invalid','finance','${code}-enable','${code}-enable-key-0001','Enable manual payout');`).output).toBe('enabled')
+    expect(query(`select enabled::text from public.withdrawal_payment_methods where id=${id};`).output).toBe('true')
+  })
   it('rejects under-allocation and disabled methods without reserving cashback', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
     await createWithdrawalRequest({ userId: 1, expectedAmountUsd: '5.1250003', allocations: [

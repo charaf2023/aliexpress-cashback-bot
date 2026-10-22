@@ -9,6 +9,14 @@ const nextField = (order: number): ManualMethodField => ({
   label: blank(), help: blank(),
 })
 
+export function changeManualFieldType(field: ManualMethodField, type: ManualMethodField['type']): ManualMethodField {
+  const { options: _previousOptions, ...base } = field
+  const validation = type === 'number' ? 'numeric' : type === 'phone' ? 'phone' : 'plain_text'
+  return type === 'select'
+    ? { ...base, type, validation, options: [{ value: 'one', label: blank() }, { value: 'two', label: blank() }] }
+    : { ...base, type, validation }
+}
+
 export function ManualMethodBuilder({ value, onChange }: {
   value: ManualMethodPresentation
   onChange: (value: ManualMethodPresentation) => void
@@ -40,11 +48,9 @@ export function ManualMethodBuilder({ value, onChange }: {
           <button type="button" disabled={position === value.fields.length - 1} onClick={() => move(position, 1)}>Move down</button>
           <button type="button" onClick={() => onChange({ ...value, fields: value.fields.filter((_, position) => position !== index).map((item, position) => ({ ...item, order: (position + 1) * 10 })) })}>Remove</button></div>
         <label>Stable field key<input maxLength={32} value={field.key} onChange={event => updateField(index, item => ({ ...item, key: event.target.value }))} /></label>
-        <label>Field type<select value={field.type} onChange={event => updateField(index, item => {
-          const type = event.target.value as ManualMethodField['type']
-          return { ...item, type, validation: type === 'number' ? 'numeric' : type === 'phone' ? 'phone' : 'plain_text',
-            options: type === 'select' ? [{ value: 'one', label: blank() }, { value: 'two', label: blank() }] : undefined }
-        })}><option value="text">Text</option><option value="number">Number</option><option value="phone">Phone</option><option value="select">Select</option></select></label>
+        <label>Field type<select value={field.type} onChange={event => updateField(index, item =>
+          changeManualFieldType(item, event.target.value as ManualMethodField['type'])
+        )}><option value="text">Text</option><option value="number">Number</option><option value="phone">Phone</option><option value="select">Select</option></select></label>
         <label>Validation<select value={field.validation} disabled={field.type !== 'text'} onChange={event => updateField(index, item => ({ ...item, validation: event.target.value as ManualValidation }))}>
           <option value="plain_text">Plain text</option><option value="numeric">Numeric</option><option value="phone">Phone</option><option value="account_identifier">Account identifier</option>
         </select></label>

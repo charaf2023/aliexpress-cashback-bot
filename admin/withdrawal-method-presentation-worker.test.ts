@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defaultMethodPresentation } from '../src/withdrawals/method-presentation'
+import { defaultMethodPresentation, type ManualMethodPresentation } from '../src/withdrawals/method-presentation'
+import { AdminApiError } from './app/api'
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), save: vi.fn(), enable: vi.fn() }))
 vi.mock('./server/read-service', async original => ({
@@ -27,6 +28,10 @@ const action = (methodId: number, suffix: string, body: unknown, groups = ['fina
   createAdminApp(identity(groups)).request(`https://admin.test/api/admin/actions/withdrawal-methods/${methodId}/${suffix}`,
     { method: 'POST', headers, body: JSON.stringify(body) }, env)
 const reason = { idempotencyKey: 'method-action-00000001', reason: 'Approved form configuration' }
+const copy = { ar: 'تحويل يدوي', en: 'Manual payout', fr: 'Paiement manuel' }
+const manualPresentation: ManualMethodPresentation = { version: 2, name: copy, instructions: copy, fields: [
+  { key: 'rip', order: 10, required: true, type: 'text', validation: 'plain_text', label: copy, help: copy },
+] }
 
 beforeEach(() => {
   mocks.list.mockReset().mockResolvedValue({ methods: [
@@ -65,5 +70,51 @@ describe('Admin withdrawal presentation and enable boundary', () => {
     const response = await createAdminApp(identity(['finance'])).request('https://admin.test/api/admin/actions/withdrawal-methods/1/enable',
       { method: 'POST', headers: { ...headers, Origin: 'https://evil.test' }, body: JSON.stringify(reason) }, env)
     expect(response.status).toBe(403)
+  })
+
+  it.each(['DZD', 'USD'])('enables a valid manual payout with %s currency', async currency => {
+    mocks.list.mockResolvedValue({ methods: [{ id: 4, destinationType: 'manual_payout', payoutCurrency: currency,
+      customerPresentation: manualPresentation }], audit: [] })
+    const response = await action(4, 'enable', reason)
+    expect(response.status).toBe(200)
+    expect(mocks.enable).toHaveBeenCalledWith(4, true, expect.anything(), env, 'manual_payout')
+  })
+
+  it('keeps the fixed mobile processor enable path intact', async () => {
+    mocks.list.mockResolvedValue({ methods: [{ id: 3, destinationType: 'mobile_topup', payoutCurrency: 'DZD',
+      customerPresentation: defaultMethodPresentation('mobile_topup', 'Mobile Top-up', 'Enter phone details') }], audit: [] })
+    expect((await action(3, 'enable', reason)).status).toBe(200)
+    expect(mocks.enable).toHaveBeenCalledWith(3, true, expect.anything(), env, 'mobile_topup')
+  })
+
+  it('returns an actionable error for a manual payout without customer fields', async () => {
+    mocks.list.mockResolvedValue({ methods: [{ id: 4, destinationType: 'manual_payout', payoutCurrency: 'DZD',
+      customerPresentation: { ...manualPresentation, fields: [] } }], audit: [] })
+    const response = await action(4, 'enable', reason)
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ error: 'INVALID_METHOD_PRESENTATION', detail: expect.stringContaining('at least one') })
+    expect(mocks.enable).not.toHaveBeenCalled()
+    expect(new AdminApiError(422, 'INVALID_METHOD_PRESENTATION', undefined,
+      'Configure AR/EN/FR copy and at least one valid customer destination field before enabling.').message)
+      .toContain('at least one valid customer destination field')
+  })
+
+  it('rejects malformed manual field definitions before the database action', async () => {
+    mocks.list.mockResolvedValue({ methods: [{ id: 4, destinationType: 'manual_payout', payoutCurrency: 'DZD',
+      customerPresentation: { ...manualPresentation, fields: [{ ...manualPresentation.fields[0], key: 'metadata' }] } }], audit: [] })
+    const response = await action(4, 'enable', reason)
+    expect(response.status).toBe(422)
+    expect((await response.json()).error).toBe('INVALID_METHOD_PRESENTATION')
+    expect(mocks.enable).not.toHaveBeenCalled()
+  })
+
+  it('rejects unsupported manual currency and the legacy processor', async () => {
+    mocks.list.mockResolvedValue({ methods: [
+      { id: 4, destinationType: 'manual_payout', payoutCurrency: 'EUR', customerPresentation: manualPresentation },
+      { id: 5, destinationType: 'account_identifier', payoutCurrency: 'DZD', customerPresentation: null },
+    ], audit: [] })
+    expect((await action(4, 'enable', reason)).status).toBe(422)
+    expect((await action(5, 'enable', reason)).status).toBe(409)
+    expect(mocks.enable).not.toHaveBeenCalled()
   })
 })

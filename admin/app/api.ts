@@ -9,7 +9,7 @@ export class AdminApiError extends Error {
         : code === 'NO_PAYOUT_PROCESSOR_CONFIGURED'
           ? 'No payout processor is configured for this destination type. This draft cannot be enabled.'
         : code === 'INVALID_METHOD_PRESENTATION'
-          ? 'Configure AR, EN and FR method copy and all required destination fields before enabling.'
+          ? safeMessage ?? 'Configure AR, EN and FR method copy and all required destination fields before enabling.'
         : code === 'UNSUPPORTED_MANUAL_PAYOUT_CURRENCY'
           ? 'Manual payouts support USD or DZD only.'
         : status === 401
@@ -84,7 +84,7 @@ export async function adminPost<T>(path: string, body: unknown, csrfToken: strin
     let details: unknown
     let safeMessage: string | undefined
     try {
-      const value = await response.json() as { error?: unknown; message?: unknown; blockers?: unknown }
+      const value = await response.json() as { error?: unknown; message?: unknown; detail?: unknown; blockers?: unknown }
       if (typeof value.error === 'string') code = value.error
       const errorCode = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
         ? (value.error as { code?: unknown }).code : undefined
@@ -93,11 +93,12 @@ export async function adminPost<T>(path: string, body: unknown, csrfToken: strin
       if (typeof errorCode === 'string') code = errorCode
       if (typeof value.blockers === 'undefined' && Array.isArray((value.error as { blockers?: unknown } | undefined)?.blockers)) details = (value.error as { blockers: unknown }).blockers
       if (Array.isArray(value.blockers)) details = value.blockers
-      if (typeof errorMessage === 'string') {
+      if (typeof errorMessage === 'string' || code === 'INVALID_METHOD_PRESENTATION' && typeof value.detail === 'string') {
+        const message = typeof errorMessage === 'string' ? errorMessage : value.detail as string
         const correlationId = value.error && typeof value.error === 'object' && !Array.isArray(value.error)
           ? (value.error as { correlationId?: unknown }).correlationId : undefined
         safeMessage = typeof correlationId === 'string' && /^[0-9a-f-]{36}$/i.test(correlationId)
-          ? `${errorMessage} (Reference ID: ${correlationId})` : errorMessage
+          ? `${message} (Reference ID: ${correlationId})` : message
       }
     } catch {
       // Error responses are deliberately reduced to status/code only.
