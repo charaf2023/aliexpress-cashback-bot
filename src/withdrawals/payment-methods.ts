@@ -9,11 +9,12 @@ import {
   isPositiveExactUsd,
   normalizeExactUsd,
 } from './exact-decimal'
-import { parseMethodPresentation, type MethodPresentation } from './method-presentation'
+import { parseMethodPresentation, type WithdrawalMethodPresentation } from './method-presentation'
 
 export const SUPPORTED_DESTINATION_TYPES = [
   'usdt_wallet',
   'mobile_topup',
+  'manual_payout',
 ] as const
 export type SupportedDestinationType =
   typeof SUPPORTED_DESTINATION_TYPES[number]
@@ -28,7 +29,8 @@ export interface CustomerPaymentMethod {
   maximumAllocationUsd: string | null
   destinationType: SupportedDestinationType
   customerInstructions: string
-  presentation: MethodPresentation
+  presentation: WithdrawalMethodPresentation
+  presentationRevision: number
 }
 
 function isSupportedDestinationType(
@@ -48,6 +50,7 @@ function toCustomerMethod(
     || method.displayName.trim().length === 0
     || /[\u0000-\u001f\u007f]/.test(method.displayName)
     || !/^[A-Z0-9]{3,12}$/.test(method.payoutCurrency)
+    || method.destinationType === 'manual_payout' && !['USD', 'DZD'].includes(method.payoutCurrency)
   ) {
     return null
   }
@@ -75,6 +78,7 @@ function toCustomerMethod(
       destinationType: method.destinationType,
       customerInstructions: method.customerInstructions.trim(),
       presentation,
+      presentationRevision: method.customerPresentationRevision,
     }
   } catch {
     return null

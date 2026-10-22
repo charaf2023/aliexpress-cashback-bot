@@ -63,7 +63,8 @@ export interface CustomerWithdrawalOptions {
   methods: Array<{
     id: number; code: string; displayName: string; payoutCurrency: string
     minimumAllocationUsd: string; maximumAllocationUsd: string | null
-    destinationType: 'usdt_wallet' | 'mobile_topup'; customerInstructions: string
+    destinationType: 'usdt_wallet' | 'mobile_topup' | 'manual_payout'; customerInstructions: string
+    presentationRevision?: number
     fields: CustomerWithdrawalField[]
   }>
 }
@@ -93,9 +94,10 @@ export interface CustomerWithdrawalField {
   label: string
   help: string
   order: number
-  required: true
-  inputType: 'text' | 'tel'
+  required: boolean
+  inputType: 'text' | 'tel' | 'number' | 'select'
   maxLength: number
+  options?: Array<{ value: string; label: string }>
 }
 
 export interface CustomerOrdersResponse {

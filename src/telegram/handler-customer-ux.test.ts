@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { defaultMethodPresentation } from '../withdrawals/method-presentation'
+import { defaultMethodPresentation, parseManualMethodPresentation } from '../withdrawals/method-presentation'
 
 const {
   findExisting,
@@ -31,6 +31,31 @@ vi.mock('../feature-controls/service', async () => {
   return { ...actual, checkFeatureControl }
 })
 
+describe('manual payout Telegram prompts', () => {
+  const presentation = parseManualMethodPresentation({ version: 2,
+    name: { ar: 'تحويل يدوي', en: 'Manual payout', fr: 'Paiement manuel' },
+    instructions: { ar: 'أدخل البيانات', en: 'Enter details', fr: 'Saisissez les détails' },
+    fields: [{ key: 'branch', order: 10, required: false, type: 'select', validation: 'plain_text',
+      label: { ar: 'الفرع', en: 'Branch', fr: 'Agence' },
+      help: { ar: 'اختر الفرع', en: 'Choose branch', fr: 'Choisissez une agence' },
+      options: [{ value: 'north', label: { ar: 'الشمال', en: 'North', fr: 'Nord' } },
+        { value: 'south', label: { ar: 'الجنوب', en: 'South', fr: 'Sud' } }] },
+    { key: 'accountName', order: 20, required: true, type: 'text', validation: 'plain_text',
+      label: { ar: 'الاسم', en: 'Name', fr: 'Nom' },
+      help: { ar: 'الاسم الكامل', en: 'Full name', fr: 'Nom complet' } }],
+  })
+  if (!presentation) throw new Error('Manual presentation fixture must be valid.')
+  it.each(['ar', 'en', 'fr'] as const)('uses configured %s fields, options, and optional guidance', locale => {
+    const prompt = configuredDestinationPrompt({ presentation }, 'branch', locale)
+    expect(prompt).toContain(presentation.fields[0].label[locale])
+    expect(prompt).toContain(presentation.fields[0].help[locale])
+    expect(prompt).toContain(presentation.fields[0].options?.[0].label[locale])
+    expect(prompt).toContain('-')
+    expect(configuredDestinationPrompt({ presentation }, 'accountName', locale))
+      .not.toContain('send - to skip')
+  })
+})
+
 vi.mock('../users/service', () => ({
   findTelegramUser: findExisting,
   findOrCreateTelegramUser: findUser,
@@ -58,7 +83,7 @@ vi.mock('../withdrawals/payment-methods', async () => {
   return { ...actual, listEnabledPaymentMethods: listPaymentMethods }
 })
 
-import { handleTelegramUpdate, type TelegramMessageTransport } from './handler'
+import { configuredDestinationPrompt, handleTelegramUpdate, type TelegramMessageTransport } from './handler'
 import { createMainReplyKeyboard } from './customer-ui'
 import { t, type CustomerLocale } from '../i18n/customer'
 

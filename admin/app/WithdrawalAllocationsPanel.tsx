@@ -8,6 +8,7 @@ import {
 import { RevealAllocationDestination } from './RevealAllocationDestination'
 import { MarkUsdtAllocationPaid } from './MarkUsdtAllocationPaid'
 import { MarkMobileAllocationPaid } from './MarkMobileAllocationPaid'
+import { MarkManualAllocationPaid } from './MarkManualAllocationPaid'
 import { MarkAllocationFailed } from './MarkAllocationFailed'
 import { RetryFailedAllocation } from './RetryFailedAllocation'
 import { RequestAllocationReplacement } from './RequestAllocationReplacement'
@@ -55,6 +56,7 @@ export interface WithdrawalAllocationView {
   markPaidUsdtEligibilityReason: string
   markPaidMobileEligible: boolean
   markPaidMobileEligibilityReason: string
+  markPaidManualEligible?: boolean
   markFailedEligible: boolean
   markFailedEligibilityReason: string
   retryEligible?: boolean
@@ -208,6 +210,9 @@ export function WithdrawalAllocationsPanel({
             allocation={allocation} canMarkPaid={canMarkPaidUsdt}
             onRefresh={onRefresh} />
             <MarkMobileAllocationPaid withdrawalId={withdrawalId}
+              allocation={allocation} canMarkPaid={canMarkPaidMobile}
+              onRefresh={onRefresh} />
+            <MarkManualAllocationPaid withdrawalId={withdrawalId}
               allocation={allocation} canMarkPaid={canMarkPaidMobile}
               onRefresh={onRefresh} />
             <MarkAllocationFailed withdrawalId={withdrawalId}

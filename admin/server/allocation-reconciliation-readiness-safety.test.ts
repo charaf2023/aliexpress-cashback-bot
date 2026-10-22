@@ -14,11 +14,11 @@ describe('Phase 3C.14 allocation reconciliation safety boundary', () => {
     .map((name) => source(`drizzle/${name}`))
     .join('\n')
 
-  it('keeps exactly two allocation paid routes, one failed route, and one finalization route', () => {
+  it('keeps exactly three allocation paid routes, one failed route, and one finalization route', () => {
     const literalRoutes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(literalRoutes.filter(route => route.includes('/allocations/:allocationId/mark-paid-')))
-      .toHaveLength(2)
-    expect(literalRoutes).toHaveLength(38)
+      .toHaveLength(3)
+    expect(literalRoutes).toHaveLength(39)
     expect(literalRoutes.filter(route => route.endsWith('/allocations/:allocationId/mark-failed'))).toHaveLength(1)
     expect(literalRoutes.filter(route => route.endsWith('/allocations/:allocationId/retry'))).toHaveLength(1)
     expect(literalRoutes.filter(route => route.endsWith('/withdrawals/:withdrawalId/finalize-paid'))).toHaveLength(1)

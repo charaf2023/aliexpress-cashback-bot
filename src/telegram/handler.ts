@@ -67,6 +67,7 @@ import {
   restartWithdrawalDraftAllocations,
   saveAllocationMobileNumber,
   saveAllocationUsdtNetwork,
+  saveManualDraftField,
   saveWithdrawalDraftAllocationAmount,
   startWithdrawalDraftAllocation,
   withdrawalDraftRemainingUsd,
@@ -350,6 +351,7 @@ export interface TelegramUpdateResult {
     | 'withdrawal_enter_usdt_address'
     | 'withdrawal_enter_phone_number'
     | 'withdrawal_enter_mobile_operator'
+    | 'withdrawal_enter_manual_field'
     | 'withdrawal_confirm'
     | 'withdrawal_requested'
     | 'withdrawal_below_minimum'
@@ -677,10 +679,15 @@ function methodKeyboard(
   }
 }
 
-function configuredDestinationPrompt(method: Pick<CustomerPaymentMethod, 'presentation'>, key: string, locale: CustomerLocale): string {
+export function configuredDestinationPrompt(method: Pick<CustomerPaymentMethod, 'presentation'>, key: string, locale: CustomerLocale): string {
   const field = method.presentation.fields.find(item => item.key === key)
   if (!field) throw new Error('Required processor field is not configured.')
-  return `${field.label[locale]}\n${field.help[locale]}`
+  const optional = method.presentation.version === 2 && !method.presentation.fields.find(item => item.key === key)?.required
+    ? `\n${locale === 'ar' ? 'حقل اختياري: أرسل - للتخطي.' : locale === 'fr' ? 'Facultatif : envoyez - pour ignorer.' : 'Optional: send - to skip.'}` : ''
+  const choices = method.presentation.version === 2
+    ? method.presentation.fields.find(item => item.key === key)?.options?.map(option => `${option.value}: ${option.label[locale]}`).join('\n')
+    : undefined
+  return `${field.label[locale]}\n${field.help[locale]}${choices ? `\n${choices}` : ''}${optional}`
 }
 
 function allocationProgressText(draft: WithdrawalDraft, locale: CustomerLocale): string {
@@ -863,6 +870,7 @@ async function handleWithdrawalCallback(
           amountUsd: allocation.amountUsd,
           destinationType: allocation.destinationType,
           destinationData: allocation.destinationData,
+          ...(allocation.presentationRevision === undefined ? {} : { presentationRevision: allocation.presentationRevision }),
         })),
         expectedAmountUsd: draft.expectedAmountUsd,
       },
@@ -950,8 +958,30 @@ async function handleWithdrawalConversationInput(
         await transport.sendMessage(chatId, configuredDestinationPrompt(method, 'walletNetwork', locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
         return result('withdrawal_enter_usdt_network')
       }
+      if (method.destinationType === 'manual_payout' && method.presentation.version === 2) {
+        const first = [...method.presentation.fields].sort((a, b) => a.order - b.order)[0]
+        await transport.sendMessage(chatId, configuredDestinationPrompt(method, first.key, locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
+        return result('withdrawal_enter_manual_field')
+      }
       await transport.sendMessage(chatId, configuredDestinationPrompt(method, 'phoneNumber', locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
       return result('withdrawal_enter_phone_number')
+    }
+
+    if (draft.stage === 'enter_manual_field') {
+      if (!draft.currentPaymentMethodId) throw new Error('Missing payment method.')
+      const method = await getEnabledPaymentMethod(draft.currentPaymentMethodId, env)
+      if (!method || method.destinationType !== 'manual_payout' || method.presentation.version !== 2) throw new Error('Payment method is unavailable.')
+      const updated = await saveManualDraftField(userId, text === '-' ? '' : text, method, env)
+      if (updated.nextFieldKey) {
+        await transport.sendMessage(chatId, configuredDestinationPrompt(method, updated.nextFieldKey, locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
+        return result('withdrawal_enter_manual_field')
+      }
+      if (updated.draft.stage === 'confirm') {
+        await sendConfirmation(chatId, updated.draft, transport, locale)
+        return result('withdrawal_confirm')
+      }
+      await sendMethodChoice(chatId, updated.draft, env, transport, locale)
+      return result('withdrawal_add_method')
     }
 
     if (draft.stage === 'enter_usdt_network') {
@@ -1003,6 +1033,8 @@ async function handleWithdrawalConversationInput(
           ? t(locale, 'withdraw.invalid_wallet')
           : draft.stage === 'enter_phone_number'
             ? t(locale, 'withdraw.invalid_phone')
+          : draft.stage === 'enter_manual_field'
+            ? t(locale, 'withdraw.error')
             : t(locale, 'withdraw.invalid_operator')
     await transport.sendMessage(chatId, prompt)
     return result('withdrawal_invalid_input')

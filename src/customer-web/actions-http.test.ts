@@ -332,6 +332,22 @@ describe('C2 customer action HTTP boundary', () => {
     expect(mocks.withdrawal).toHaveBeenCalledWith({ userId: 71, expectedAmountUsd: '5.00', allocations: body.allocations, idempotencyKey: body.idempotencyKey }, env)
   })
 
+  it('accepts only version-tagged manual destination fields from the authenticated customer', async () => {
+    mocks.withdrawal.mockResolvedValue({ successful: true, result: 'requested', requestedAmountUsd: '5.00' })
+    const allocation = { paymentMethodId: 3, amountUsd: '5.00', destinationType: 'manual_payout',
+      presentationRevision: 2, destinationData: { accountName: 'Synthetic Customer', accountNumber: '001234' } }
+    const body = { expectedAmountUsd: '5.00', idempotencyKey: 'manual_request_1234', confirmed: true, allocations: [allocation] }
+    expect((await postCustomerWithdrawal(request('/api/customer/withdrawals', body), env)).status).toBe(201)
+    expect(mocks.withdrawal).toHaveBeenCalledWith({ userId: 71, expectedAmountUsd: '5.00',
+      allocations: [allocation], idempotencyKey: body.idempotencyKey }, env)
+    mocks.withdrawal.mockClear()
+    expect((await postCustomerWithdrawal(request('/api/customer/withdrawals', { ...body,
+      allocations: [{ ...allocation, destinationData: { ...allocation.destinationData, 'bad-key!': 'injection' } }] }), env)).status).toBe(400)
+    expect((await postCustomerWithdrawal(request('/api/customer/withdrawals', { ...body,
+      allocations: [{ ...allocation, presentationRevision: undefined }] }), env)).status).toBe(400)
+    expect(mocks.withdrawal).not.toHaveBeenCalled()
+  })
+
   it('lists replacement requests only for the verified session customer', async () => {
     mocks.replacementOptions.mockResolvedValue({ requests: [], methods: [] })
     const result = await getCustomerReplacementOptionsHttp(new Request(`${origin}/api/customer/replacements`), env)

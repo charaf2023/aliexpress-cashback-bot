@@ -8,7 +8,7 @@ describe('Phase 3C.11 static security boundary', () => {
   const migration = source('drizzle/0020_allocation_payout_evidence_reveal.sql')
   const worker = source('admin/worker.ts')
 
-  it('preserves destination reveal and the two method-specific paid allocation routes', () => {
+  it('preserves destination reveal and all three method-specific paid allocation routes', () => {
     const literalRoutes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(literalRoutes).toContain(
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/reveal-destination',
@@ -19,9 +19,12 @@ describe('Phase 3C.11 static security boundary', () => {
     expect(literalRoutes).toContain(
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-mobile',
     )
+    expect(literalRoutes).toContain(
+      '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-manual',
+    )
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     // Includes Owner-only promotion discovery, RPC health, and publication actions alongside established Admin routes.
-    expect(literalRoutes).toHaveLength(38)
+    expect(literalRoutes).toHaveLength(39)
     expect(worker).toContain("for (const operation of ['create', 'update'] as const)")
     expect(worker).toContain("for (const enabled of [true, false] as const)")
   })

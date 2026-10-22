@@ -307,7 +307,9 @@ function withdrawalStatus(locale: PublicLocale, status: CustomerWithdrawalStatus
 
 function renderDestinationFields(fields: CustomerWithdrawalField[], attribute: 'data-destination' | 'data-replacement-destination'): string {
   return [...fields].sort((a, b) => a.order - b.order).map(field =>
-    `<label>${escapeHtml(field.label)}<input ${attribute}="${escapeHtml(field.key)}" type="${field.inputType}" maxlength="${field.maxLength}" placeholder="${escapeHtml(field.help)}" autocomplete="off" data-required="${field.required}"></label>`
+    `<label>${escapeHtml(field.label)}${field.required ? ' *' : ''}${field.inputType === 'select'
+      ? `<select ${attribute}="${escapeHtml(field.key)}" data-required="${field.required}"${field.required ? ' required' : ''}><option value="">${escapeHtml(field.help)}</option>${(field.options ?? []).map(option => `<option value="${escapeHtml(option.value)}">${escapeHtml(option.label)}</option>`).join('')}</select>`
+      : `<input ${attribute}="${escapeHtml(field.key)}" type="${field.inputType}"${field.inputType === 'number' ? ' inputmode="decimal"' : ` maxlength="${field.maxLength}"`} placeholder="${escapeHtml(field.help)}" autocomplete="off" data-required="${field.required}"${field.required ? ' required' : ''}>`}</label>`
   ).join('')
 }
 
@@ -319,7 +321,7 @@ function renderWithdrawals(locale: PublicLocale, data: CustomerWithdrawalsRespon
     const flexyNotice = method.destinationType === 'mobile_topup' && !flexyNoticeRendered
       ? (flexyNoticeRendered = true, `<aside class="customer-flexy-rate-notice" role="note"><h3><span aria-hidden="true">⇄</span>${appText(locale, 'flexyRateNoticeTitle')}</h3><p>${appText(locale, 'flexyRateNoticeBody')}</p></aside>`)
       : ''
-    return `<fieldset class="customer-method customer-neon-card" data-method-card><label class="customer-method-toggle"><input type="checkbox" data-method-enabled value="${method.id}"><strong>${escapeHtml(method.displayName)}</strong><small>${escapeHtml(method.customerInstructions)}</small></label><label>${appText(locale, 'allocationAmount')}<input data-allocation-amount inputmode="decimal" autocomplete="off" placeholder="0.00"></label>${renderDestinationFields(method.fields, 'data-destination')}<input type="hidden" data-destination-type value="${method.destinationType}">${flexyNotice}</fieldset>`
+    return `<fieldset class="customer-method customer-neon-card" data-method-card><label class="customer-method-toggle"><input type="checkbox" data-method-enabled value="${method.id}"><strong>${escapeHtml(method.displayName)}</strong><small>${escapeHtml(method.customerInstructions)}</small></label><label>${appText(locale, 'allocationAmount')}<input data-allocation-amount inputmode="decimal" autocomplete="off" placeholder="0.00"></label>${renderDestinationFields(method.fields, 'data-destination')}<input type="hidden" data-destination-type value="${method.destinationType}">${method.destinationType === 'manual_payout' ? `<input type="hidden" data-presentation-revision value="${method.presentationRevision ?? 0}">` : ''}${flexyNotice}</fieldset>`
   }).join('') ?? ''
   const form = options ? `<section class="customer-withdraw-box customer-neon-card"><div><h2>${appText(locale, 'requestWithdrawal')}</h2><p>${appText(locale, 'withdrawalFormIntro')}</p><strong dir="ltr">${formatCustomerUsd(options.availableUsd)}</strong><small>${appText(locale, 'minimum')}: <b dir="ltr">${formatCustomerUsd(options.minimumUsd)}</b></small></div>${options.methods.length ? `<form data-withdraw-form data-expected="${escapeHtml(options.availableUsd)}">${methodCards}<p class="customer-financial-notice">${appText(locale, 'fullBalanceNotice')}</p><button class="customer-button customer-button--orange" type="submit"${options.canRequest ? '' : ' disabled'}>${appText(locale, 'reviewWithdrawal')}</button></form>` : `<p>${appText(locale, 'noMethods')}</p>`}<div data-withdraw-result aria-live="polite"></div></section>` : ''
   const replacementMethods = data.replacements?.methods ?? []
@@ -874,11 +876,12 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
         const enabled = card.querySelector<HTMLInputElement>('[data-method-enabled]')
         if (!enabled?.checked) return []
         const destinationType = card.querySelector<HTMLInputElement>('[data-destination-type]')?.value
-        const destinationData = Object.fromEntries([...card.querySelectorAll<HTMLInputElement>('[data-destination]')].map((input) => [input.dataset.destination!, input.value]))
+        const destinationData = Object.fromEntries([...card.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-destination]')].filter(input => input.value.trim() !== '').map((input) => [input.dataset.destination!, input.value]))
         return [{
           paymentMethodId: Number(enabled.value),
           amountUsd: card.querySelector<HTMLInputElement>('[data-allocation-amount]')?.value ?? '',
           destinationType,
+          ...(destinationType === 'manual_payout' ? { presentationRevision: Number(card.querySelector<HTMLInputElement>('[data-presentation-revision]')?.value) } : {}),
           destinationData,
           methodLabel: card.querySelector('strong')?.textContent?.trim() ?? '',
         }]

@@ -1,6 +1,6 @@
 import { and, eq, gt, lte } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
-import { PROCESSOR_FIELDS } from './method-presentation'
+import { PROCESSOR_FIELDS, normalizeManualDestination, normalizeManualFieldAnswer } from './method-presentation'
 import {
   withdrawalDrafts,
   type WithdrawalDraft,
@@ -33,6 +33,7 @@ export type WithdrawalDraftStage =
   | 'enter_usdt_address'
   | 'enter_phone_number'
   | 'enter_mobile_operator'
+  | 'enter_manual_field'
   | 'confirm'
 
 export interface WithdrawalDraftLookup {
@@ -47,6 +48,7 @@ export interface WithdrawalDraftAllocation {
   amountUsd: string
   destinationType: SupportedDestinationType
   destinationData: Record<string, string>
+  presentationRevision?: number
 }
 
 function normalizeUserId(userId: number): number {
@@ -130,6 +132,9 @@ export async function resetWithdrawalDraft(
         currentPaymentMethodId: null,
         pendingAllocationAmountUsd: null,
         allocationPlan: [],
+        pendingDestinationData: {},
+        pendingFieldIndex: 0,
+        pendingPresentationRevision: null,
         expiresAt: nextExpiry(),
         updatedAt: new Date(),
       },
@@ -182,8 +187,9 @@ export function parseWithdrawalDraftAllocations(
       || row.displayName.trim().length < 1
       || row.displayName.length > 80
       || (destinationType !== 'usdt_wallet'
-        && destinationType !== 'mobile_topup')
+        && destinationType !== 'mobile_topup' && destinationType !== 'manual_payout')
       || destinationData === null
+      || destinationType === 'manual_payout' && (!Number.isSafeInteger(row.presentationRevision) || (row.presentationRevision as number) < 1)
       || (destinationType === 'usdt_wallet' || destinationType === 'mobile_topup')
         && (Object.keys(destinationData).length !== PROCESSOR_FIELDS[destinationType].length
           || PROCESSOR_FIELDS[destinationType].some(field => !(field.key in destinationData)))
@@ -203,6 +209,7 @@ export function parseWithdrawalDraftAllocations(
       amountUsd,
       destinationType,
       destinationData,
+      ...(destinationType === 'manual_payout' ? { presentationRevision: row.presentationRevision as number } : {}),
     })
   }
   return parsed
@@ -253,6 +260,9 @@ export async function resetWithdrawalAllocationDraft(
         currentPaymentMethodId: null,
         pendingAllocationAmountUsd: null,
         allocationPlan: [],
+        pendingDestinationData: {},
+        pendingFieldIndex: 0,
+        pendingPresentationRevision: null,
         expiresAt: nextExpiry(),
         updatedAt: new Date(),
       },
@@ -292,6 +302,9 @@ export async function startWithdrawalDraftAllocation(
       walletAddress: null,
       phoneNumber: null,
       mobileOperator: null,
+      pendingDestinationData: {},
+      pendingFieldIndex: 0,
+      pendingPresentationRevision: null,
       expiresAt: nextExpiry(),
       updatedAt: new Date(),
     })
@@ -328,13 +341,16 @@ export async function saveWithdrawalDraftAllocationAmount(
   ) throw new Error('Allocation amount is outside the allowed range.')
   const stage = method.destinationType === 'usdt_wallet'
     ? 'enter_usdt_network'
-    : 'enter_phone_number'
+    : method.destinationType === 'mobile_topup' ? 'enter_phone_number' : 'enter_manual_field'
   const db = createDatabase(env)
   const updated = await db
     .update(withdrawalDrafts)
     .set({
       stage,
       pendingAllocationAmountUsd: amount,
+      pendingDestinationData: {},
+      pendingFieldIndex: 0,
+      pendingPresentationRevision: method.destinationType === 'manual_payout' ? method.presentationRevision : null,
       expiresAt: nextExpiry(),
       updatedAt: new Date(),
     })
@@ -357,6 +373,7 @@ async function completeDraftAllocation(
   if (
     draft.currentPaymentMethodId !== method.id
     || !draft.pendingAllocationAmountUsd
+    || method.destinationType === 'manual_payout' && draft.pendingPresentationRevision !== method.presentationRevision
   ) throw new Error('Withdrawal allocation is incomplete.')
   const allocations = parseWithdrawalDraftAllocations(draft.allocationPlan)
   if (allocations.some((allocation) =>
@@ -370,6 +387,7 @@ async function completeDraftAllocation(
     amountUsd: normalizeExactUsd(draft.pendingAllocationAmountUsd),
     destinationType: method.destinationType,
     destinationData,
+    ...(method.destinationType === 'manual_payout' ? { presentationRevision: method.presentationRevision } : {}),
   }]
   const expected = normalizeExactUsd(draft.expectedAmountUsd)
   const allocated = addExactUsd(
@@ -394,6 +412,9 @@ async function completeDraftAllocation(
       walletAddress: null,
       phoneNumber: null,
       mobileOperator: null,
+      pendingDestinationData: {},
+      pendingFieldIndex: 0,
+      pendingPresentationRevision: null,
       expiresAt: nextExpiry(),
       updatedAt: new Date(),
     })
@@ -492,6 +513,45 @@ export async function completeMobileDraftAllocation(
     phoneNumber: normalizeMobilePhoneNumber(draft.phoneNumber),
     mobileOperator: normalizeMobileOperator(operator),
   }, env)
+}
+
+export async function saveManualDraftField(
+  userId: number,
+  answer: string,
+  method: CustomerPaymentMethod,
+  env: DatabaseEnv,
+): Promise<{ draft: WithdrawalDraft; nextFieldKey: string | null }> {
+  const lookup = await getWithdrawalDraftForUser(userId, env)
+  const draft = lookup.draft
+  if (!draft || draft.stage !== 'enter_manual_field' || draft.currentPaymentMethodId !== method.id
+    || method.destinationType !== 'manual_payout' || method.presentation.version !== 2
+    || draft.pendingPresentationRevision !== method.presentationRevision) {
+    throw new Error('Manual payout draft is unavailable.')
+  }
+  const fields = [...method.presentation.fields].sort((a, b) => a.order - b.order)
+  const index = draft.pendingFieldIndex
+  const field = fields[index]
+  if (!field) throw new Error('Manual payout field is unavailable.')
+  const value = normalizeManualFieldAnswer(field, answer)
+  const destination = { ...draft.pendingDestinationData }
+  if (value !== null) destination[field.key] = value
+  if (index + 1 === fields.length) {
+    const accepted = normalizeManualDestination(method.presentation, destination)
+    return { draft: await completeDraftAllocation(draft, method, accepted, env), nextFieldKey: null }
+  }
+  const db = createDatabase(env)
+  const updated = await db.update(withdrawalDrafts).set({
+    pendingDestinationData: destination,
+    pendingFieldIndex: index + 1,
+    expiresAt: nextExpiry(), updatedAt: new Date(),
+  }).where(and(
+    eq(withdrawalDrafts.id, draft.id),
+    eq(withdrawalDrafts.userId, normalizeUserId(userId)),
+    eq(withdrawalDrafts.stage, 'enter_manual_field'),
+    eq(withdrawalDrafts.pendingFieldIndex, index),
+    gt(withdrawalDrafts.expiresAt, new Date()),
+  )).returning()
+  return { draft: await requireUpdatedDraft(updated), nextFieldKey: fields[index + 1].key }
 }
 
 export async function restartWithdrawalDraftAllocations(

@@ -445,6 +445,27 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).not.toContain('Network and wallet')
   })
 
+  it.each(['ar','en','fr'] as const)('renders %s manual payout fields and select options from customer-safe configuration', locale => {
+    const html = renderCustomerAppPage('/app/withdrawals', locale, { items: [], options: {
+      availableUsd: '5.00', minimumUsd: '5.00', canRequest: true, remainingUsd: '0',
+      methods: [{ id: 3, code: 'manual_postal', displayName: `${locale}-postal`,
+        customerInstructions: `${locale}-postal-instructions`, payoutCurrency: 'DZD',
+        minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'manual_payout',
+        fields: [
+          { key: 'accountNumber', label: `${locale}-number`, help: `${locale}-number-help`,
+            order: 20, required: true, inputType: 'number', maxLength: 64 },
+          { key: 'branch', label: `${locale}-branch`, help: `${locale}-branch-help`,
+            order: 10, required: false, inputType: 'select', maxLength: 32,
+            options: [{ value: 'north', label: `${locale}-north` }, { value: 'south', label: `${locale}-south` }] },
+        ] }],
+    } })
+    expect(html).toContain(`${locale}-postal-instructions`)
+    expect(html).toContain(`${locale}-number-help`)
+    expect(html).toContain(`${locale}-north`)
+    expect(html.indexOf('data-destination="branch"')).toBeLessThan(html.indexOf('data-destination="accountNumber"'))
+    expect(html).not.toContain('Provide the wallet network')
+  })
+
   it.each(['ar', 'en', 'fr'] as const)('renders the %s Add Order flow and tracking guidance', (locale) => {
     const addOrder = renderCustomerAppPage('/app/orders/add', locale, {})
     const shop = renderCustomerAppPage('/app/shop', locale, {})

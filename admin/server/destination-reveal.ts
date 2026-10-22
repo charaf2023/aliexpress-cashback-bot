@@ -16,6 +16,7 @@ export type RevealedDestination =
   | { type: 'usdt_wallet'; walletAddress: string; walletNetwork: string }
   | { type: 'mobile_topup'; phoneNumber: string; mobileOperator: string }
   | { type: 'account_identifier'; accountIdentifier: string }
+  | { type: 'manual_payout'; fields: Array<{ key: string; label: string; value: string }> }
 
 export interface DestinationRevealResult {
   resultCode: 'revealed' | 'not_found' | 'conflict'
@@ -56,6 +57,13 @@ function destinationFromRow(type: unknown, value: unknown): RevealedDestination 
   if (type === 'account_identifier' && typeof record.accountIdentifier === 'string') {
     return { type, accountIdentifier: record.accountIdentifier }
   }
+  if (type === 'manual_payout' && Array.isArray(record.fields)
+    && record.fields.length >= 1 && record.fields.length <= 8
+    && record.fields.every(field => field && typeof field === 'object'
+      && typeof field.key === 'string' && typeof field.label === 'string'
+      && typeof field.value === 'string')) {
+    return { type, fields: record.fields as Array<{ key: string; label: string; value: string }> }
+  }
   return null
 }
 
@@ -65,7 +73,7 @@ export async function revealWithdrawalAllocationDestination(
 ): Promise<DestinationRevealResult> {
   const db = createActionDatabase(env)
   const result = await db.execute<RevealRow>(sql`
-    select * from admin_actions_api.reveal_withdrawal_allocation_destination(
+    select * from admin_actions_api.reveal_withdrawal_allocation_destination_v2(
       ${input.withdrawalId}::integer,
       ${input.allocationId}::integer,
       ${input.actorSubject}::text,

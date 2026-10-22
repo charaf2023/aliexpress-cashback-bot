@@ -9,7 +9,7 @@ describe('signed-in Home migration 0066', () => {
   it('is the only 0066 migration and preserves prior migration identities', () => {
     expect(readdirSync('drizzle').filter(name => name.startsWith('0066_'))).toEqual(['0066_signed_in_home_promotions.sql'])
     const journal = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')) as { entries: Array<{ idx: number; tag: string }> }
-    expect(journal.entries).toHaveLength(70)
+    expect(journal.entries).toHaveLength(71)
     expect(journal.entries[64]).toMatchObject({ idx: 64, tag: '0065_channel_funnel_analytics' })
     expect(journal.entries[65]).toMatchObject({ idx: 65, tag: '0066_signed_in_home_promotions' })
     expect(journal.entries[66]).toMatchObject({ idx: 66, tag: '0067_single_live_home_promotion' })

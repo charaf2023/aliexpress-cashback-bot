@@ -265,20 +265,31 @@ function withdrawalAllocations(value: unknown): WithdrawalAllocationInput[] | nu
   for (const item of value) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return null
     const row = item as Record<string, unknown>
-    if (!keysExactly(row, ['paymentMethodId', 'amountUsd', 'destinationType', 'destinationData'])
+    const manual = row.destinationType === 'manual_payout'
+    if (!keysExactly(row, manual
+      ? ['paymentMethodId', 'amountUsd', 'destinationType', 'destinationData', 'presentationRevision']
+      : ['paymentMethodId', 'amountUsd', 'destinationType', 'destinationData'])
       || !Number.isSafeInteger(row.paymentMethodId) || (row.paymentMethodId as number) <= 0
       || typeof row.amountUsd !== 'string'
-      || (row.destinationType !== 'usdt_wallet' && row.destinationType !== 'mobile_topup')
+      || !manual && row.destinationType !== 'usdt_wallet' && row.destinationType !== 'mobile_topup'
+      || manual && (!Number.isSafeInteger(row.presentationRevision) || (row.presentationRevision as number) < 1)
       || !row.destinationData || typeof row.destinationData !== 'object' || Array.isArray(row.destinationData)) return null
     const destination = row.destinationData as Record<string, unknown>
-    const destinationKeys = PROCESSOR_FIELDS[row.destinationType].map(field => field.key)
-    if (!keysExactly(destination, destinationKeys)
-      || Object.values(destination).some((part) => typeof part !== 'string')) return null
+    if (manual) {
+      if (Object.keys(destination).length > 8
+        || Object.entries(destination).some(([key, part]) => !/^[a-z][A-Za-z0-9]{1,31}$/.test(key)
+          || typeof part !== 'string' || part.length > 256)) return null
+    } else {
+      const destinationKeys = PROCESSOR_FIELDS[row.destinationType as 'usdt_wallet' | 'mobile_topup'].map(field => field.key)
+      if (!keysExactly(destination, destinationKeys)
+        || Object.values(destination).some((part) => typeof part !== 'string')) return null
+    }
     result.push({
       paymentMethodId: row.paymentMethodId as number,
       amountUsd: row.amountUsd,
-      destinationType: row.destinationType,
+      destinationType: row.destinationType as WithdrawalAllocationInput['destinationType'],
       destinationData: destination as Record<string, string>,
+      ...(manual ? { presentationRevision: row.presentationRevision as number } : {}),
     })
   }
   return result

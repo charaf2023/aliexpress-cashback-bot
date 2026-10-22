@@ -11,6 +11,8 @@ import {
   isPositiveExactUsd,
   normalizeExactUsd,
 } from './exact-decimal'
+import { normalizeManualDestination } from './method-presentation'
+import { getEnabledPaymentMethod } from './payment-methods'
 
 export type WithdrawalPayoutMethod = 'usdt_wallet' | 'mobile_topup'
 export type WithdrawalRequestStatus =
@@ -51,8 +53,9 @@ export interface CreateWithdrawalRequestInput {
 export interface WithdrawalAllocationInput {
   paymentMethodId: number
   amountUsd: string
-  destinationType: 'usdt_wallet' | 'mobile_topup'
+  destinationType: 'usdt_wallet' | 'mobile_topup' | 'manual_payout'
   destinationData: Record<string, string>
+  presentationRevision?: number
 }
 
 export type CreateWithdrawalRequestResultCode =
@@ -92,6 +95,7 @@ interface NormalizedAllocationInput {
   paymentMethodId: number
   amountUsd: string
   destinationData: Record<string, string>
+  presentationRevision?: number
 }
 
 interface ReleaseRow extends Record<string, unknown> {
@@ -285,6 +289,20 @@ export function normalizeWithdrawalAllocations(
     if (!isPositiveExactUsd(amountUsd)) {
       throw new Error('Allocation amounts must be positive.')
     }
+    if (allocation.destinationType === 'manual_payout') {
+      const values = allocation.destinationData
+      if (!values || typeof values !== 'object' || Array.isArray(values)
+        || !Number.isSafeInteger(allocation.presentationRevision) || (allocation.presentationRevision ?? 0) < 1
+        || Object.keys(values).length > 8
+        || Object.entries(values).some(([key, value]) =>
+          !/^[a-z][A-Za-z0-9]{1,31}$/.test(key) || typeof value !== 'string'
+          || value.length > 256 || /[\u0000-\u001f\u007f<>]/.test(value))) {
+        throw new Error('Manual payout destination is invalid.')
+      }
+      methodIds.add(allocation.paymentMethodId)
+      return { paymentMethodId: allocation.paymentMethodId, amountUsd, destinationData: values,
+        presentationRevision: allocation.presentationRevision }
+    }
     const destination = allocation.destinationType === 'usdt_wallet'
       ? normalizeWithdrawalDestination({
           payoutMethod: 'usdt_wallet',
@@ -398,6 +416,21 @@ export async function createWithdrawalRequest(
   const allocations = input.allocations === undefined
     ? null
     : normalizeWithdrawalAllocations(input.allocations)
+  if (input.allocations) {
+    for (const allocation of input.allocations) {
+      if (allocation.destinationType !== 'manual_payout') continue
+      const method = await getEnabledPaymentMethod(allocation.paymentMethodId, env)
+      if (!method || method.destinationType !== 'manual_payout' || method.presentation.version !== 2) {
+        throw new Error('Manual payout method is unavailable.')
+      }
+      if (allocation.presentationRevision !== method.presentationRevision) {
+        throw new Error('Manual payout form changed. Refresh and review the destination before submitting.')
+      }
+      const accepted = normalizeManualDestination(method.presentation, allocation.destinationData)
+      const normalized = allocations?.find(item => item.paymentMethodId === allocation.paymentMethodId)
+      if (normalized) normalized.destinationData = accepted
+    }
+  }
   const expectedAmountUsd =
     input.expectedAmountUsd === undefined
       ? null
@@ -447,6 +480,7 @@ export async function createWithdrawalRequest(
         payment_method_id: allocation.paymentMethodId,
         amount_usd: allocation.amountUsd,
         destination_data: allocation.destinationData,
+        ...(allocation.presentationRevision === undefined ? {} : { presentation_revision: allocation.presentationRevision }),
       })))
     const legacyJson = destination === null ? null : JSON.stringify({
       payoutMethod: destination.payoutMethod,

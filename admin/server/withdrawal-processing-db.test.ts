@@ -179,6 +179,43 @@ const markFailedCall = (
   key = 'failed-key-000000001', actor = 'finance-actor',
   category = 'provider_rejected', confirmed = true,
 ) => `set role admin_actions; select result_code from admin_actions_api.mark_allocation_failed(1,1,'${actor}','finance@example.invalid','finance','failed-correlation','${key}','Provider confirmed that no value was delivered','${category}',${confirmed});`
+const manualPresentation = JSON.stringify({
+  version: 2,
+  name: { ar: 'تحويل يدوي', en: 'Manual payout', fr: 'Paiement manuel' },
+  instructions: { ar: 'أدخل معلومات الدفع', en: 'Enter payout details', fr: 'Saisissez les coordonnées' },
+  fields: [
+    { key: 'accountName', order: 10, required: true, type: 'text', validation: 'plain_text',
+      label: { ar: 'الاسم', en: 'Name', fr: 'Nom' }, help: { ar: 'الاسم الكامل', en: 'Full name', fr: 'Nom complet' } },
+    { key: 'accountNumber', order: 20, required: true, type: 'number', validation: 'numeric',
+      label: { ar: 'الرقم', en: 'Number', fr: 'Numéro' }, help: { ar: 'رقم الحساب', en: 'Account number', fr: 'Numéro de compte' } },
+  ],
+}).replace(/'/g, "''")
+function makeManualProcessingFixture(currency: 'USD' | 'DZD') {
+  makeSplitProcessingFixture()
+  expect(query(`select public.valid_manual_payout_destination('${manualPresentation}'::jsonb,'{"accountName":"Synthetic Name","accountNumber":"001234"}'::jsonb)::text;`).output).toBe('true')
+  query(`insert into public.withdrawal_payment_methods
+    (code,display_name,enabled,payout_currency,display_order,minimum_allocation_usd,
+      destination_type,customer_instructions,customer_presentation)
+    values('manual_fixture','Manual payout',true,'${currency}',30,0.01,
+      'manual_payout','Enter payout details','${manualPresentation}'::jsonb)
+    on conflict(code) do update set payout_currency=excluded.payout_currency,
+      enabled=true,customer_presentation=excluded.customer_presentation;
+    update public.withdrawal_payout_allocations set
+      payment_method_id=(select id from public.withdrawal_payment_methods where code='manual_fixture'),
+      method_code_snapshot='manual_fixture',method_display_name_snapshot='Manual payout',
+      payout_currency_snapshot='${currency}',destination_type_snapshot='manual_payout',
+      destination_schema_snapshot='${manualPresentation}'::jsonb,
+      destination_schema_revision_snapshot=(select customer_presentation_revision from public.withdrawal_payment_methods where code='manual_fixture'),
+      destination_data='{"accountName":"Synthetic Name","accountNumber":"001234"}'::jsonb
+      where id=1;`)
+}
+const markManualPaidCall = (currency: 'USD' | 'DZD', key = 'manual-paid-key-000001',
+  actual = currency === 'DZD' ? '1383.75' : '5.1250003') =>
+  `set role admin_actions; select result_code from admin_actions_api.mark_manual_allocation_paid(
+    1,1,'finance-actor','finance@example.invalid','finance','manual-paid-request',
+    '${key}','External manual transfer confirmed','5.1250003','${actual}','${currency}',
+    ${currency === 'DZD' ? "'270','Synthetic operator quote',clock_timestamp()" : 'null,null,null'},
+    'SAFE-MANUAL-REFERENCE-${currency}',true);`
 function makeSplitProcessingFixture(type: 'usdt_wallet' | 'mobile_topup' = 'usdt_wallet') {
   const destination = type === 'usdt_wallet'
     ? `'{"walletAddress":"SYNTHETIC-NOT-A-WALLET","walletNetwork":"TRC20"}'::jsonb`
@@ -800,6 +837,39 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     })
     expect(afterProcessing?.allocations.every(item=>item.processingAt!==null)).toBe(true)
   })
+  it('reserves a manual withdrawal with an immutable versioned destination snapshot', async () => {
+    query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
+    query(`insert into public.withdrawal_payment_methods
+      (code,display_name,enabled,payout_currency,display_order,minimum_allocation_usd,
+       destination_type,customer_instructions,customer_presentation)
+      values('manual_request','Manual payout',true,'DZD',30,0.01,
+        'manual_payout','Enter payout details','${manualPresentation}'::jsonb)
+      on conflict(code) do update set enabled=true,customer_presentation=excluded.customer_presentation;`)
+    const id = Number(query("select id from public.withdrawal_payment_methods where code='manual_request';").output)
+    const allocations = JSON.stringify([{ payment_method_id: id, amount_usd: '5.1250003',
+      presentation_revision: 1, destination_data: { accountName: 'Synthetic Name', accountNumber: '001234' } }]).replace(/'/g, "''")
+    const minimumVersion = query("select version_id from admin_actions_api.business_setting_current_safe where setting_code='minimum_withdrawal_usd';").output
+    expect(query(`set role cashly_runtime; select status from cashly_runtime_api.create_withdrawal_request(
+      1,'${allocations.replace('"presentation_revision":1','"presentation_revision":2')}'::jsonb,
+      null::jsonb,5.1250003::numeric,null::text,${minimumVersion}::bigint);`, true).status).not.toBe(0)
+    expect(query("select count(*) from public.withdrawal_requests;").output).toBe('0')
+    expect(query(`set role cashly_runtime; select status from cashly_runtime_api.create_withdrawal_request(
+      1,'${allocations}'::jsonb,null::jsonb,5.1250003::numeric,null::text,${minimumVersion}::bigint);`).output).toBe('requested')
+    expect(query("select destination_type_snapshot || '|' || payout_currency_snapshot || '|' || destination_schema_revision_snapshot || '|' || (destination_schema_snapshot->>'version') from public.withdrawal_payout_allocations;").output).toBe('manual_payout|DZD|1|2')
+    expect(query("select count(*) from public.cashback_items where state='reserved_for_withdrawal';").output).toBe('2')
+    expect(query("update public.withdrawal_payment_methods set customer_presentation=null,enabled=false where code='manual_request';").status).toBe(0)
+    expect(query("select destination_schema_snapshot->'fields'->0->'label'->>'en' from public.withdrawal_payout_allocations;").output).toBe('Name')
+  })
+  it('creates a disabled manual Draft and enables it only after a valid localized field schema', () => {
+    const created = query("set role admin_actions; select result_code from admin_actions_api.configure_manual_withdrawal_method('create',null,'manual_builder','Manual builder','DZD',30,5,null,'Enter destination','Manual payment only','finance-actor','finance@example.invalid','finance','manual-builder-create','manual-builder-create-key-0001','Create manual payout Draft');").output
+    expect(created).toBe('created')
+    const id = query("select id from public.withdrawal_payment_methods where code='manual_builder';").output
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.set_manual_withdrawal_method_enabled(${id},true,'finance-actor','finance@example.invalid','finance','manual-builder-enable','manual-builder-enable-key-0001','Enable manual payout');`).output).toBe('conflict')
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.configure_withdrawal_method_presentation(${id},'${manualPresentation}'::jsonb,'finance-actor','finance@example.invalid','finance','manual-builder-form','manual-builder-form-key-000001','Configure localized customer form');`).output).toBe('updated')
+    expect(query(`set role admin_actions; select result_code from admin_actions_api.set_manual_withdrawal_method_enabled(${id},true,'finance-actor','finance@example.invalid','finance','manual-builder-enable','manual-builder-enable-key-0002','Enable manual payout');`).output).toBe('enabled')
+    expect(query("select destination_type || '|' || payout_currency || '|' || enabled::text || '|' || customer_presentation_revision from public.withdrawal_payment_methods where code='manual_builder';").output).toBe('manual_payout|DZD|true|2')
+    expect(query("set role admin_actions; update public.withdrawal_payment_methods set enabled=false where code='manual_builder';", true).status).not.toBe(0)
+  })
   it('rejects under-allocation and disabled methods without reserving cashback', async () => {
     query("delete from public.withdrawal_request_items; delete from public.withdrawal_requests; update public.cashback_items set state='available';")
     await createWithdrawalRequest({ userId: 1, expectedAmountUsd: '5.1250003', allocations: [
@@ -1186,6 +1256,57 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("set role admin_readonly; update public.withdrawal_payout_allocations set state='paid' where false;", true).status).not.toBe(0)
     expect(query("select has_function_privilege('public','admin_actions_api.mark_usdt_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
     expect(query("select has_function_privilege('admin_actions','admin_actions_api.mark_usdt_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text)','EXECUTE');").output).toBe('t')
+  })
+  it.each(['USD','DZD'] as const)('records manual %s evidence without changing canonical USD reservation', currency => {
+    makeManualProcessingFixture(currency)
+    const cashbackBefore = query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output
+    expect(query(markManualPaidCall(currency)).output).toBe('paid_recorded')
+    expect(query(markManualPaidCall(currency)).output).toBe('duplicate')
+    expect(query(markManualPaidCall(currency, 'manual-paid-key-other01')).output).toBe('conflict')
+    expect(query("select state from public.withdrawal_payout_allocations where id=1;").output).toBe('paid')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query("select md5(string_agg(row_to_json(i)::text,'|' order by id)) from public.cashback_items i;").output).toBe(cashbackBefore)
+    expect(query("select evidence_type || '|' || actual_payout_currency || '|' || trim(trailing '.' from trim(trailing '0' from actual_payout_amount::text)) from admin_actions_api.withdrawal_allocation_payouts;").output)
+      .toBe(`manual_payout|${currency}|${currency === 'DZD' ? '1383.75' : '5.1250003'}`)
+    expect(query("select (destination_schema_snapshot->>'version') || '|' || destination_schema_revision_snapshot || '|' || (destination_data->>'accountNumber') from public.withdrawal_payout_allocations where id=1;").output)
+      .toBe('2|1|001234')
+    expect(query("select has_function_privilege('public','admin_actions_api.mark_manual_allocation_paid(integer,integer,text,text,text,text,text,text,text,text,text,text,text,timestamp with time zone,text,boolean)','EXECUTE');").output).toBe('f')
+  })
+  it('rejects missing manual FX evidence and malformed destination without partial payout', () => {
+    makeManualProcessingFixture('DZD')
+    expect(query(markManualPaidCall('DZD').replace("'270','Synthetic operator quote',clock_timestamp()", 'null,null,null'), true).status).not.toBe(0)
+    expect(query("select count(*) from admin_actions_api.withdrawal_allocation_payouts;").output).toBe('0')
+    expect(query("update public.withdrawal_payout_allocations set destination_data='{}'::jsonb where id=1;", true).status).not.toBe(0)
+  })
+  it('keeps manual destination snapshots meaningful after method presentation changes', () => {
+    makeManualProcessingFixture('USD')
+    expect(query("update public.withdrawal_payment_methods set customer_presentation=null,enabled=false where code='manual_fixture';").status).toBe(0)
+    expect(query("select customer_presentation_revision from public.withdrawal_payment_methods where code='manual_fixture';").output).toBe('2')
+    expect(query("select destination_schema_revision_snapshot from public.withdrawal_payout_allocations where id=1;").output).toBe('1')
+    expect(query("select destination_schema_snapshot->'fields'->0->'label'->>'en' from public.withdrawal_payout_allocations where id=1;").output).toBe('Name')
+    expect(query(markManualPaidCall('USD')).output).toBe('paid_recorded')
+  })
+  it('reveals manual destination only through the audited Admin action role', () => {
+    makeManualProcessingFixture('DZD')
+    const reveal = "select result_code || '|' || destination_type || '|' || (destination_data->'fields'->0->>'label') from admin_actions_api.reveal_withdrawal_allocation_destination_v2(1,1,'finance-actor','finance@example.invalid','finance','manual-reveal-request','External payout preparation');"
+    expect(query(`set role admin_actions; ${reveal}`).output).toBe('revealed|manual_payout|Name')
+    expect(query(`set role admin_readonly; ${reveal}`, true).status).not.toBe(0)
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.allocation.destination_reveal' and outcome='completed' and after_state='destination_viewed=true';").output).toBe('1')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where after_state like '%001234%';").output).toBe('0')
+  })
+  it('keeps manual failed allocation retry inside existing audited lifecycle', () => {
+    makeManualProcessingFixture('USD')
+    expect(query(markFailedCall('manual-fail-key-000001')).output).toBe('failed_recorded')
+    expect(query("set role admin_actions; select result_code from admin_actions_api.retry_failed_allocation(1,1,'finance-actor','finance@example.invalid','finance','manual-retry-request','manual-retry-key-000001','Confirmed unpaid, retry the manual transfer',true);").output).toBe('retry_recorded')
+    expect(query("select state from public.withdrawal_payout_allocations where id=1;").output).toBe('processing')
+  })
+  it('finalizes a paid manual allocation through the existing USD withdrawal lifecycle', () => {
+    makeManualProcessingFixture('DZD')
+    expect(query(markManualPaidCall('DZD')).output).toBe('paid_recorded')
+    expect(query("set role admin_actions; select result_code from admin_actions_api.finalize_withdrawal_paid(1,'finance-finalizer','finance@example.invalid','finance','manual-finalize-request','manual-finalize-key-000001','All effective external payouts were delivered',true);").output).toBe('finalized')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('paid')
+    expect(query("select count(*) from public.cashback_items where state='paid';").output).toBe('2')
+    expect(query("select allocated_usd_snapshot::text || '|' || actual_payout_currency from admin_actions_api.withdrawal_allocation_payouts where allocation_id=1;").output).toBe('5.125000300000|DZD')
   })
   it('atomically records exact mobile evidence and changes only the allocation to paid', async () => {
     makeSplitProcessingFixture('mobile_topup')

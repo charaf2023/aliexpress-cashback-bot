@@ -125,6 +125,7 @@ export async function getCustomerWithdrawalOptions(userId: number, locale: Custo
       minimumAllocationUsd: method.minimumAllocationUsd,
       maximumAllocationUsd: method.maximumAllocationUsd,
       destinationType: method.destinationType,
+      presentationRevision: method.presentationRevision,
     })),
   }
 }
@@ -161,7 +162,7 @@ export async function getCustomerReplacementOptions(userId: number, locale: Cust
   ])
   return {
     requests,
-    methods: methods.map((method) => ({
+    methods: methods.filter(method => method.destinationType !== 'manual_payout').map((method) => ({
       id: method.id,
       code: method.code,
       ...customerMethodPresentation(method.presentation, method.destinationType, locale),

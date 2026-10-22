@@ -478,6 +478,7 @@ export const withdrawalPaymentMethods = pgTable(
     destinationType: text('destination_type').notNull(),
     customerInstructions: text('customer_instructions').notNull(),
     customerPresentation: jsonb('customer_presentation'),
+    customerPresentationRevision: integer('customer_presentation_revision').default(1).notNull(),
     adminInstructions: text('admin_instructions'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
@@ -572,6 +573,12 @@ export const withdrawalDrafts = pgTable(
       'pending_allocation_amount_usd',
       { mode: 'string' },
     ),
+    pendingDestinationData: jsonb('pending_destination_data')
+      .$type<Record<string, string>>()
+      .default(sql`'{}'::jsonb`)
+      .notNull(),
+    pendingFieldIndex: integer('pending_field_index').default(0).notNull(),
+    pendingPresentationRevision: integer('pending_presentation_revision'),
     allocationPlan: jsonb('allocation_plan')
       .$type<unknown[]>()
       .default(sql`'[]'::jsonb`)
@@ -641,6 +648,8 @@ export const withdrawalPayoutAllocations = pgTable(
     destinationData: jsonb('destination_data')
       .$type<Record<string, string>>()
       .notNull(),
+    destinationSchemaSnapshot: jsonb('destination_schema_snapshot'),
+    destinationSchemaRevisionSnapshot: integer('destination_schema_revision_snapshot'),
     amountUsd: numeric('amount_usd', { mode: 'string' }).notNull(),
     state: text('state').default('pending').notNull(),
     processingAt: timestamp('processing_at', { withTimezone: true }),

@@ -478,6 +478,7 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
             || right(coalesce(a.destination_data->>'phoneNumber',''), 2)
         when a.destination_type_snapshot = 'account_identifier' then
           repeat(chr(8226), 4) || right(coalesce(a.destination_data->>'accountIdentifier',''), 4)
+        when a.destination_type_snapshot = 'manual_payout' then repeat(chr(8226), 8)
         else 'Unavailable'
       end as masked_destination,
       case when a.destination_type_snapshot='usdt_wallet' then a.destination_data->>'walletNetwork'
@@ -496,7 +497,7 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         and length(btrim(a.method_display_name_snapshot)) between 1 and 80
         and a.method_display_name_snapshot !~ '[[:cntrl:]]'
         and a.payout_currency_snapshot ~ '^[A-Z0-9]{3,12}$'
-        and a.destination_type_snapshot in ('usdt_wallet','mobile_topup','account_identifier')
+        and a.destination_type_snapshot in ('usdt_wallet','mobile_topup','account_identifier','manual_payout')
         as method_snapshot_valid
       ,case
         when a.destination_type_snapshot='usdt_wallet' then
@@ -517,6 +518,8 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
           and a.destination_data ? 'accountIdentifier'
           and a.destination_data - 'accountIdentifier' = '{}'::jsonb
           and length(btrim(coalesce(a.destination_data->>'accountIdentifier',''))) >= 4
+        when a.destination_type_snapshot='manual_payout' then
+          public.valid_manual_payout_destination(a.destination_schema_snapshot,a.destination_data)
         else false end as destination_snapshot_valid
     from withdrawal_payout_allocations a
     left join admin_actions_api.withdrawal_allocation_payout_safe evidence
@@ -687,7 +690,7 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
     allocations: safeAllocations.map((allocation) => {
       const consistency = allocationConsistency.allocationConsistency[allocation.id]
         ?? { valid: false, warnings: ['Allocation consistency could not be determined.'] }
-      const supportedDestination = ['usdt_wallet', 'mobile_topup'].includes(allocation.destinationType)
+      const supportedDestination = ['usdt_wallet', 'mobile_topup', 'manual_payout'].includes(allocation.destinationType)
       const revealEligible = String(row.status) === 'processing'
         && allocation.state === 'processing'
         && allocationConsistency.valid
@@ -709,6 +712,13 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
         && allocation.methodCode === 'mobile_topup'
         && allocation.destinationType === 'mobile_topup'
         && allocation.payoutCurrency === 'DZD'
+        && allocation.payoutEvidence === null
+      const markPaidManualEligible = String(row.status) === 'processing'
+        && allocation.state === 'processing'
+        && allocationConsistency.valid
+        && consistency.valid
+        && allocation.destinationType === 'manual_payout'
+        && ['USD', 'DZD'].includes(allocation.payoutCurrency)
         && allocation.payoutEvidence === null
       const reconciliation = describeAllocationReconciliation({
         withdrawalStatus: String(row.status),
@@ -761,6 +771,7 @@ export async function getWithdrawalDetail(id: number, env: AdminReadEnv) {
                 : allocation.payoutEvidence !== null
                   ? 'payout_already_recorded'
                   : 'inconsistent',
+        markPaidManualEligible,
         markFailedEligible,
         markFailedEligibilityReason: markFailedEligible
           ? 'eligible'

@@ -5,6 +5,7 @@ import type { WithdrawalAllocationView } from './WithdrawalAllocationsPanel'
 type RevealedDestination =
   | { type: 'usdt_wallet'; walletAddress: string; walletNetwork: string }
   | { type: 'mobile_topup'; phoneNumber: string; mobileOperator: string }
+  | { type: 'manual_payout'; fields: Array<{ key: string; label: string; value: string }> }
 
 interface RevealResponse {
   status: 'revealed'
@@ -93,10 +94,13 @@ export function RevealAllocationDestination({
           <span>Phone number</span><strong>{destination.phoneNumber}</strong>
           <span>Operator</span><strong>{destination.mobileOperator}</strong>
         </div>}
+        {destination?.type === 'manual_payout' && <div className="revealed-destination">
+          {destination.fields.map(field => <div key={field.key}><span>{field.label}</span><strong>{field.value}</strong></div>)}
+        </div>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <div className="dialog-actions">
           {!destination && <button type="button" disabled={busy} onClick={reveal}>
-            {busy ? 'Verifying...' : 'Verify recent login and reveal'}
+            {busy ? 'Verifying...' : 'Reveal audited destination'}
           </button>}
           <button type="button" className="secondary-button" onClick={close}>Close and clear</button>
         </div>

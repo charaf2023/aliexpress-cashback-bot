@@ -10,10 +10,10 @@ import {
 } from '../scripts/production-migration-guard.mjs'
 
 function repositoryPlan(overrides = {}) {
-  return Array.from({ length: 70 }, (_, index) => ({
+  return Array.from({ length: 71 }, (_, index) => ({
     index,
-    tag: index === 69 ? '0070_localized_withdrawal_method_forms' : `${String(index + 1).padStart(4, '0')}_migration`,
-    filename: index === 69 ? '0070_localized_withdrawal_method_forms.sql' : `${String(index + 1).padStart(4, '0')}_migration.sql`,
+    tag: index === 70 ? '0071_generic_manual_payout' : `${String(index + 1).padStart(4, '0')}_migration`,
+    filename: index === 70 ? '0071_generic_manual_payout.sql' : `${String(index + 1).padStart(4, '0')}_migration.sql`,
     hash: `hash-${index}`,
     createdAt: String(1_700_000_000_000 + index),
     ...overrides[index],
@@ -52,25 +52,25 @@ describe('production migration count guard', () => {
       .rejects.toThrow('production_migration_blocked=migration_command_failed')
   })
 
-  it('recognizes the checked-in 70-migration repository plan', () => {
+  it('recognizes the checked-in 71-migration repository plan', () => {
     const plan = loadRepositoryMigrationPlan()
-    expect(plan).toHaveLength(70)
-    expect(plan.at(-1)?.index).toBe(69)
-    expect(plan.at(-1)?.tag).toBe('0070_localized_withdrawal_method_forms')
-    expect(plan.at(-1)?.filename).toBe('0070_localized_withdrawal_method_forms.sql')
+    expect(plan).toHaveLength(71)
+    expect(plan.at(-1)?.index).toBe(70)
+    expect(plan.at(-1)?.tag).toBe('0071_generic_manual_payout')
+    expect(plan.at(-1)?.filename).toBe('0071_generic_manual_payout.sql')
   })
 
   it('rejects the prior 0069 migration state', () => {
     const plan = loadRepositoryMigrationPlan()
-    expect(() => verifyPreMigrationState(plan, appliedRows(plan, 68)))
+    expect(() => verifyPreMigrationState(plan, appliedRows(plan, 69)))
       .toThrow('production_migration_blocked=unexpected_current_count')
   })
 
-  it('accepts the guarded 0070 migration state', async () => {
+  it('accepts the guarded 0071 migration state', async () => {
     const plan = repositoryPlan()
     const runMigration = vi.fn()
     const output = []
-    const readRows = vi.fn().mockResolvedValueOnce(appliedRows(plan, 69)).mockResolvedValueOnce(appliedRows(plan, 70))
+    const readRows = vi.fn().mockResolvedValueOnce(appliedRows(plan, 70)).mockResolvedValueOnce(appliedRows(plan, 71))
     await executeCountGuardedMigration({
       repositoryMigrations: plan,
       readRows,
@@ -78,32 +78,32 @@ describe('production migration count guard', () => {
       emit: line => output.push(line),
     })
     expect(runMigration).toHaveBeenCalledOnce()
-    expect(output).toContain('pending_migration=0070_localized_withdrawal_method_forms.sql')
+    expect(output).toContain('pending_migration=0071_generic_manual_payout.sql')
     expect(output).toContain('production_migration_guard=verified')
-    expect(output).toContain('production_migration_after=70')
+    expect(output).toContain('production_migration_after=71')
     expect(output).toContain('pending_migrations_after=0')
   })
 
-  it.each([68, 70])('blocks an unexpected current production count of %s', (count) => {
+  it.each([69, 71])('blocks an unexpected current production count of %s', (count) => {
     const plan = repositoryPlan()
-    const rows = count > 69
-      ? appliedRows(plan, 70)
+    const rows = count > 70
+      ? appliedRows(plan, 71)
       : appliedRows(plan, count)
     expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_current_count')
   })
 
-  it('requires exactly migration 0070 to be pending', () => {
+  it('requires exactly migration 0071 to be pending', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 69)
-    rows[68] = { ...rows[68], created_at: plan[67].createdAt }
+    const rows = appliedRows(plan, 70)
+    rows[69] = { ...rows[69], created_at: plan[68].createdAt }
     expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_pending_set')
   })
 
   it('blocks repository journal divergence from the production count', () => {
-    const plan = [...repositoryPlan(), { index: 70, tag: '0071_unapproved', filename: '0071_unapproved.sql', hash: 'hash-70', createdAt: '1700000000070' }]
-    expect(() => verifyPreMigrationState(plan, appliedRows(repositoryPlan(), 69)))
+    const plan = [...repositoryPlan(), { index: 71, tag: '0072_unapproved', filename: '0072_unapproved.sql', hash: 'hash-71', createdAt: '1700000000071' }]
+    expect(() => verifyPreMigrationState(plan, appliedRows(repositoryPlan(), 70)))
       .toThrow('production_migration_blocked=unexpected_repository_count')
   })
 
@@ -113,24 +113,24 @@ describe('production migration count guard', () => {
     const runMigration = vi.fn()
     await expect(executeCountGuardedMigration({
       repositoryMigrations: plan,
-      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 69)),
+      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 70)),
       runMigration,
       emit: (line) => output.push(line),
     })).rejects.toThrow('production_migration_blocked=post_migration_count_mismatch')
     expect(runMigration).toHaveBeenCalledOnce()
-    expect(output).not.toContain('migration_0070_applied=true')
+    expect(output).not.toContain('migration_0071_applied=true')
   })
 
-  it('blocks a post-migration count other than 70', () => {
+  it('blocks a post-migration count other than 71', () => {
     const plan = repositoryPlan()
-    expect(() => verifyPostMigrationState(plan, appliedRows(plan, 69)))
+    expect(() => verifyPostMigrationState(plan, appliedRows(plan, 70)))
       .toThrow('production_migration_blocked=post_migration_count_mismatch')
   })
 
   it('uses Drizzle timestamp semantics instead of unstable historical file hashes', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 69).map((row, index) => ({ ...row, hash: `historical-${index}` }))
-    expect(verifyPreMigrationState(plan, rows).pendingMigration).toBe('0070_localized_withdrawal_method_forms.sql')
+    const rows = appliedRows(plan, 70).map((row, index) => ({ ...row, hash: `historical-${index}` }))
+    expect(verifyPreMigrationState(plan, rows).pendingMigration).toBe('0071_generic_manual_payout.sql')
   })
 
   it('redacts arbitrary errors and secret-bearing diagnostics', () => {

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 const source = (path: string) => readFileSync(resolve(path), 'utf8')
 const migration = source('drizzle/0015_start_withdrawal_processing.sql')
 describe('Phase 3C.7 static financial/security boundary', () => {
-  it('contains the existing actions plus reveal and two method-specific evidence-recording routes', () => {
+  it('contains the existing actions plus reveal and three method-specific evidence-recording routes', () => {
     const worker = source('admin/worker.ts')
     const routes = Array.from(worker.matchAll(/app\.post\('([^']+)'/g), match => match[1])
     expect(routes).toEqual([
@@ -28,6 +28,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/reveal-destination',
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-usdt',
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-mobile',
+      '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-manual',
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-failed',
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/retry',
       '/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/request-replacement',

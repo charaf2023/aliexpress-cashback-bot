@@ -2,11 +2,11 @@ import { sql } from 'drizzle-orm'
 import { createActionDatabase, type AdminActionDatabaseEnv } from './action-db'
 import { validateExactDecimal, validateIdempotencyKey, validateReason } from './action-security'
 import { compareExactUsd } from '../../src/withdrawals/exact-decimal'
-import type { MethodPresentation } from '../../src/withdrawals/method-presentation'
+import type { WithdrawalMethodPresentation } from '../../src/withdrawals/method-presentation'
 
 const CODE = /^[a-z][a-z0-9_]{1,31}$/
 const CURRENCY = /^[A-Z0-9]{3,12}$/
-const DESTINATION_TYPES = new Set(['usdt_wallet', 'mobile_topup', 'account_identifier'])
+const DESTINATION_TYPES = new Set(['usdt_wallet', 'mobile_topup', 'manual_payout', 'account_identifier'])
 
 export interface MethodActionContext {
   actorSubject: string; actorEmail: string | null; actorRole: string
@@ -56,6 +56,7 @@ export function parseMethodConfigurationBody(body: unknown): { idempotencyKey: s
     || !minimumAllocationUsd || minimumAllocationUsd === '0'
     || invalidRange
     || !destinationType || !DESTINATION_TYPES.has(destinationType)
+    || destinationType === 'manual_payout' && !['USD', 'DZD'].includes(payoutCurrency)
     || !customerInstructions || !adminInstructions) return null
   return { idempotencyKey, reason, config: { code, displayName, payoutCurrency, displayOrder: value.displayOrder, minimumAllocationUsd, maximumAllocationUsd, destinationType, customerInstructions, adminInstructions } }
 }
@@ -74,7 +75,17 @@ export async function configureWithdrawalMethod(
   input: MethodActionContext & { config: MethodConfiguration }, env: AdminActionDatabaseEnv,
 ): Promise<MethodActionResult> {
   const c = input.config
-  const result = await createActionDatabase(env).execute<MethodActionResult>(sql`
+  const db = createActionDatabase(env)
+  const result = c.destinationType === 'manual_payout'
+    ? await db.execute<MethodActionResult>(sql`
+    select * from admin_actions_api.configure_manual_withdrawal_method(
+      ${operation}::text, ${methodId}::integer, ${c.code}::text, ${c.displayName}::text,
+      ${c.payoutCurrency}::text, ${c.displayOrder}::integer, ${c.minimumAllocationUsd}::numeric,
+      ${c.maximumAllocationUsd}::numeric, ${c.customerInstructions}::text, ${c.adminInstructions}::text,
+      ${input.actorSubject}::text, ${input.actorEmail}::text, ${input.actorRole}::text,
+      ${input.requestId}::text, ${input.idempotencyKey}::text, ${input.reason}::text)
+  `)
+    : await db.execute<MethodActionResult>(sql`
     select * from admin_actions_api.configure_withdrawal_method(
       ${operation}::text, ${methodId}::integer, ${c.code}::text, ${c.displayName}::text,
       ${c.payoutCurrency}::text, ${c.displayOrder}::integer, ${c.minimumAllocationUsd}::numeric,
@@ -90,8 +101,17 @@ export async function configureWithdrawalMethod(
 
 export async function setWithdrawalMethodEnabled(
   methodId: number, enabled: boolean, input: MethodActionContext, env: AdminActionDatabaseEnv,
+  processor?: string,
 ): Promise<MethodActionResult> {
-  const result = await createActionDatabase(env).execute<MethodActionResult>(sql`
+  const db = createActionDatabase(env)
+  const result = processor === 'manual_payout'
+    ? await db.execute<MethodActionResult>(sql`
+    select * from admin_actions_api.set_manual_withdrawal_method_enabled(
+      ${methodId}::integer, ${enabled}::boolean, ${input.actorSubject}::text,
+      ${input.actorEmail}::text, ${input.actorRole}::text, ${input.requestId}::text,
+      ${input.idempotencyKey}::text, ${input.reason}::text)
+  `)
+    : await db.execute<MethodActionResult>(sql`
     select * from admin_actions_api.set_withdrawal_method_enabled(
       ${methodId}::integer, ${enabled}::boolean, ${input.actorSubject}::text,
       ${input.actorEmail}::text, ${input.actorRole}::text, ${input.requestId}::text,
@@ -103,7 +123,7 @@ export async function setWithdrawalMethodEnabled(
 }
 
 export async function configureWithdrawalMethodPresentation(
-  methodId: number, presentation: MethodPresentation, input: MethodActionContext,
+  methodId: number, presentation: WithdrawalMethodPresentation, input: MethodActionContext,
   env: AdminActionDatabaseEnv,
 ): Promise<{ result_code: 'updated' | 'duplicate' | 'not_found' | 'invalid_configuration'; method_id: number | null }> {
   const result = await createActionDatabase(env).execute<{ result_code: 'updated' | 'duplicate' | 'not_found' | 'invalid_configuration'; method_id: number | null }>(sql`

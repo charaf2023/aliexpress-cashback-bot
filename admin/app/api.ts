@@ -9,7 +9,9 @@ export class AdminApiError extends Error {
         : code === 'NO_PAYOUT_PROCESSOR_CONFIGURED'
           ? 'No payout processor is configured for this destination type. This draft cannot be enabled.'
         : code === 'INVALID_METHOD_PRESENTATION'
-          ? 'Configure AR, EN and FR method copy and both required processor fields before enabling.'
+          ? 'Configure AR, EN and FR method copy and all required destination fields before enabling.'
+        : code === 'UNSUPPORTED_MANUAL_PAYOUT_CURRENCY'
+          ? 'Manual payouts support USD or DZD only.'
         : status === 401
           ? 'Authentication required. Sign in through Cloudflare Access and try again.'
           : status === 403

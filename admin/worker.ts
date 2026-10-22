@@ -21,6 +21,7 @@ import { parseCustomerShareAction, parseMinimumWithdrawalAction, updateCustomerS
 import { parseDestinationRevealBody, revealWithdrawalAllocationDestination } from './server/destination-reveal'
 import { markUsdtAllocationPaid, parseMarkUsdtAllocationPaidBody } from './server/allocation-paid-usdt'
 import { markMobileAllocationPaid, parseMarkMobileAllocationPaidBody } from './server/allocation-paid-mobile'
+import { markManualAllocationPaid, parseMarkManualAllocationPaidBody } from './server/allocation-paid-manual'
 import { markAllocationFailed, parseMarkAllocationFailedBody } from './server/allocation-failed'
 import { parseRetryFailedAllocationBody, retryFailedAllocation } from './server/allocation-retry'
 import { parseReplacementRequestBody, requestAllocationReplacement } from './server/replacement-request'
@@ -972,6 +973,43 @@ export function createAdminApp(
       return c.json({ error: 'unavailable' }, 503)
     }
   })
+  app.post('/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-paid-manual', async (c) => {
+    c.header('Cache-Control', 'no-store, private')
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'withdrawal_pay')) return c.json({ error: 'forbidden' }, 403)
+    const httpCheck = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!httpCheck.ok) return c.json({ error: httpCheck.error }, 403)
+    const withdrawalId = positiveId(c.req.param('withdrawalId'))
+    const allocationId = positiveId(c.req.param('allocationId'))
+    if (!withdrawalId || withdrawalId > 2147483647 || !allocationId || allocationId > 2147483647) {
+      return c.json({ error: 'invalid_request' }, 400)
+    }
+    let body: unknown
+    try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    const parsed = parseMarkManualAllocationPaidBody(body)
+    if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+    const requestId = crypto.randomUUID()
+    const startedAt = Date.now()
+    const actorCapability = actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only'
+    try {
+      const result = await markManualAllocationPaid({ withdrawalId, allocationId,
+        actorSubject: actor.subject, actorEmail: actor.email, actorRole: 'finance', requestId, ...parsed }, c.env)
+      logAdminOperationalEvent({ event: 'withdrawal.allocation.mark_paid_manual', requestId,
+        withdrawalId, allocationId, outcome: result.resultCode === 'paid_recorded' ? 'success' : result.resultCode,
+        durationMs: Date.now() - startedAt, actorCapability })
+      if (result.resultCode === 'not_found') return c.json({ error: 'not_found' }, 404)
+      if (result.resultCode === 'conflict') return c.json({ error: 'conflict' }, 409)
+      return c.json({ status: result.resultCode, withdrawalId, allocationId,
+        resultingState: result.resultingState, paidAt: result.paidAt,
+        actualPayoutAmount: result.actualPayoutAmount, actualPayoutCurrency: result.actualPayoutCurrency,
+        exchangeRate: result.exchangeRate, exchangeRateSource: result.exchangeRateSource,
+        exchangeRateQuotedAt: result.exchangeRateQuotedAt, maskedExternalReference: result.maskedExternalReference })
+    } catch {
+      logAdminOperationalEvent({ event: 'withdrawal.allocation.mark_paid_manual', requestId,
+        withdrawalId, allocationId, outcome: 'unavailable', durationMs: Date.now() - startedAt, actorCapability })
+      return c.json({ error: 'unavailable' }, 503)
+    }
+  })
   app.post('/api/admin/actions/withdrawals/:withdrawalId/allocations/:allocationId/mark-failed', async (c) => {
     c.header('Cache-Control', 'no-store, private')
     const actor = c.get('actionActor')
@@ -1268,9 +1306,11 @@ export function createAdminApp(
       const methods = (await listWithdrawalPaymentMethods(c.env)).methods
       const method = methods.find(row => row.id === methodId)
       if (!method) return c.json({ error: 'not_found' }, 404)
-      if (method.destinationType !== 'usdt_wallet' && method.destinationType !== 'mobile_topup') return c.json({ error: 'NO_PAYOUT_PROCESSOR_CONFIGURED' }, 409)
+      if (!['usdt_wallet', 'mobile_topup', 'manual_payout'].includes(method.destinationType)) return c.json({ error: 'NO_PAYOUT_PROCESSOR_CONFIGURED' }, 409)
       const presentation = parseMethodPresentation(input.presentation, method.destinationType)
-      if (!presentation) return c.json({ error: 'INVALID_METHOD_PRESENTATION', detail: 'Localized copy and both canonical required processor fields are required.' }, 422)
+      if (!presentation) return c.json({ error: 'INVALID_METHOD_PRESENTATION', detail: method.destinationType === 'manual_payout'
+        ? 'Provide AR/EN/FR copy and between one and eight unique, valid customer fields.'
+        : 'Localized copy and both canonical required processor fields are required.' }, 422)
       const result = await configureWithdrawalMethodPresentation(methodId, presentation, {
         ...parsed, actorSubject: actor.subject, actorEmail: actor.email,
         actorRole: actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(),
@@ -1293,6 +1333,12 @@ export function createAdminApp(
       if (operation === 'update' && !methodId) return c.json({ error: 'invalid_request' }, 400)
       let body: unknown
       try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+      if (body && typeof body === 'object' && !Array.isArray(body)) {
+        const candidate = body as Record<string, unknown>
+        if (candidate.destinationType === 'manual_payout' && !['USD', 'DZD'].includes(String(candidate.payoutCurrency))) {
+          return c.json({ error: 'UNSUPPORTED_MANUAL_PAYOUT_CURRENCY', detail: 'Manual payouts support USD or DZD only.' }, 422)
+        }
+      }
       const parsed = parseMethodConfigurationBody(body)
       if (!parsed) return c.json({ error: 'invalid_request' }, 400)
       try {
@@ -1324,16 +1370,19 @@ export function createAdminApp(
       const parsed = parseMethodToggleBody(body)
       if (!parsed) return c.json({ error: 'invalid_request' }, 400)
       try {
+        const method = (await listWithdrawalPaymentMethods(c.env)).methods.find(row => row.id === methodId)
+        if (!method) return c.json({ error: 'not_found' }, 404)
         if (enabled) {
-          const method = (await listWithdrawalPaymentMethods(c.env)).methods.find(row => row.id === methodId)
-          if (!method) return c.json({ error: 'not_found' }, 404)
-          if (method.destinationType !== 'usdt_wallet' && method.destinationType !== 'mobile_topup') return c.json({ error: 'NO_PAYOUT_PROCESSOR_CONFIGURED' }, 409)
-          if (!parseMethodPresentation(method.customerPresentation, method.destinationType)) return c.json({ error: 'INVALID_METHOD_PRESENTATION', detail: 'Configure localized copy and both required processor fields before enabling.' }, 422)
+          if (!['usdt_wallet', 'mobile_topup', 'manual_payout'].includes(method.destinationType)) return c.json({ error: 'NO_PAYOUT_PROCESSOR_CONFIGURED' }, 409)
+          if (method.destinationType === 'manual_payout' && !['USD', 'DZD'].includes(method.payoutCurrency)) return c.json({ error: 'UNSUPPORTED_MANUAL_PAYOUT_CURRENCY' }, 422)
+          if (!parseMethodPresentation(method.customerPresentation, method.destinationType)) return c.json({ error: 'INVALID_METHOD_PRESENTATION', detail: method.destinationType === 'manual_payout'
+            ? 'Configure AR/EN/FR copy and at least one valid customer destination field before enabling.'
+            : 'Configure localized copy and both required processor fields before enabling.' }, 422)
         }
         const result = await setWithdrawalMethodEnabled(methodId, enabled, {
           ...parsed, actorSubject: actor.subject, actorEmail: actor.email,
           actorRole: actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(),
-        }, c.env)
+        }, c.env, method.destinationType)
         if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
         if (result.result_code === 'conflict') return c.json({ error: 'conflict' }, 409)
         return c.json({ status: result.result_code, methodId: result.method_id, enabled: result.enabled })
