@@ -22,6 +22,14 @@ const zeroBalance = {
   minimumWithdrawalUsd: '5.00', canRequestWithdrawal: false,
   remainingToMinimumUsd: '5.00', excludedNonUsdItemCount: 0,
 }
+const usdtFields = [
+  { key: 'walletNetwork', label: 'Wallet network', help: 'Network', order: 10, required: true, inputType: 'text', maxLength: 64 },
+  { key: 'walletAddress', label: 'Wallet address', help: 'Address', order: 20, required: true, inputType: 'text', maxLength: 256 },
+]
+const mobileFields = [
+  { key: 'phoneNumber', label: 'Phone number', help: 'Phone', order: 10, required: true, inputType: 'tel', maxLength: 32 },
+  { key: 'mobileOperator', label: 'Mobile operator', help: 'Operator', order: 20, required: true, inputType: 'text', maxLength: 100 },
+]
 
 describe('Cashly authenticated customer web app', () => {
   it('covers every authenticated route and preserves Arabic RTL by default', () => {
@@ -410,7 +418,7 @@ describe('Cashly authenticated customer web app', () => {
       estimatedEarningsUsd: '0',
     })
     const shop = renderCustomerAppPage('/app/shop', 'en', {})
-    const withdrawals = renderCustomerAppPage('/app/withdrawals', 'en', { locale: 'en', items: [], options: { availableUsd: '5.00', minimumUsd: '5.00', canRequest: true, remainingUsd: '0', methods: [{ id: 1, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Network and wallet' }] } })
+    const withdrawals = renderCustomerAppPage('/app/withdrawals', 'en', { locale: 'en', items: [], options: { availableUsd: '5.00', minimumUsd: '5.00', canRequest: true, remainingUsd: '0', methods: [{ id: 1, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Network and wallet', fields: usdtFields }] } })
     const support = renderCustomerAppPage('/app/support', 'fr', { items: [] })
     expect(dashboard).toContain('href="/app/shop"')
     expect(shop).toContain('data-shop-form')
@@ -418,6 +426,23 @@ describe('Cashly authenticated customer web app', () => {
     expect(withdrawals).not.toContain('name="amount"')
     expect(support).toContain('Assistance sur Telegram')
     expect(support).not.toContain('data-support-create')
+  })
+
+  it.each(['ar','en','fr'] as const)('renders %s withdrawal fields from the server configuration without fixed English help', locale => {
+    const fields = usdtFields.map((field, index) => ({ ...field,
+      order: index === 0 ? 20 : 10,
+      label: `${locale}-label-${field.key}`,
+      help: `${locale}-help-${field.key}`,
+    }))
+    const html = renderCustomerAppPage('/app/withdrawals', locale, { items: [], options: {
+      availableUsd: '5.00', minimumUsd: '5.00', canRequest: true, remainingUsd: '0',
+      methods: [{ id: 1, code: 'usdt', displayName: `${locale}-name`, customerInstructions: `${locale}-instructions`, payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', fields }],
+    } })
+    expect(html).toContain(`${locale}-name`)
+    expect(html).toContain(`${locale}-instructions`)
+    expect(html).toContain(`${locale}-help-walletAddress`)
+    expect(html.indexOf('data-destination="walletAddress"')).toBeLessThan(html.indexOf('data-destination="walletNetwork"'))
+    expect(html).not.toContain('Network and wallet')
   })
 
   it.each(['ar', 'en', 'fr'] as const)('renders the %s Add Order flow and tracking guidance', (locale) => {
@@ -651,9 +676,9 @@ describe('Cashly authenticated customer web app', () => {
       options: {
         availableUsd: '9007199254740993.01', minimumUsd: '5.00', canRequest: true, remainingUsd: '0',
         methods: [
-          { id: 1, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Network and wallet' },
-          { id: 2, code: 'flexy', displayName: 'FLEXY', payoutCurrency: 'DZD', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone and operator' },
-          { id: 3, code: 'flexy_backup', displayName: 'FLEXY 2', payoutCurrency: 'DZD', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone and operator' },
+          { id: 1, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Network and wallet', fields: usdtFields },
+          { id: 2, code: 'flexy', displayName: 'FLEXY', payoutCurrency: 'DZD', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone and operator', fields: mobileFields },
+          { id: 3, code: 'flexy_backup', displayName: 'FLEXY 2', payoutCurrency: 'DZD', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone and operator', fields: mobileFields },
         ],
       },
     })
@@ -680,7 +705,7 @@ describe('Cashly authenticated customer web app', () => {
       locale: 'en', items: [],
       replacements: {
         requests: [{ reference: '123e4567-e89b-42d3-a456-426614174000', amountUsd: '2.27', status: 'pending_customer', expiresAt: '2026-10-05T12:00:00Z' }],
-        methods: [{ id: 2, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', destinationType: 'usdt_wallet' }],
+        methods: [{ id: 2, code: 'usdt', displayName: 'USDT', customerInstructions: 'Network and wallet', payoutCurrency: 'USDT', destinationType: 'usdt_wallet', fields: usdtFields }],
       },
     })
     expect(html).toContain('Update a failed payout destination')

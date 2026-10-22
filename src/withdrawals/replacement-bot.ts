@@ -1,5 +1,6 @@
 import { neon } from '@neondatabase/serverless'
 import type { DatabaseEnv } from '../db/client'
+import { parseMethodPresentation, type MethodPresentation } from './method-presentation'
 
 export interface ReplacementBotEnv extends DatabaseEnv {
   BOT_REPLACEMENT_DATABASE_URL?: string
@@ -25,6 +26,7 @@ export interface ReplacementMethod {
   displayName: string
   destinationType: 'usdt_wallet' | 'mobile_topup'
   payoutCurrency: string
+  presentation: MethodPresentation
 }
 
 export interface ReplacementDraft {
@@ -65,14 +67,20 @@ export async function getReplacementRequestForCustomer(
 }
 
 export async function listEnabledReplacementMethods(env: ReplacementBotEnv): Promise<ReplacementMethod[]> {
-  const rows = await client(env)`select * from bot_actions_api.list_enabled_replacement_methods()`
-  return rows.map((row) => ({
+  const rows = await client(env)`select * from bot_actions_api.list_enabled_replacement_method_forms()`
+  return rows.flatMap((row) => {
+    const destinationType = String(row.destination_type) as ReplacementMethod['destinationType']
+    const presentation = parseMethodPresentation(row.customer_presentation, destinationType)
+    if (!presentation) return []
+    return [{
     id: Number(row.payment_method_id),
     code: String(row.code),
     displayName: String(row.display_name),
-    destinationType: String(row.destination_type) as ReplacementMethod['destinationType'],
+    destinationType,
     payoutCurrency: String(row.payout_currency),
-  }))
+    presentation,
+    }]
+  })
 }
 
 export async function listReplacementRequestsForUser(

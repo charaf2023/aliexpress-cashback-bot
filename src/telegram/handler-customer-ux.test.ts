@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
+import { defaultMethodPresentation } from '../withdrawals/method-presentation'
 
 const {
   findExisting,
@@ -377,8 +378,8 @@ describe('Cashly core Telegram handler UX', () => {
       }
       resetWithdrawalDraft.mockResolvedValue(draft)
       listPaymentMethods.mockResolvedValue([
-        { id: 1, code: 'usdt_wallet', displayName: 'USDT', payoutCurrency: 'USDT', displayOrder: 1, minimumAllocationUsd: '1', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Wallet' },
-        { id: 2, code: 'mobile_topup', displayName: 'Mobile top-up', payoutCurrency: 'DZD', displayOrder: 2, minimumAllocationUsd: '1', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone' },
+        { id: 1, code: 'usdt_wallet', displayName: 'USDT', payoutCurrency: 'USDT', displayOrder: 1, minimumAllocationUsd: '1', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Wallet', presentation: defaultMethodPresentation('usdt_wallet', 'USDT', 'Wallet') },
+        { id: 2, code: 'mobile_topup', displayName: 'Mobile top-up', payoutCurrency: 'DZD', displayOrder: 2, minimumAllocationUsd: '1', maximumAllocationUsd: null, destinationType: 'mobile_topup', customerInstructions: 'Phone', presentation: defaultMethodPresentation('mobile_topup', 'Mobile top-up', 'Phone') },
       ])
 
       await expect(handleTelegramUpdate(
@@ -398,8 +399,8 @@ describe('Cashly core Telegram handler UX', () => {
       const actions = keyboard?.inline_keyboard
         ?.flat().map((button) => ({ text: button.text, callback_data: button.callback_data }))
       expect(actions).toEqual([
-        { text: 'USDT', callback_data: 'withdraw:method:1' },
-        { text: 'Mobile top-up', callback_data: 'withdraw:method:2' },
+        { text: defaultMethodPresentation('usdt_wallet', 'USDT', 'Wallet').name[locale], callback_data: 'withdraw:method:1' },
+        { text: defaultMethodPresentation('mobile_topup', 'Mobile top-up', 'Phone').name[locale], callback_data: 'withdraw:method:2' },
         { text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' },
       ])
       expect(deleteWithdrawalDraft).not.toHaveBeenCalled()

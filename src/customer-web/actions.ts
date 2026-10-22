@@ -20,9 +20,9 @@ import {
   CustomerDestinationError,
 } from '../countries/service'
 import { listEnabledPaymentMethods } from '../withdrawals/payment-methods'
+import { customerMethodPresentation } from '../withdrawals/method-presentation'
 import {
   confirmReplacementForUser,
-  listEnabledReplacementMethods,
   listReplacementRequestsForUser,
   type ReplacementBotEnv,
 } from '../withdrawals/replacement-bot'
@@ -107,7 +107,7 @@ export async function getCustomerOrderDetail(
   return getCustomerWebOrderDetail(userId, locale, reference, env)
 }
 
-export async function getCustomerWithdrawalOptions(userId: number, env: CustomerActionEnv) {
+export async function getCustomerWithdrawalOptions(userId: number, locale: CustomerLocale, env: CustomerActionEnv) {
   const [balance, methods] = await Promise.all([
     getUserUsdCashbackBalance(userId, env),
     listEnabledPaymentMethods(env),
@@ -120,12 +120,11 @@ export async function getCustomerWithdrawalOptions(userId: number, env: Customer
     methods: methods.map((method) => ({
       id: method.id,
       code: method.code,
-      displayName: method.displayName,
+      ...customerMethodPresentation(method.presentation, method.destinationType, locale),
       payoutCurrency: method.payoutCurrency,
       minimumAllocationUsd: method.minimumAllocationUsd,
       maximumAllocationUsd: method.maximumAllocationUsd,
       destinationType: method.destinationType,
-      customerInstructions: method.customerInstructions,
     })),
   }
 }
@@ -155,17 +154,17 @@ export async function submitCustomerWithdrawal(
   }
 }
 
-export async function getCustomerReplacementOptions(userId: number, env: CustomerActionEnv) {
+export async function getCustomerReplacementOptions(userId: number, locale: CustomerLocale, env: CustomerActionEnv) {
   const [requests, methods] = await Promise.all([
     listReplacementRequestsForUser(userId, env),
-    listEnabledReplacementMethods(env),
+    listEnabledPaymentMethods(env),
   ])
   return {
     requests,
     methods: methods.map((method) => ({
       id: method.id,
       code: method.code,
-      displayName: method.displayName,
+      ...customerMethodPresentation(method.presentation, method.destinationType, locale),
       payoutCurrency: method.payoutCurrency,
       destinationType: method.destinationType,
     })),

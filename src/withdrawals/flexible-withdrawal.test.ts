@@ -15,6 +15,8 @@ describe('flexible customer withdrawals',()=>{
     expect(parseWithdrawalDraftAllocations([usdt,mobile])).toHaveLength(2)
     expect(parseWithdrawalDraftAllocations([usdt,{...usdt,amountUsd:'1'}])).toEqual([])
     expect(parseWithdrawalDraftAllocations([{...mobile,destinationData:{}}])).toEqual([])
+    expect(parseWithdrawalDraftAllocations([{...usdt,destinationData:{...usdt.destinationData,accountNumber:'forged'}}])).toEqual([])
+    expect(parseWithdrawalDraftAllocations([{...mobile,destinationData:{phoneNumber:mobile.destinationData.phoneNumber}}])).toEqual([])
   })
   it('renders split history with masked destinations only',()=>{
     const rendered=renderCustomerWithdrawalHistory([{amountUsd:'10.2700001',status:'requested',method:'allocations',destination:'',requestedDate:'18 Sep 2026',allocations:[

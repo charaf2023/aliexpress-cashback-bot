@@ -10,10 +10,10 @@ import {
 } from '../scripts/production-migration-guard.mjs'
 
 function repositoryPlan(overrides = {}) {
-  return Array.from({ length: 69 }, (_, index) => ({
+  return Array.from({ length: 70 }, (_, index) => ({
     index,
-    tag: index === 68 ? '0069_safe_draft_promotion_delete' : `${String(index + 1).padStart(4, '0')}_migration`,
-    filename: index === 68 ? '0069_safe_draft_promotion_delete.sql' : `${String(index + 1).padStart(4, '0')}_migration.sql`,
+    tag: index === 69 ? '0070_localized_withdrawal_method_forms' : `${String(index + 1).padStart(4, '0')}_migration`,
+    filename: index === 69 ? '0070_localized_withdrawal_method_forms.sql' : `${String(index + 1).padStart(4, '0')}_migration.sql`,
     hash: `hash-${index}`,
     createdAt: String(1_700_000_000_000 + index),
     ...overrides[index],
@@ -52,27 +52,25 @@ describe('production migration count guard', () => {
       .rejects.toThrow('production_migration_blocked=migration_command_failed')
   })
 
-  it('recognizes the checked-in 69-migration repository plan', () => {
+  it('recognizes the checked-in 70-migration repository plan', () => {
     const plan = loadRepositoryMigrationPlan()
-    expect(plan).toHaveLength(69)
-    expect(plan.at(-1)?.index).toBe(68)
-    expect(plan.at(-1)?.tag).toBe('0069_safe_draft_promotion_delete')
-    expect(plan.at(-1)?.filename).toBe('0069_safe_draft_promotion_delete.sql')
+    expect(plan).toHaveLength(70)
+    expect(plan.at(-1)?.index).toBe(69)
+    expect(plan.at(-1)?.tag).toBe('0070_localized_withdrawal_method_forms')
+    expect(plan.at(-1)?.filename).toBe('0070_localized_withdrawal_method_forms.sql')
   })
 
-  it('recognizes production at 68 with exactly the safe draft delete pending', () => {
+  it('rejects the prior 0069 migration state', () => {
     const plan = loadRepositoryMigrationPlan()
-    expect(verifyPreMigrationState(plan, appliedRows(plan, 68))).toEqual({
-      beforeCount: 68,
-      pendingMigration: '0069_safe_draft_promotion_delete.sql',
-    })
+    expect(() => verifyPreMigrationState(plan, appliedRows(plan, 68)))
+      .toThrow('production_migration_blocked=unexpected_current_count')
   })
 
-  it('accepts the guarded 0069 migration state', async () => {
+  it('accepts the guarded 0070 migration state', async () => {
     const plan = repositoryPlan()
     const runMigration = vi.fn()
     const output = []
-    const readRows = vi.fn().mockResolvedValueOnce(appliedRows(plan, 68)).mockResolvedValueOnce(appliedRows(plan, 69))
+    const readRows = vi.fn().mockResolvedValueOnce(appliedRows(plan, 69)).mockResolvedValueOnce(appliedRows(plan, 70))
     await executeCountGuardedMigration({
       repositoryMigrations: plan,
       readRows,
@@ -80,32 +78,32 @@ describe('production migration count guard', () => {
       emit: line => output.push(line),
     })
     expect(runMigration).toHaveBeenCalledOnce()
-    expect(output).toContain('pending_migration=0069_safe_draft_promotion_delete.sql')
+    expect(output).toContain('pending_migration=0070_localized_withdrawal_method_forms.sql')
     expect(output).toContain('production_migration_guard=verified')
-    expect(output).toContain('production_migration_after=69')
+    expect(output).toContain('production_migration_after=70')
     expect(output).toContain('pending_migrations_after=0')
   })
 
-  it.each([67, 69])('blocks an unexpected current production count of %s', (count) => {
+  it.each([68, 70])('blocks an unexpected current production count of %s', (count) => {
     const plan = repositoryPlan()
-    const rows = count > 68
-      ? [...appliedRows(plan, 69), { hash: 'unexpected-extra-row', created_at: '1700000000069' }]
+    const rows = count > 69
+      ? appliedRows(plan, 70)
       : appliedRows(plan, count)
     expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_current_count')
   })
 
-  it('requires exactly migration 0069 to be pending', () => {
+  it('requires exactly migration 0070 to be pending', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 68)
-    rows[67] = { ...rows[67], created_at: plan[66].createdAt }
+    const rows = appliedRows(plan, 69)
+    rows[68] = { ...rows[68], created_at: plan[67].createdAt }
     expect(() => verifyPreMigrationState(plan, rows))
       .toThrow('production_migration_blocked=unexpected_pending_set')
   })
 
   it('blocks repository journal divergence from the production count', () => {
-    const plan = [...repositoryPlan(), { index: 69, tag: '0070_unapproved', filename: '0070_unapproved.sql', hash: 'hash-69', createdAt: '1700000000069' }]
-    expect(() => verifyPreMigrationState(plan, appliedRows(repositoryPlan(), 68)))
+    const plan = [...repositoryPlan(), { index: 70, tag: '0071_unapproved', filename: '0071_unapproved.sql', hash: 'hash-70', createdAt: '1700000000070' }]
+    expect(() => verifyPreMigrationState(plan, appliedRows(repositoryPlan(), 69)))
       .toThrow('production_migration_blocked=unexpected_repository_count')
   })
 
@@ -115,24 +113,24 @@ describe('production migration count guard', () => {
     const runMigration = vi.fn()
     await expect(executeCountGuardedMigration({
       repositoryMigrations: plan,
-      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 68)),
+      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 69)),
       runMigration,
       emit: (line) => output.push(line),
     })).rejects.toThrow('production_migration_blocked=post_migration_count_mismatch')
     expect(runMigration).toHaveBeenCalledOnce()
-    expect(output).not.toContain('migration_0069_applied=true')
+    expect(output).not.toContain('migration_0070_applied=true')
   })
 
-  it('blocks a post-migration count other than 69', () => {
+  it('blocks a post-migration count other than 70', () => {
     const plan = repositoryPlan()
-    expect(() => verifyPostMigrationState(plan, appliedRows(plan, 68)))
+    expect(() => verifyPostMigrationState(plan, appliedRows(plan, 69)))
       .toThrow('production_migration_blocked=post_migration_count_mismatch')
   })
 
   it('uses Drizzle timestamp semantics instead of unstable historical file hashes', () => {
     const plan = repositoryPlan()
-    const rows = appliedRows(plan, 68).map((row, index) => ({ ...row, hash: `historical-${index}` }))
-    expect(verifyPreMigrationState(plan, rows).pendingMigration).toBe('0069_safe_draft_promotion_delete.sql')
+    const rows = appliedRows(plan, 69).map((row, index) => ({ ...row, hash: `historical-${index}` }))
+    expect(verifyPreMigrationState(plan, rows).pendingMigration).toBe('0070_localized_withdrawal_method_forms.sql')
   })
 
   it('redacts arbitrary errors and secret-bearing diagnostics', () => {

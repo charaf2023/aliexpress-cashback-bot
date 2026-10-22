@@ -15,6 +15,7 @@ import {
 } from '../feature-controls/service'
 import type { FeatureControlId } from '../feature-controls/registry'
 import type { WithdrawalAllocationInput } from '../withdrawals/service'
+import { PROCESSOR_FIELDS } from '../withdrawals/method-presentation'
 import { deliverSupportOutbox } from '../support/service'
 import { countCustomerUnreadNotifications,markCustomerNotificationRead } from '../notifications/read-state'
 import {
@@ -254,7 +255,7 @@ export async function getCustomerWithdrawalOptionsHttp(request: Request, env: Cu
   const context = await readContext(request, env)
   if ('response' in context) return context.response
   if (new URL(request.url).searchParams.size > 0) return response({ error: 'invalid_request' }, 400)
-  try { return response(await getCustomerWithdrawalOptions(context.session.userId, env), 200) }
+  try { return response(await getCustomerWithdrawalOptions(context.session.userId, context.session.locale, env), 200) }
   catch { return response({ error: 'unavailable' }, 503) }
 }
 
@@ -270,8 +271,7 @@ function withdrawalAllocations(value: unknown): WithdrawalAllocationInput[] | nu
       || (row.destinationType !== 'usdt_wallet' && row.destinationType !== 'mobile_topup')
       || !row.destinationData || typeof row.destinationData !== 'object' || Array.isArray(row.destinationData)) return null
     const destination = row.destinationData as Record<string, unknown>
-    const destinationKeys = row.destinationType === 'usdt_wallet'
-      ? ['walletAddress', 'walletNetwork'] : ['phoneNumber', 'mobileOperator']
+    const destinationKeys = PROCESSOR_FIELDS[row.destinationType].map(field => field.key)
     if (!keysExactly(destination, destinationKeys)
       || Object.values(destination).some((part) => typeof part !== 'string')) return null
     result.push({
@@ -313,7 +313,7 @@ export async function getCustomerReplacementOptionsHttp(request: Request, env: C
   const context = await readContext(request, env)
   if ('response' in context) return context.response
   if (new URL(request.url).searchParams.size > 0) return response({ error: 'invalid_request' }, 400)
-  try { return response(await getCustomerReplacementOptions(context.session.userId, env), 200) }
+  try { return response(await getCustomerReplacementOptions(context.session.userId, context.session.locale, env), 200) }
   catch { return response({ error: 'unavailable' }, 503) }
 }
 
@@ -334,8 +334,7 @@ export async function postCustomerReplacement(
     return response({ error: 'invalid_request' }, 400)
   }
   const destinationData = body.destinationData as Record<string, unknown>
-  const destinationKeys = body.destinationType === 'usdt_wallet'
-    ? ['walletAddress', 'walletNetwork'] : ['phoneNumber', 'mobileOperator']
+  const destinationKeys = PROCESSOR_FIELDS[body.destinationType].map(field => field.key)
   const key = idempotencyKey(body.idempotencyKey)
   if (!key || !keysExactly(destinationData, destinationKeys)
     || Object.values(destinationData).some((part) => typeof part !== 'string')) {

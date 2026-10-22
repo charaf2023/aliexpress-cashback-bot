@@ -477,6 +477,7 @@ export const withdrawalPaymentMethods = pgTable(
     }),
     destinationType: text('destination_type').notNull(),
     customerInstructions: text('customer_instructions').notNull(),
+    customerPresentation: jsonb('customer_presentation'),
     adminInstructions: text('admin_instructions'),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()

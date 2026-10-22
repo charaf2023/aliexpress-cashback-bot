@@ -9,6 +9,7 @@ import {
   isPositiveExactUsd,
   normalizeExactUsd,
 } from './exact-decimal'
+import { parseMethodPresentation, type MethodPresentation } from './method-presentation'
 
 export const SUPPORTED_DESTINATION_TYPES = [
   'usdt_wallet',
@@ -27,6 +28,7 @@ export interface CustomerPaymentMethod {
   maximumAllocationUsd: string | null
   destinationType: SupportedDestinationType
   customerInstructions: string
+  presentation: MethodPresentation
 }
 
 function isSupportedDestinationType(
@@ -49,6 +51,8 @@ function toCustomerMethod(
   ) {
     return null
   }
+  const presentation = parseMethodPresentation(method.customerPresentation, method.destinationType)
+  if (!presentation) return null
   try {
     const minimum = normalizeExactUsd(method.minimumAllocationUsd)
     const maximum = method.maximumAllocationUsd === null
@@ -70,6 +74,7 @@ function toCustomerMethod(
       maximumAllocationUsd: maximum,
       destinationType: method.destinationType,
       customerInstructions: method.customerInstructions.trim(),
+      presentation,
     }
   } catch {
     return null

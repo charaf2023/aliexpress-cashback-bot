@@ -15,7 +15,8 @@ import { parseNotificationPageInput } from './server/notification-query'
 import { logAdminOperationalEvent } from './server/observability'
 import { parseStartProcessingBody, startWithdrawalProcessing } from './server/withdrawal-processing'
 import { parseRejectWithdrawalBody, rejectWithdrawal } from './server/withdrawal-rejection'
-import { configureWithdrawalMethod, parseMethodConfigurationBody, parseMethodToggleBody, setWithdrawalMethodEnabled } from './server/payment-method-actions'
+import { configureWithdrawalMethod, configureWithdrawalMethodPresentation, parseMethodConfigurationBody, parseMethodToggleBody, setWithdrawalMethodEnabled } from './server/payment-method-actions'
+import { parseMethodPresentation } from '../src/withdrawals/method-presentation'
 import { parseCustomerShareAction, parseMinimumWithdrawalAction, updateCustomerShare, updateMinimumWithdrawal } from './server/business-settings-actions'
 import { parseDestinationRevealBody, revealWithdrawalAllocationDestination } from './server/destination-reveal'
 import { markUsdtAllocationPaid, parseMarkUsdtAllocationPaidBody } from './server/allocation-paid-usdt'
@@ -1249,6 +1250,36 @@ export function createAdminApp(
       return c.json({ ...(await listWithdrawalPaymentMethods(c.env)), canManage: hasCapability(actor, 'withdrawal_method_manage') })
     } catch { return c.json({ error: 'unavailable' }, 503) }
   })
+  app.post('/api/admin/actions/withdrawal-methods/:methodId/presentation', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'withdrawal_method_manage')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const methodId = positiveId(c.req.param('methodId'))
+    if (!methodId) return c.json({ error: 'invalid_request' }, 400)
+    let body: unknown
+    try { body = await c.req.json() } catch { return c.json({ error: 'invalid_request' }, 400) }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: 'invalid_request' }, 400)
+    const input = body as Record<string, unknown>
+    if (Object.keys(input).some(key => !['presentation', 'idempotencyKey', 'reason'].includes(key))) return c.json({ error: 'invalid_request' }, 400)
+    const parsed = parseMethodToggleBody({ idempotencyKey: input.idempotencyKey, reason: input.reason })
+    if (!parsed) return c.json({ error: 'invalid_request' }, 400)
+    try {
+      const methods = (await listWithdrawalPaymentMethods(c.env)).methods
+      const method = methods.find(row => row.id === methodId)
+      if (!method) return c.json({ error: 'not_found' }, 404)
+      if (method.destinationType !== 'usdt_wallet' && method.destinationType !== 'mobile_topup') return c.json({ error: 'NO_PAYOUT_PROCESSOR_CONFIGURED' }, 409)
+      const presentation = parseMethodPresentation(input.presentation, method.destinationType)
+      if (!presentation) return c.json({ error: 'INVALID_METHOD_PRESENTATION', detail: 'Localized copy and both canonical required processor fields are required.' }, 422)
+      const result = await configureWithdrawalMethodPresentation(methodId, presentation, {
+        ...parsed, actorSubject: actor.subject, actorEmail: actor.email,
+        actorRole: actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(),
+      }, c.env)
+      if (result.result_code === 'invalid_configuration') return c.json({ error: 'INVALID_METHOD_PRESENTATION' }, 422)
+      if (result.result_code === 'not_found') return c.json({ error: 'not_found' }, 404)
+      return c.json({ status: result.result_code, methodId })
+    } catch { return c.json({ error: 'unavailable' }, 503) }
+  })
   for (const operation of ['create', 'update'] as const) {
     const path = operation === 'create'
       ? '/api/admin/actions/withdrawal-methods/create'
@@ -1265,6 +1296,11 @@ export function createAdminApp(
       const parsed = parseMethodConfigurationBody(body)
       if (!parsed) return c.json({ error: 'invalid_request' }, 400)
       try {
+        if (operation === 'update') {
+          const existing = (await listWithdrawalPaymentMethods(c.env)).methods.find(row => row.id === methodId)
+          if (!existing) return c.json({ error: 'not_found' }, 404)
+          if (existing.destinationType !== parsed.config.destinationType) return c.json({ error: 'PROCESSOR_CONTRACT_IMMUTABLE' }, 409)
+        }
         const result = await configureWithdrawalMethod(operation, methodId, {
           ...parsed, config: parsed.config, actorSubject: actor.subject, actorEmail: actor.email,
           actorRole: actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(),
@@ -1288,6 +1324,12 @@ export function createAdminApp(
       const parsed = parseMethodToggleBody(body)
       if (!parsed) return c.json({ error: 'invalid_request' }, 400)
       try {
+        if (enabled) {
+          const method = (await listWithdrawalPaymentMethods(c.env)).methods.find(row => row.id === methodId)
+          if (!method) return c.json({ error: 'not_found' }, 404)
+          if (method.destinationType !== 'usdt_wallet' && method.destinationType !== 'mobile_topup') return c.json({ error: 'NO_PAYOUT_PROCESSOR_CONFIGURED' }, 409)
+          if (!parseMethodPresentation(method.customerPresentation, method.destinationType)) return c.json({ error: 'INVALID_METHOD_PRESENTATION', detail: 'Configure localized copy and both required processor fields before enabling.' }, 422)
+        }
         const result = await setWithdrawalMethodEnabled(methodId, enabled, {
           ...parsed, actorSubject: actor.subject, actorEmail: actor.email,
           actorRole: actor.roles[0] === 'owner' ? 'finance' : actor.roles.join(',') || 'read_only', requestId: crypto.randomUUID(),

@@ -336,7 +336,7 @@ describe('C2 customer action HTTP boundary', () => {
     mocks.replacementOptions.mockResolvedValue({ requests: [], methods: [] })
     const result = await getCustomerReplacementOptionsHttp(new Request(`${origin}/api/customer/replacements`), env)
     expect(result.status).toBe(200)
-    expect(mocks.replacementOptions).toHaveBeenCalledWith(71, env)
+    expect(mocks.replacementOptions).toHaveBeenCalledWith(71, 'ar', env)
   })
 
   it('replaces an eligible failed allocation through an opaque owner-scoped reference', async () => {

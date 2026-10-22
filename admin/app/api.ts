@@ -6,6 +6,10 @@ export class AdminApiError extends Error {
         :
       code === 'feature_temporarily_unavailable'
           ? 'This operation is temporarily disabled in System Controls.'
+        : code === 'NO_PAYOUT_PROCESSOR_CONFIGURED'
+          ? 'No payout processor is configured for this destination type. This draft cannot be enabled.'
+        : code === 'INVALID_METHOD_PRESENTATION'
+          ? 'Configure AR, EN and FR method copy and both required processor fields before enabling.'
         : status === 401
           ? 'Authentication required. Sign in through Cloudflare Access and try again.'
           : status === 403

@@ -1216,7 +1216,7 @@ export async function listWithdrawalPaymentMethods(env: AdminReadEnv) {
   const methods = await db.execute<Record<string, unknown>>(sql`
     select id, code, display_name, enabled, payout_currency, display_order,
       minimum_allocation_usd::text, maximum_allocation_usd::text,
-      destination_type, customer_instructions, admin_instructions,
+      destination_type, customer_instructions, admin_instructions, customer_presentation,
       created_at, updated_at
     from withdrawal_payment_methods order by display_order, id
   `)
@@ -1233,6 +1233,7 @@ export async function listWithdrawalPaymentMethods(env: AdminReadEnv) {
       displayOrder: count(row.display_order), minimumAllocationUsd: decimal(row.minimum_allocation_usd),
       maximumAllocationUsd: row.maximum_allocation_usd === null ? null : decimal(row.maximum_allocation_usd),
       destinationType: String(row.destination_type), customerInstructions: String(row.customer_instructions),
+      customerPresentation: row.customer_presentation,
       adminInstructions: row.admin_instructions === null ? '' : String(row.admin_instructions),
       createdAt: iso(row.created_at), updatedAt: iso(row.updated_at),
     })),

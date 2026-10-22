@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import { createActionDatabase, type AdminActionDatabaseEnv } from './action-db'
 import { validateExactDecimal, validateIdempotencyKey, validateReason } from './action-security'
 import { compareExactUsd } from '../../src/withdrawals/exact-decimal'
+import type { MethodPresentation } from '../../src/withdrawals/method-presentation'
 
 const CODE = /^[a-z][a-z0-9_]{1,31}$/
 const CURRENCY = /^[A-Z0-9]{3,12}$/
@@ -98,5 +99,20 @@ export async function setWithdrawalMethodEnabled(
   `)
   const row = result.rows[0]
   if (!row) throw new Error('Payment method toggle returned no result.')
+  return row
+}
+
+export async function configureWithdrawalMethodPresentation(
+  methodId: number, presentation: MethodPresentation, input: MethodActionContext,
+  env: AdminActionDatabaseEnv,
+): Promise<{ result_code: 'updated' | 'duplicate' | 'not_found' | 'invalid_configuration'; method_id: number | null }> {
+  const result = await createActionDatabase(env).execute<{ result_code: 'updated' | 'duplicate' | 'not_found' | 'invalid_configuration'; method_id: number | null }>(sql`
+    select * from admin_actions_api.configure_withdrawal_method_presentation(
+      ${methodId}::integer, ${JSON.stringify(presentation)}::jsonb,
+      ${input.actorSubject}::text, ${input.actorEmail}::text, ${input.actorRole}::text,
+      ${input.requestId}::text, ${input.idempotencyKey}::text, ${input.reason}::text)
+  `)
+  const row = result.rows[0]
+  if (!row) throw new Error('Payment method presentation action returned no result.')
   return row
 }

@@ -445,7 +445,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   }, 35000)
   beforeEach(() => {
     query(fixture)
-  })
+  }, 20000)
   it('requires safe operational runtime-role bootstrap before applying 0053',()=>{
     expect(runtimeRoleBootstrapRequired).toBe(true)
     expect(runtimeRoleUpgradeApplied).toBe(true)
@@ -826,6 +826,15 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     const id=query("select id from public.withdrawal_payment_methods where code='future_account';").output
     expect(query(`set role admin_actions; select result_code from admin_actions_api.set_withdrawal_method_enabled(${id},true,'finance-actor','finance@example.invalid','finance','method-enable-correlation','method-enable-key-00000001','Attempt unsupported enable');`).output).toBe('conflict')
     expect(query("set role admin_actions; update public.withdrawal_payment_methods set enabled=true where code='future_account';",true).status).not.toBe(0)
+  })
+  it('backfills localized processor forms and keeps unsupported drafts unenableable', () => {
+    expect(query("select public.valid_withdrawal_method_presentation(customer_presentation,destination_type)::text from public.withdrawal_payment_methods where code='usdt_wallet';").output).toBe('true')
+    expect(query("select public.valid_withdrawal_method_presentation(customer_presentation,destination_type)::text from public.withdrawal_payment_methods where code='mobile_topup';").output).toBe('true')
+    expect(query("select public.valid_withdrawal_method_presentation(null,'account_identifier')::text;").output).toBe('false')
+    expect(query("select public.valid_withdrawal_method_presentation('{\"version\":1,\"name\":{},\"instructions\":{},\"fields\":[]}'::jsonb,'usdt_wallet')::text;").output).toBe('false')
+    expect(query("select has_function_privilege('public','admin_actions_api.configure_withdrawal_method_presentation(integer,jsonb,text,text,text,text,text,text)','EXECUTE');").output).toBe('f')
+    expect(query("set role admin_actions; update public.withdrawal_payment_methods set customer_presentation='{}'::jsonb where code='usdt_wallet';",true).status).not.toBe(0)
+    expect(query("update public.withdrawal_payment_methods set destination_type='mobile_topup' where code='usdt_wallet';",true).status).not.toBe(0)
   })
   it('keeps PUBLIC execution revoked and admin_readonly non-mutating for method configuration', () => {
     expect(query("set role admin_readonly; update public.withdrawal_payment_methods set enabled=false where code='usdt_wallet';",true).status).not.toBe(0)
@@ -2351,7 +2360,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       expect(result.limit).toBe(25)
       expect(result.total).toBeGreaterThanOrEqual(0)
     }
-  }, 15000)
+  }, 30000)
   it('reads exact low-data business analytics and the seeded expense catalog',async()=>{
     const period={preset:'30d' as const,start:'2026-09-01T00:00:00.000Z',end:'2026-10-01T00:00:00.000Z',previousStart:'2026-08-02T00:00:00.000Z',previousEnd:'2026-09-01T00:00:00.000Z',granularity:'day' as const,timezone:'UTC' as const}
     const analytics=await getBusinessAnalytics(period,{DATABASE_URL:'local-fixture'})

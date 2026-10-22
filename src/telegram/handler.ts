@@ -553,7 +553,7 @@ async function requireOfficialMembership(
 
 function replacementMethodsKeyboard(requestId: number, methods: readonly ReplacementMethod[], locale: CustomerLocale): TelegramInlineKeyboardMarkup {
   return { inline_keyboard: [
-    ...methods.map((method) => [{ text: method.displayName, callback_data: `replace:method:${requestId}:${method.id}` }]),
+    ...methods.map((method) => [{ text: method.presentation.name[locale], callback_data: `replace:method:${requestId}:${method.id}` }]),
     [{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${requestId}` }],
   ] }
 }
@@ -567,9 +567,8 @@ function maskReplacementDestination(data: Record<string, string>): string {
 }
 
 function replacementDestinationPrompt(method: ReplacementMethod, amountUsd: string, locale: CustomerLocale): string {
-  return method.destinationType === 'usdt_wallet'
-    ? t(locale, 'replacement.destination_usdt', { amount: `$${formatUsdForDisplay(amountUsd)}`, method: method.displayName })
-    : t(locale, 'replacement.destination_mobile', { amount: `$${formatUsdForDisplay(amountUsd)}`, method: method.displayName })
+  const firstKey = method.destinationType === 'usdt_wallet' ? 'walletNetwork' : 'phoneNumber'
+  return `${method.presentation.name[locale]} · $${formatUsdForDisplay(amountUsd)}\n${configuredDestinationPrompt(method, firstKey, locale)}`
 }
 
 async function startReplacementFlow(
@@ -668,7 +667,7 @@ function methodKeyboard(
   const buttons = methods
     .filter((method) => !used.has(method.id)
       && compareExactUsd(method.minimumAllocationUsd, remaining) <= 0)
-    .map((method) => [{ text: method.displayName, callback_data: `withdraw:method:${method.id}` }])
+      .map((method) => [{ text: method.presentation.name[locale], callback_data: `withdraw:method:${method.id}` }])
   return {
     inline_keyboard: [
       ...buttons,
@@ -676,6 +675,12 @@ function methodKeyboard(
       [{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }],
     ],
   }
+}
+
+function configuredDestinationPrompt(method: Pick<CustomerPaymentMethod, 'presentation'>, key: string, locale: CustomerLocale): string {
+  const field = method.presentation.fields.find(item => item.key === key)
+  if (!field) throw new Error('Required processor field is not configured.')
+  return `${field.label[locale]}\n${field.help[locale]}`
 }
 
 function allocationProgressText(draft: WithdrawalDraft, locale: CustomerLocale): string {
@@ -795,7 +800,7 @@ async function handleWithdrawalCallback(
       await transport.sendMessage(
         chatId,
         t(locale, 'withdraw.enter_amount', {
-          method: method.displayName,
+            method: method.presentation.name[locale],
           remaining: `$${formatUsdForDisplay(withdrawalDraftRemainingUsd(updated))}`,
           minimum: `$${formatUsdForDisplay(method.minimumAllocationUsd)}`,
           maximum,
@@ -942,10 +947,10 @@ async function handleWithdrawalConversationInput(
       if (!method) throw new Error('Payment method is no longer enabled.')
       await saveWithdrawalDraftAllocationAmount(userId, text, method, env)
       if (method.destinationType === 'usdt_wallet') {
-        await transport.sendMessage(chatId, t(locale, 'withdraw.enter_network'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
+        await transport.sendMessage(chatId, configuredDestinationPrompt(method, 'walletNetwork', locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
         return result('withdrawal_enter_usdt_network')
       }
-      await transport.sendMessage(chatId, t(locale, 'withdraw.enter_phone'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
+      await transport.sendMessage(chatId, configuredDestinationPrompt(method, 'phoneNumber', locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
       return result('withdrawal_enter_phone_number')
     }
 
@@ -956,7 +961,7 @@ async function handleWithdrawalConversationInput(
       await saveAllocationUsdtNetwork(userId, text, method, env)
       await transport.sendMessage(
         chatId,
-        t(locale, 'withdraw.enter_wallet'),
+        configuredDestinationPrompt(method, 'walletAddress', locale),
         { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } },
       )
       return result('withdrawal_enter_usdt_address')
@@ -967,7 +972,7 @@ async function handleWithdrawalConversationInput(
       const method = await getEnabledPaymentMethod(draft.currentPaymentMethodId, env)
       if (!method || method.destinationType !== 'mobile_topup') throw new Error('Payment method is unavailable.')
       await saveAllocationMobileNumber(userId, text, method, env)
-      await transport.sendMessage(chatId, t(locale, 'withdraw.enter_operator'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
+      await transport.sendMessage(chatId, configuredDestinationPrompt(method, 'mobileOperator', locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: 'withdraw:cancel' }]] } })
       return result('withdrawal_enter_mobile_operator')
     }
 
@@ -1947,26 +1952,26 @@ export async function handleTelegramUpdate(
           if (!destination.walletNetwork) {
             destination = { walletNetwork: normalizeUsdtNetwork(text) }
             await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
-            await messageTransport.sendMessage(chatId, t(locale, 'replacement.enter_wallet'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
+            await messageTransport.sendMessage(chatId, configuredDestinationPrompt(method, 'walletAddress', locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
             return result('replacement_destination')
           }
           if (!destination.walletAddress) {
             destination = { walletNetwork: normalizeUsdtNetwork(destination.walletNetwork), walletAddress: normalizeUsdtWalletAddress(text) }
             await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
-            await messageTransport.sendMessage(chatId, `${t(locale, 'withdraw.available', { amount: `$${formatUsdForDisplay(request.amountUsd)}` })}\n\n${method.displayName}\n${destination.walletNetwork}\n${maskReplacementDestination({ walletAddress: destination.walletAddress })}`, { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'replacement.confirm'), callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: t(locale, 'replacement.change'), callback_data: `replace:start:${replacementDraft.requestId}` }, { text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
+            await messageTransport.sendMessage(chatId, `${t(locale, 'withdraw.available', { amount: `$${formatUsdForDisplay(request.amountUsd)}` })}\n\n${method.presentation.name[locale]}\n${destination.walletNetwork}\n${maskReplacementDestination({ walletAddress: destination.walletAddress })}`, { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'replacement.confirm'), callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: t(locale, 'replacement.change'), callback_data: `replace:start:${replacementDraft.requestId}` }, { text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
             return result('replacement_summary')
           }
         } else {
           if (!destination.phoneNumber) {
             destination = { phoneNumber: normalizeMobilePhoneNumber(text) }
             await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
-            await messageTransport.sendMessage(chatId, t(locale, 'replacement.enter_operator'), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
+            await messageTransport.sendMessage(chatId, configuredDestinationPrompt(method, 'mobileOperator', locale), { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
             return result('replacement_destination')
           }
           if (!destination.mobileOperator) {
             destination = { phoneNumber: normalizeMobilePhoneNumber(destination.phoneNumber), mobileOperator: normalizeMobileOperator(text) }
             await saveReplacementDraft(replacementDraft.requestId, telegramReference, method.id, destination, env)
-            await messageTransport.sendMessage(chatId, `${t(locale, 'withdraw.available', { amount: `$${formatUsdForDisplay(request.amountUsd)}` })}\n\n${method.displayName}\n${maskReplacementDestination(destination)}`, { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'replacement.confirm'), callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: t(locale, 'replacement.change'), callback_data: `replace:start:${replacementDraft.requestId}` }, { text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
+            await messageTransport.sendMessage(chatId, `${t(locale, 'withdraw.available', { amount: `$${formatUsdForDisplay(request.amountUsd)}` })}\n\n${method.presentation.name[locale]}\n${maskReplacementDestination(destination)}`, { replyMarkup: { inline_keyboard: [[{ text: t(locale, 'replacement.confirm'), callback_data: `replace:confirm:${replacementDraft.requestId}` }], [{ text: t(locale, 'replacement.change'), callback_data: `replace:start:${replacementDraft.requestId}` }, { text: t(locale, 'common.cancel'), callback_data: `replace:cancel:${replacementDraft.requestId}` }]] } })
             return result('replacement_summary')
           }
         }

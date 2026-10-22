@@ -1,5 +1,6 @@
 import { and, eq, gt, lte } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
+import { PROCESSOR_FIELDS } from './method-presentation'
 import {
   withdrawalDrafts,
   type WithdrawalDraft,
@@ -183,6 +184,9 @@ export function parseWithdrawalDraftAllocations(
       || (destinationType !== 'usdt_wallet'
         && destinationType !== 'mobile_topup')
       || destinationData === null
+      || (destinationType === 'usdt_wallet' || destinationType === 'mobile_topup')
+        && (Object.keys(destinationData).length !== PROCESSOR_FIELDS[destinationType].length
+          || PROCESSOR_FIELDS[destinationType].some(field => !(field.key in destinationData)))
     ) return []
     let amountUsd: string
     try {
