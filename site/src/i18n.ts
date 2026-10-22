@@ -145,11 +145,12 @@ const fr: TranslationTable = {
 
 const approvedHomepageCopy: Record<PublicLocale, Partial<TranslationTable>> = {
   ar: {
-    eyebrow: 'تسوّق واربح كاش باك. تسوّق بذكاء!',
-    heroTitle: 'استرجع جزءاً من أموالك',
-    heroTitleLead: 'استرجع جزءاً',
-    heroTitleAccent: 'من أموالك',
-    heroLead: 'انسخ رابط المنتج من AliExpress، وألصقه في Cashly، واشترِ عبر رابط الكاش باك، ثم أضف رقم المرجع الموجود داخل طلباتي لمتابعة الكاش باك.',
+    eyebrow: 'كل عملية شراء = كاش باك',
+    heroTitle: 'اربح كاش باك مع كل عملية شراء من AliExpress',
+    heroTitleLead: 'اربح كاش باك',
+    heroTitleAccent: 'مع كل عملية شراء',
+    heroLead: 'تسوّق عبر Cashly، ثم أضف رقم مرجع طلبك لتتابع الكاش باك حتى يصبح متاحاً للسحب.',
+    start: 'ابدأ تربح كاش باك',
     learn: 'كيف أربح؟',
     howKicker: 'سبع خطوات واضحة',
   },

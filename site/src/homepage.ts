@@ -105,32 +105,6 @@ const homepageExperience: Record<PublicLocale, {
   },
 }
 
-function moneyBagAccent(): string {
-  return `<span class="money-bag-accent" aria-hidden="true">
-    <svg viewBox="0 0 120 142" fill="none">
-      <defs>
-        <linearGradient id="bag-body" x1="22" y1="30" x2="99" y2="127" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#FFF1A6"/><stop offset=".38" stop-color="#FFB52E"/><stop offset=".72" stop-color="#F06A12"/><stop offset="1" stop-color="#A93A08"/>
-        </linearGradient>
-        <linearGradient id="bag-rim" x1="31" y1="44" x2="89" y2="55" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#35A7FF"/><stop offset=".5" stop-color="#4DE7FF"/><stop offset="1" stop-color="#33F59A"/>
-        </linearGradient>
-        <linearGradient id="bag-coin" x1="43" y1="70" x2="82" y2="111" gradientUnits="userSpaceOnUse">
-          <stop stop-color="#E9FFFF"/><stop offset=".44" stop-color="#4DE7FF"/><stop offset="1" stop-color="#33F59A"/>
-        </linearGradient>
-      </defs>
-      <path d="M43 13c7 6 27 6 34 0l-6 24H49L43 13Z" fill="url(#bag-body)" stroke="#FFE38A" stroke-width="2"/>
-      <path d="M35 38c12 6 38 6 50 0l-3 17H38l-3-17Z" fill="#0D2641" stroke="url(#bag-rim)" stroke-width="3"/>
-      <path d="M39 51c-17 13-27 32-25 51 3 25 24 35 46 35s43-10 46-35c2-19-8-38-25-51H39Z" fill="url(#bag-body)" stroke="#FFD46A" stroke-width="2.5"/>
-      <path d="M27 96c3 19 17 28 34 28 18 0 31-8 35-26" stroke="#FFF3B4" stroke-opacity=".42" stroke-width="3" stroke-linecap="round"/>
-      <circle cx="60" cy="92" r="23" fill="#071B31" stroke="url(#bag-coin)" stroke-width="3"/>
-      <path d="M69 79c-3-4-17-3-17 4 0 8 17 4 17 13 0 8-15 9-19 3M60 73v38" stroke="url(#bag-coin)" stroke-width="4" stroke-linecap="round"/>
-      <path d="m100 38 2.5 8.5L111 49l-8.5 2.5L100 60l-2.5-8.5L89 49l8.5-2.5L100 38Z" fill="#FFF0A5" stroke="#FFB42A"/>
-      <circle cx="20" cy="54" r="4" fill="#4DE7FF"/><circle cx="105" cy="80" r="3" fill="#33F59A"/>
-    </svg>
-  </span>`
-}
-
 function sectionHeading(locale: PublicLocale, kicker: TranslationKey, title: TranslationKey, lead?: TranslationKey): string {
   return `<div class="section-heading reveal">
     <span class="eyebrow">${escapeHtml(publicText(locale, kicker))}</span>
@@ -164,7 +138,9 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
         <div class="container hero-grid">
           <div class="hero-copy reveal is-visible">
             <span class="eyebrow"><span class="status-dot"></span>${t('eyebrow')}</span>
-            <h1 aria-label="${t('heroTitle')}"><span aria-hidden="true">${t('heroTitleLead')}</span><strong aria-hidden="true"><span class="hero-title-accent-text">${t('heroTitleAccent')}</span>${locale === 'ar' ? moneyBagAccent() : ''}</strong></h1>
+            ${locale === 'ar'
+              ? `<h1 class="hero-title-ar" dir="rtl" aria-label="${t('heroTitle')}"><strong aria-hidden="true">${t('heroTitleLead')}</strong><span aria-hidden="true">${t('heroTitleAccent')} <span class="hero-title-brand-group">من <bdi class="hero-title-brand" dir="ltr">AliExpress</bdi></span></span></h1>`
+              : `<h1 aria-label="${t('heroTitle')}"><span aria-hidden="true">${t('heroTitleLead')}</span><strong aria-hidden="true"><span class="hero-title-accent-text">${t('heroTitleAccent')}</span></strong></h1>`}
             <p class="hero-lead">${t('heroLead')}</p>
             <div class="hero-actions">
               <a class="button button-primary" href="/app/">${icon('sparkle')}<span>${t('start')}</span>${icon('arrow')}</a>

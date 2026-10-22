@@ -17,18 +17,7 @@ describe('Cashly public homepage', () => {
     expect(normalizePublicLocale('de')).toBe('ar')
     expect(localeDirection('ar')).toBe('rtl')
     expect(renderHomepage('ar')).toContain('lang="ar" dir="rtl"')
-    expect(renderHomepage('ar')).toContain('aria-label="استرجع جزءاً من أموالك"')
-    expect(renderHomepage('ar')).toContain('class="money-bag-accent"')
-  })
-
-  it('keeps the decorative money graphic unconditional without collision observers or hiding classes', () => {
-    const source = [
-      readFileSync('site/src/homepage.ts', 'utf8'),
-      readFileSync('site/src/main.ts', 'utf8'),
-      readFileSync('site/src/styles.css', 'utf8'),
-    ].join('\n')
-    expect(renderHomepage('ar')).toContain('class="money-bag-accent"')
-    expect(source).not.toMatch(/MoneyGraphicCollision|moneyGraphicViolatesHeadingGap|is-collision-hidden|ResizeObserver/)
+    expect(renderHomepage('ar')).toContain('aria-label="اربح كاش باك مع كل عملية شراء من AliExpress"')
   })
 
   it('renders complete natural English and French LTR variants', () => {
@@ -58,9 +47,12 @@ describe('Cashly public homepage', () => {
 
   it('renders the approved Arabic, English, and French hero with localized responsive artwork', () => {
     expect(translations.ar).toMatchObject({
-      eyebrow: 'تسوّق واربح كاش باك. تسوّق بذكاء!',
-      heroTitle: 'استرجع جزءاً من أموالك',
-      heroLead: 'انسخ رابط المنتج من AliExpress، وألصقه في Cashly، واشترِ عبر رابط الكاش باك، ثم أضف رقم المرجع الموجود داخل طلباتي لمتابعة الكاش باك.',
+      eyebrow: 'كل عملية شراء = كاش باك',
+      heroTitle: 'اربح كاش باك مع كل عملية شراء من AliExpress',
+      heroTitleLead: 'اربح كاش باك',
+      heroTitleAccent: 'مع كل عملية شراء',
+      heroLead: 'تسوّق عبر Cashly، ثم أضف رقم مرجع طلبك لتتابع الكاش باك حتى يصبح متاحاً للسحب.',
+      start: 'ابدأ تربح كاش باك',
     })
     expect(translations.en).toMatchObject({
       heroTitle: 'Buy and earn cashback. Shop smarter!',
@@ -108,7 +100,7 @@ describe('Cashly public homepage', () => {
     expect(css).toContain('grid-template-columns: minmax(0,1fr) auto minmax(0,1fr) auto minmax(0,1fr)')
     expect(css).toContain('.hero-flow { width: 100%; display: grid;')
     expect(css).toContain('.hero-flow-arrow { align-self: center; display: grid; place-items: center;')
-    expect(css).toContain('.hero-flow { grid-template-columns: 1fr; gap: 8px; }')
+    expect(css).toContain('.hero-flow { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;')
     expect(html.match(/data-demo-card/g)).toHaveLength(4)
     expect(html).toContain('data-production-asset="/assets/cheerful_winking_robot_coin_mascot.png"')
     expect(css).toContain('@media (max-width: 430px)')
@@ -118,19 +110,36 @@ describe('Cashly public homepage', () => {
     expect(css).toContain('.hero h1 { max-width: 690px; margin: 20px 0 18px; color: #fff; font-size: clamp(3.5rem, calc(1.7rem + 2.8vw), 5.85rem);')
     expect(css).toContain('@media (min-width: 1021px)')
     expect(css).toContain('[dir="rtl"] .hero h1 { font-size: clamp(3rem, calc(1.1rem + 2.5vw), 5.1rem); }')
-    expect(css).toContain('.hero h1 { font-size: clamp(3.7rem, 7vw, 5.4rem); }')
+    expect(css).toContain('.hero-grid { grid-template-columns: minmax(0, 1fr) minmax(270px, 36%); gap: 14px; }')
+    expect(css).toContain('.hero h1.hero-title-ar { font-size: clamp(2.6rem, 4.7vw, 3.25rem); }')
     expect(css).toContain('.hero h1 { font-size: clamp(3.15rem, 14vw, 4.8rem); max-width: 620px; }')
     expect(css).toContain('[dir="rtl"] .hero h1 strong')
     expect(css).toContain('[dir="rtl"] .hero h1 { letter-spacing: -.045em; line-height: 1.4;')
-    expect(css).toContain('[dir="rtl"] .hero h1 strong { display: flex; align-items: center; gap: clamp(12px, 1.5vw, 24px); line-height: inherit;')
-    expect(css).toContain('padding-block: .015em .15em')
-    expect(css).toContain('.money-bag-accent { position: relative; z-index: 4; display: block; flex: 0 0 auto; width: clamp(64px, 7vw, 130px);')
-    expect(css).not.toContain('.money-bag-accent { position: absolute;')
-    expect(renderHomepage('ar')).toMatch(/hero-title-accent-text[^<]*<\/span><span class="money-bag-accent"/)
+    expect(css).toContain('[dir="rtl"] .hero h1.hero-title-ar strong { display: block;')
+    expect(html).toMatch(/<h1 class="hero-title-ar" dir="rtl"[^>]*><strong aria-hidden="true">اربح كاش باك<\/strong><span aria-hidden="true">مع كل عملية شراء <span class="hero-title-brand-group">من <bdi class="hero-title-brand" dir="ltr">AliExpress<\/bdi><\/span><\/span><\/h1>/)
     expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -3%;')
     expect(css).toContain('.card-withdraw { inset-block-end: -3%; inset-inline-start: -4%; }')
     expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -2%; }')
     expect(css).toContain('.card-added { inset-block-end: 5%; inset-inline-end: -9%;')
+  })
+
+  it('centers the Arabic offer and stacks equally sized CTAs on phones', () => {
+    const html = renderHomepage('ar')
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(html.indexOf('كل عملية شراء = كاش باك')).toBeLessThan(html.indexOf('class="hero-title-ar"'))
+    expect(html.indexOf('class="hero-title-ar"')).toBeLessThan(html.indexOf('class="hero-lead"'))
+    expect(html.indexOf('class="hero-lead"')).toBeLessThan(html.indexOf('ابدأ تربح كاش باك'))
+    expect(html.indexOf('ابدأ تربح كاش باك')).toBeLessThan(html.indexOf('class="hero-visual'))
+    expect(html).toContain('<span>كيف أربح؟</span>')
+    expect(css).toMatch(/\.hero-actions \.button-primary \{[^}]*color: #fff;/)
+    expect(css).toContain('.hero-aurora { width: min(760px, 170vw);')
+    expect(css).toContain('.hero h1.hero-title-ar { width: fit-content; max-width: 100%; direction: rtl; text-align: right; }')
+    expect(css).toContain('.hero-copy { text-align: center; }')
+    expect(css).toContain('.hero h1.hero-title-ar { margin-inline: auto; text-align: center; }')
+    expect(css).toContain('.hero-actions { flex-direction: column; align-items: center; gap: 12px; margin-top: 18px; }')
+    expect(css).toContain('.hero-actions .button { flex: none; width: min(100%, 360px); min-width: 0; }')
+    expect(css).toContain('.hero-actions .button-primary { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }')
+    expect(css).toContain('.hero-visual { min-height: 350px; margin-inline: -28px; }')
   })
 
   it('keeps Telegram web login safely disabled while preserving the Phase 3J.1C route', () => {
