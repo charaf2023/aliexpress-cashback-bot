@@ -6,6 +6,7 @@ import {
   countryOnboardingRoute,
   closeShopResultPopup,
   formatCustomerUsd,
+  initializeIdentityDecision,
   normalizeCustomerAppRoute,
   renderCountryOnboarding,
   renderCustomerAppPage,
@@ -23,6 +24,10 @@ const zeroBalance = {
   minimumWithdrawalUsd: '5.00', canRequestWithdrawal: false,
   remainingToMinimumUsd: '5.00', excludedNonUsdItemCount: 0,
 }
+const homeData = {
+  promotion: { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null },
+  dashboard: { locale: 'en', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 }, estimatedEarningsUsd: '0' },
+}
 const usdtFields = [
   { key: 'walletNetwork', label: 'Wallet network', help: 'Network', order: 10, required: true, inputType: 'text', maxLength: 64 },
   { key: 'walletAddress', label: 'Wallet address', help: 'Address', order: 20, required: true, inputType: 'text', maxLength: 256 },
@@ -37,25 +42,68 @@ describe('Cashly authenticated customer web app', () => {
     expect(customerAppRoutes).toEqual(['/app', '/app/deals', '/app/balance', '/app/shop', '/app/orders/add', '/app/orders', '/app/cashback', '/app/withdrawals', '/app/notifications', '/app/support', '/app/account'])
     expect(normalizeCustomerAppRoute('/app/deals')).toBe('/app/deals')
     expect(normalizeCustomerAppRoute('/app/unknown')).toBe('/app')
-    const html = renderCustomerAppPage('/app', 'ar', { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
+    const html = renderCustomerAppPage('/app', 'ar', homeData)
     expect(html).toContain('lang="ar" dir="rtl"')
     expect(html).toContain('اكتشف عروض AliExpress')
     expect(html).toContain('aria-current="page"')
     expect(html).not.toContain('userId')
   })
 
-  it('places the shared responsive How to Cashly artwork directly under the signed-in hero', () => {
-    const html = renderCustomerAppPage('/app', 'en', { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
-    expect(html.indexOf('promo-home-hero')).toBeLessThan(html.indexOf('class="how-cashly-artwork"'))
-    expect(html).toContain('how-to-en-mobile.webp')
-    expect(html).toContain('how-to-en-tablet.webp')
-    expect(html).toContain('how-to-en-desktop.webp')
+  it('shows the compact operational dashboard without large process artwork', () => {
+    const html = renderCustomerAppPage('/app', 'en', homeData)
+    expect(html).toContain('customer-dashboard-promotion')
+    expect(html).toContain('customer-dashboard-quad')
+    expect(html).toContain('data-shop-form')
+    expect(html).toContain('data-order-claim-form')
+    expect(html).toContain('href="/app/orders"')
+    expect(html).not.toContain('how-cashly-artwork')
     expect(html).not.toContain('data-deal-item')
     expect(html).not.toContain('promo-product-image')
   })
 
+  it('shows the four authoritative balance values and reuses the existing customer actions on home', () => {
+    const html = renderCustomerAppPage('/app', 'en', {
+      promotion: { generatedAt: '2026-10-15T00:00:00.000Z', campaign: { content: { hero: {
+        title: { ar: 'عرض', en: '11.11 deal', fr: 'Offre' },
+        ctaText: { ar: 'تسوق', en: 'Shop deal', fr: 'Acheter' }, ctaPath: '/app/deals',
+      } } } },
+      dashboard: { locale: 'en', balance: { ...zeroBalance, availableUsd: '5.25', processingUsd: '3.00', totalUsd: '8.25' }, estimatedEarningsUsd: '1.50', counts: { trackedOrderCount: 2, withdrawalCount: 0 } },
+    })
+    for (const value of ['$5.25', '$1.50', '$3.00', '$8.25']) expect(html).toContain(value)
+    expect(html).toContain('11.11 deal')
+    expect(html).toContain('Shop deal')
+    expect(html).toContain('data-shop-form')
+    expect(html).toContain('data-order-claim-form')
+    expect(html).toContain('My Orders (2)')
+    expect(html).not.toContain('how-cashly-artwork')
+    expect(html).not.toContain('promo-hero-mascot')
+  })
+
+  it('explains every Balance value without exposing financial internals', () => {
+    for (const locale of ['ar', 'en', 'fr'] as const) {
+      const html = renderCustomerAppPage('/app/balance', locale, { ...homeData.dashboard, locale })
+      expect(html.match(/class="customer-metric-note"/g)).toHaveLength(4)
+      expect(html).not.toMatch(/reconciliation|affiliate commission|ledger/i)
+    }
+    const en = renderCustomerAppPage('/app/balance', 'en', homeData.dashboard)
+    expect(en).toContain('Cashback available to withdraw once the minimum is met.')
+    expect(en).toContain('An early order estimate, not confirmed or withdrawable.')
+    expect(en).toContain('including amounts already reserved for withdrawal')
+    expect(en).toContain('Available plus processing cashback, not extra withdrawable money.')
+  })
+
+  it('keeps the mobile balance quad and dashboard actions within narrow layouts', () => {
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(css).toContain('@media(max-width:600px)')
+    expect(css).toContain('.customer-dashboard-quad, .customer-metrics--four.customer-dashboard-quad { grid-template-columns: repeat(2, minmax(0, 1fr));')
+    expect(css).toContain('.customer-dashboard-actions { grid-template-columns: 1fr;')
+    expect(css).toContain('.customer-dashboard-action form { grid-template-columns: minmax(0, 1fr) auto;')
+    expect(css).toContain('@media(max-width:360px)')
+    expect(css).toContain('.customer-dashboard-action { min-width: 0;')
+  })
+
   it('starts the desktop sidebar expanded by default, keeps a local preference, and exposes a directional accessible toggle', () => {
-    const html = renderCustomerAppPage('/app', 'ar', { generatedAt: '2026-10-15T00:00:00.000Z', campaign: null })
+    const html = renderCustomerAppPage('/app', 'ar', homeData)
     expect(html).toContain('data-customer-sidebar-toggle aria-expanded="false" aria-controls="customer-sidebar-navigation"')
     expect(html).toContain('customer-sidebar-chevron')
     const source = readFileSync('site/src/customer-app.ts', 'utf8')
@@ -77,6 +125,9 @@ describe('Cashly authenticated customer web app', () => {
     expect(renderCustomerLogin('en', true)).toContain('Continue with Telegram')
     expect(renderCustomerLogin('fr', true)).toContain('Continuer avec Google')
     expect(renderCustomerLogin('fr', true)).toContain('Continuer avec Telegram')
+    expect(renderCustomerLogin('ar', true)).toContain('سجّل الدخول لتتبع طلباتك')
+    expect(renderCustomerLogin('en', true)).toContain('Sign in to track your orders')
+    expect(renderCustomerLogin('fr', true)).toContain('Connectez-vous pour suivre vos commandes')
     expect(renderCustomerLogin('en')).toContain('aria-disabled="true"')
   })
 
@@ -180,23 +231,50 @@ describe('Cashly authenticated customer web app', () => {
     expect(paged).toContain('/app/notifications?page=3')
   })
 
-  it('makes the existing-account versus new-account decision unmistakable in every locale', () => {
+  it('does not force provider linking during onboarding', () => {
     const ar = renderIdentityDecision('ar')
     const en = renderIdentityDecision('en')
     const fr = renderIdentityDecision('fr')
-    expect(ar).toContain('لدي حساب Cashly على Telegram')
-    expect(ar).toContain('أنشئ حساب Cashly جديدًا')
-    expect(en).toContain('I already have a Cashly Telegram account')
-    expect(en).toContain('Create a new Cashly account')
-    expect(fr).toContain("j'ai déjà un compte Cashly Telegram")
-    expect(fr).toContain('Créer un nouveau compte Cashly')
-    expect(`${ar}${en}${fr}`).not.toMatch(/\bmerge\b/i)
-    expect(en).toContain('will NOT move or combine')
+    for (const html of [ar, en, fr]) {
+      expect(html).toContain('customer-loader')
+      expect(html).not.toContain('data-identity-decision')
+    }
     expect(renderIdentityDecision('en', true)).toContain('different Cashly accounts')
-    const reverse = renderIdentityDecision('en', false, 'telegram')
-    expect(reverse).toContain('account on the website using Google')
-    expect(reverse).toContain('Link it to this Telegram account')
-    expect(reverse).toContain('Create a new Cashly account with Telegram')
+    const source = readFileSync('site/src/customer-app.ts', 'utf8')
+    expect(source).toContain("body: JSON.stringify({ action: 'create_new' })")
+    expect(source).toContain('countryOnboardingLocation(')
+  })
+
+  it.each(['/auth/identity/decision', '/auth/identity/telegram-decision'])('continues %s without a Telegram-link choice', async (pathname) => {
+    const assign = vi.fn()
+    const fetcher = vi.fn(async (input: string, init?: RequestInit) => input === '/auth/identity/pending'
+      ? Response.json({ locale: 'en' })
+      : Response.json({ location: '/auth/onboarding/country', accountCreated: true }))
+    vi.stubGlobal('location', { pathname, search: '', origin: 'https://cash-ly.com', assign })
+    vi.stubGlobal('document', { cookie: '__Host-cashly_pending_csrf=test-token', documentElement: { lang: '', dir: '' } })
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const root = { innerHTML: '' } as HTMLElement
+      await initializeIdentityDecision(root)
+      expect(root.innerHTML).toContain('customer-loader')
+      expect(root.innerHTML).not.toContain('Telegram account')
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      expect(fetcher.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ action: 'create_new' }))
+      expect(assign).toHaveBeenCalledWith('https://cash-ly.com/auth/onboarding/country')
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('does not create an account when pending authentication fails', async () => {
+    const fetcher = vi.fn(async () => { throw new Error('auth unavailable') })
+    vi.stubGlobal('location', { pathname: '/auth/identity/decision', search: '', origin: 'https://cash-ly.com' })
+    vi.stubGlobal('document', { cookie: '__Host-cashly_pending_csrf=test-token', documentElement: { lang: '', dir: '' } })
+    vi.stubGlobal('fetch', fetcher)
+    try {
+      const root = { innerHTML: '' } as HTMLElement
+      await initializeIdentityDecision(root)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(root.innerHTML).toContain('identity-conflict')
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('shows connected sign-in methods without exposing provider subjects or internal IDs', () => {
@@ -366,9 +444,9 @@ describe('Cashly authenticated customer web app', () => {
   })
 
   it.each([
-    ['ar', 'الكاش باك التقديري', 'غير مؤكّد بعد'],
-    ['en', 'Estimated earnings', 'Not yet confirmed'],
-    ['fr', 'Cashback estimé', 'Pas encore confirmé'],
+    ['ar', 'الكاش باك التقديري', 'تقدير أولي من طلباتك'],
+    ['en', 'Estimated earnings', 'An early order estimate'],
+    ['fr', 'Cashback estimé', 'Estimation provisoire'],
   ] as const)('renders the exact provisional dashboard card in %s', (locale, title, note) => {
     const html = renderCustomerAppPage('/app/balance', locale, {
       locale, balance: zeroBalance, counts: { trackedOrderCount: 1, withdrawalCount: 0 },
@@ -387,7 +465,7 @@ describe('Cashly authenticated customer web app', () => {
       estimatedEarningsUsd: '0',
     })
     expect(dashboard).toContain('$0.00')
-    expect(dashboard).toContain('Not yet confirmed')
+    expect(dashboard).toContain('not confirmed or withdrawable')
   })
 
   it('uses the approved semantic status colors for the customer order lifecycle', () => {
@@ -414,14 +492,11 @@ describe('Cashly authenticated customer web app', () => {
   })
 
   it('renders website-native shopping, withdrawal, support, and language action surfaces', () => {
-    const dashboard = renderCustomerAppPage('/app', 'en', {
-      locale: 'en', balance: zeroBalance, counts: { trackedOrderCount: 0, withdrawalCount: 0 },
-      estimatedEarningsUsd: '0',
-    })
+    const dashboard = renderCustomerAppPage('/app', 'en', homeData)
     const shop = renderCustomerAppPage('/app/shop', 'en', {})
     const withdrawals = renderCustomerAppPage('/app/withdrawals', 'en', { locale: 'en', items: [], options: { availableUsd: '5.00', minimumUsd: '5.00', canRequest: true, remainingUsd: '0', methods: [{ id: 1, code: 'usdt', displayName: 'USDT', payoutCurrency: 'USDT', minimumAllocationUsd: '5', maximumAllocationUsd: null, destinationType: 'usdt_wallet', customerInstructions: 'Network and wallet', fields: usdtFields }] } })
     const support = renderCustomerAppPage('/app/support', 'fr', { items: [] })
-    expect(dashboard).toContain('href="/app/shop"')
+    expect(dashboard).toContain('data-shop-form')
     expect(shop).toContain('data-shop-form')
     expect(withdrawals).toContain('data-withdraw-form')
     expect(withdrawals).not.toContain('name="amount"')

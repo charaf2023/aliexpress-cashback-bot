@@ -2,7 +2,7 @@ import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
 import { customerRequests } from './customer-requests'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
 import { trackMetaCashlyFunnelEvent, trackMetaCompleteRegistration, trackMetaPageView } from './meta-pixel'
-import { renderPromotionHeroHome, renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
+import { renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
   CustomerAccountResponse,
@@ -19,7 +19,6 @@ import type {
   CustomerWithdrawalField,
 } from './customer-app-types'
 import { normalizePublicLocale, persistPublicLocale, type PublicLocale } from './i18n'
-import { renderHowToCashlyArtwork } from './how-to-cashly'
 import {
   DESTINATION_COUNTRIES,
   destinationCountryFlag,
@@ -146,6 +145,60 @@ function metricCard(label: string, value: string, tone: string, iconName: 'cashb
   return `<article class="customer-metric customer-neon-card customer-tone-${tone}">${icon(iconName)}<span>${escapeHtml(label)}</span><strong dir="ltr">${escapeHtml(formatCustomerUsd(value))}</strong>${note ? `<small class="customer-metric-note"><b aria-hidden="true">i</b>${escapeHtml(note)}</small>` : ''}</article>`
 }
 
+const balanceExplanations: Record<PublicLocale, { available: string; estimated: string; processing: string; total: string }> = {
+  ar: {
+    available: 'كاش باك متاح للسحب عند بلوغ الحد الأدنى.',
+    estimated: 'تقدير أولي من طلباتك؛ غير مؤكد ولا يمكن سحبه. قد يتغير أو يختفي.',
+    processing: 'كاش باك قيد المتابعة أو انتظار الإتاحة، ويشمل المبالغ المحجوزة للسحب. لا يمكنك سحبه مرة ثانية الآن.',
+    total: 'مجموع المتاح وقيد المعالجة؛ ليس رصيدا إضافيا قابلا للسحب.',
+  },
+  en: {
+    available: 'Cashback available to withdraw once the minimum is met.',
+    estimated: 'An early order estimate, not confirmed or withdrawable. It can change or disappear.',
+    processing: 'Cashback still progressing toward availability, including amounts already reserved for withdrawal. It cannot be withdrawn again now.',
+    total: 'Available plus processing cashback, not extra withdrawable money.',
+  },
+  fr: {
+    available: 'Cashback retirable une fois le minimum atteint.',
+    estimated: 'Estimation provisoire de vos commandes, non confirmée ni retirable. Elle peut changer ou disparaître.',
+    processing: 'Cashback en attente, y compris les montants déjà réservés pour un retrait. Vous ne pouvez pas le retirer à nouveau maintenant.',
+    total: 'Somme du cashback disponible et en cours, pas un montant retirable supplémentaire.',
+  },
+}
+const balanceShort: typeof balanceExplanations = {
+  ar: { available: 'يسحب بعد بلوغ الحد الأدنى', estimated: 'تقديري وغير قابل للسحب', processing: 'غير متاح للسحب الآن', total: 'المتاح + قيد المعالجة' },
+  en: { available: 'Withdraw after the minimum', estimated: 'Estimate; not withdrawable', processing: 'Not withdrawable now', total: 'Available + processing' },
+  fr: { available: 'Retrait après le minimum', estimated: 'Estimation, non retirable', processing: 'Non retirable pour le moment', total: 'Disponible + en cours' },
+}
+
+type CustomerHomeData = { promotion: HomePromotionHeroResponse; dashboard: CustomerDashboardResponse }
+
+function renderBalanceQuad(locale: PublicLocale, data: CustomerDashboardResponse, compact: boolean): string {
+  const note = (compact ? balanceShort : balanceExplanations)[locale]
+  return `<section class="customer-metrics customer-metrics--four${compact ? ' customer-dashboard-quad' : ''}" aria-label="${escapeHtml(appText(locale, 'balance'))}">
+    ${metricCard(appText(locale, 'available'), data.balance.availableUsd, 'green', 'cashback', note.available)}
+    ${metricCard(appText(locale, 'estimatedEarnings'), data.estimatedEarningsUsd, 'emerald', 'cashback', note.estimated)}
+    ${metricCard(appText(locale, 'processing'), data.balance.processingUsd, 'blue', 'cashback', note.processing)}
+    ${metricCard(appText(locale, 'total'), data.balance.totalUsd, 'violet', 'cashback', note.total)}
+  </section>`
+}
+
+function renderCustomerHome(locale: PublicLocale, data: CustomerHomeData): string {
+  const hero = data.promotion.campaign?.content.hero
+  const promotionTitle = hero?.title[locale] ?? promoWords(locale).title
+  const promotionDestination = hero?.ctaPath || '/app/deals'
+  const promotionAction = hero?.ctaText[locale] || appText(locale, 'view')
+  return `<div class="customer-dashboard">
+    <section class="customer-dashboard-promotion customer-neon-card" aria-label="${escapeHtml(promotionTitle)}"><strong>${escapeHtml(promotionTitle)}</strong><a href="${escapeHtml(promotionDestination)}">${escapeHtml(promotionAction)} →</a></section>
+    ${renderBalanceQuad(locale, data.dashboard, true)}
+    <a class="customer-dashboard-balance-link" href="/app/balance">${escapeHtml(appText(locale, 'balance'))} →</a>
+    <div class="customer-dashboard-actions">
+      <section class="customer-form-card customer-neon-card customer-dashboard-action customer-shop-flow"><h2>${escapeHtml(appText(locale, 'shopPage'))}</h2><form data-shop-form aria-busy="false"><label>${escapeHtml(appText(locale, 'productLink'))}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span><span data-shop-submit-label>${escapeHtml(appText(locale, 'createOffers'))}</span></button></form><div class="customer-result customer-shop-feedback" data-shop-feedback aria-live="polite"></div>${shopPopup(locale)}</section>
+      <section class="customer-form-card customer-neon-card customer-dashboard-action"><h2>${escapeHtml(appText(locale, 'addOrderTitle'))}</h2><form data-order-claim-form><label>${escapeHtml(appText(locale, 'orderIdLabel'))}<input name="orderId" type="text" inputmode="numeric" pattern="[0-9]{10,30}" minlength="10" maxlength="30" required autocomplete="off"></label><button class="customer-button customer-button--orange" type="submit">${escapeHtml(appText(locale, 'addOrderAction'))}</button></form><div class="customer-result" data-order-claim-result aria-live="polite"></div><a class="customer-dashboard-orders" href="/app/orders">${escapeHtml(appText(locale, 'myOrders'))} (${data.dashboard.counts.trackedOrderCount}) →</a></section>
+    </div>
+  </div>`
+}
+
 function pageHeading(title: string, intro: string): string {
   return `<div class="customer-page-heading"><div><p class="customer-eyebrow">Cashly</p><h1>${escapeHtml(title)}</h1><p>${escapeHtml(intro)}</p></div></div>`
 }
@@ -175,18 +228,17 @@ export function renderCustomerLogin(locale: PublicLocale, preview = false): stri
 
 function renderDashboard(locale: PublicLocale, data: CustomerDashboardResponse): string {
   return `${pageHeading(appText(locale, 'balance'), appText(locale, 'cashbackIntro'))}
-    <section class="customer-metrics customer-metrics--four" aria-label="${appText(locale, 'cashback')}">
-      ${metricCard(appText(locale, 'available'), data.balance.availableUsd, 'green', 'cashback')}
-      ${metricCard(appText(locale, 'estimatedEarnings'), data.estimatedEarningsUsd, 'emerald', 'cashback', appText(locale, 'estimatedNotConfirmed'))}
-      ${metricCard(appText(locale, 'processing'), data.balance.processingUsd, 'blue', 'cashback')}
-      ${metricCard(appText(locale, 'total'), data.balance.totalUsd, 'violet', 'cashback')}
-    </section>
+    ${renderBalanceQuad(locale, data, false)}
     <section class="customer-action-grid">
       <a class="customer-action customer-neon-card" href="/app/orders">${icon('orders')}<span><strong>${appText(locale, 'myOrders')}</strong><small>${data.counts.trackedOrderCount}</small></span><b>${appText(locale, 'view')}</b></a>
       <a class="customer-action customer-neon-card" href="/app/cashback">${icon('cashback')}<span><strong>${appText(locale, 'myCashback')}</strong><small dir="ltr">${formatCustomerUsd(data.balance.availableUsd)}</small></span><b>${appText(locale, 'view')}</b></a>
       <a class="customer-action customer-neon-card" href="/app/withdrawals">${icon('withdrawals')}<span><strong>${appText(locale, 'myWithdrawals')}</strong><small>${data.counts.withdrawalCount}</small></span><b>${appText(locale, 'view')}</b></a>
       <a class="customer-action customer-action--shop customer-neon-card" href="/app/shop">${icon('shop')}<span><strong>${appText(locale, 'shop')}</strong><small>${appText(locale, 'shopIntro')}</small></span></a>
     </section>`
+}
+
+function shopPopup(locale: PublicLocale): string {
+  return `<div class="customer-shop-dialog-backdrop" data-shop-popup hidden><section class="customer-shop-popup customer-neon-card" data-shop-dialog role="dialog" aria-modal="true" aria-labelledby="customer-shop-popup-title" tabindex="-1"><button class="customer-shop-popup-close" type="button" data-shop-popup-close aria-label="${appText(locale, 'closePopup')}">×</button><h2 id="customer-shop-popup-title">${appText(locale, 'popupTitle')}</h2><div class="customer-shop-offers" data-shop-result></div><a class="customer-button customer-order-shortcut customer-order-shortcut--neon" href="/app/orders/add/">${appText(locale, 'alreadyPurchasedAddOrder')}</a></section></div>`
 }
 
 function orderStatus(locale: PublicLocale, status: CustomerOrderStatus): string {
@@ -372,7 +424,8 @@ function zeroBalance() {
 }
 
 function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string | null = null) {
-  if (route === '/app' || route === '/app/deals') return { generatedAt: new Date(0).toISOString(), campaign: null }
+  if (route === '/app') return { promotion: { generatedAt: new Date(0).toISOString(), campaign: null }, dashboard: { locale, balance: zeroBalance(), estimatedEarningsUsd: '0', counts: { trackedOrderCount: 0, withdrawalCount: 0 }, destination: { code: 'DZ', confirmed: true } } }
+  if (route === '/app/deals') return { generatedAt: new Date(0).toISOString(), campaign: null }
   if (route === '/app/balance') return { locale, balance: zeroBalance(), estimatedEarningsUsd: '0', counts: { trackedOrderCount: 0, withdrawalCount: 0 }, destination: { code: 'DZ', confirmed: true } }
   if (route === '/app/orders') return { items: [], page: 1, totalPages: 1, total: 0 }
   if (route === '/app/cashback') return { locale, balance: zeroBalance() }
@@ -398,7 +451,7 @@ function previewData(route: CustomerAppRoute, locale: PublicLocale, mode: string
 }
 
 function contentFor(route: CustomerAppRoute, locale: PublicLocale, data: unknown): string {
-  if (route === '/app') return `${renderPromotionHeroHome(locale, data as HomePromotionHeroResponse)}${renderHowToCashlyArtwork(locale)}`
+  if (route === '/app') return renderCustomerHome(locale, data as CustomerHomeData)
   if (route === '/app/deals') return renderDealsPage(locale, data as HomePromotionsResponse)
   if (route === '/app/balance') return renderDashboard(locale, data as CustomerDashboardResponse)
   if (route === '/app/shop') return renderShop(locale)
@@ -450,10 +503,9 @@ function pendingCsrfCookie(): string | null {
   return null
 }
 
-export function renderIdentityDecision(locale: PublicLocale, conflict = false, pendingProvider: 'google' | 'telegram' = 'google'): string {
+export function renderIdentityDecision(locale: PublicLocale, conflict = false): string {
   if (conflict) return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="customer-login-card customer-neon-card identity-conflict" role="alert"><img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly"><h1>${appText(locale, 'identityConflict')}</h1><a class="customer-button customer-button--primary" href="/support">${appText(locale, 'support')}</a></section></main>`
-  const reverse = pendingProvider === 'telegram'
-  return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="identity-decision-shell customer-neon-card"><img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly"><p class="customer-eyebrow">Cashly · Google + Telegram</p><h1>${appText(locale, reverse ? 'reverseIdentityQuestion' : 'identityQuestion')}</h1><div class="identity-choice-grid"><article class="identity-choice identity-choice--existing"><div class="identity-choice-icon">${icon(reverse ? 'google' : 'telegram')}</div><h2>${appText(locale, reverse ? 'reverseIdentityExistingTitle' : 'identityExistingTitle')}</h2><p>${appText(locale, reverse ? 'reverseIdentityExistingBody' : 'identityExistingBody')}</p><button class="customer-button customer-button--primary" type="button" data-identity-action="link_existing">${appText(locale, reverse ? 'reverseIdentityExistingAction' : 'identityExistingAction')}</button></article><article class="identity-choice identity-choice--new"><div class="identity-choice-icon">${icon(reverse ? 'telegram' : 'google')}</div><h2>${appText(locale, reverse ? 'reverseIdentityNewTitle' : 'identityNewTitle')}</h2><button class="customer-button customer-button--orange" type="button" data-identity-action="create_new">${appText(locale, reverse ? 'reverseIdentityNewAction' : 'identityNewAction')}</button><p class="identity-warning">${appText(locale, reverse ? 'reverseIdentityNewWarning' : 'identityNewWarning')}</p></article></div><div data-identity-result role="status" aria-live="polite"></div></section></main>`
+  return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><span class="customer-loader" role="status" aria-label="${appText(locale, 'loading')}"></span></main>`
 }
 
 export async function navigateAfterIdentityDecision(
@@ -480,33 +532,31 @@ export async function initializeIdentityDecision(root: HTMLElement): Promise<voi
   const preview = import.meta.env.DEV ? query.get('cashly_preview') : null
   let locale = normalizePublicLocale(query.get('locale'))
   let conflict = preview === 'identity-conflict' || location.pathname.endsWith('/conflict')
-  let pendingProvider: 'google' | 'telegram' = location.pathname.includes('telegram-decision') ? 'telegram' : 'google'
   if (!preview && !conflict) {
-    const response = await fetch('/auth/identity/pending', { credentials: 'same-origin', cache: 'no-store' })
-    if (!response.ok) { conflict = true } else {
-      const data = await response.json() as { locale?: string; provider?: string }
-      locale = normalizePublicLocale(data.locale)
-      pendingProvider = data.provider === 'telegram' ? 'telegram' : 'google'
-    }
+    try {
+      const response = await fetch('/auth/identity/pending', { credentials: 'same-origin', cache: 'no-store' })
+      if (!response.ok) { conflict = true } else {
+        const data = await response.json() as { locale?: string }
+        locale = normalizePublicLocale(data.locale)
+      }
+    } catch { conflict = true }
   }
   document.documentElement.lang = locale; document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr'
-  root.innerHTML = renderIdentityDecision(locale, conflict, pendingProvider)
-  if (preview) return
-  root.querySelectorAll<HTMLButtonElement>('[data-identity-action]').forEach((button) => button.addEventListener('click', async () => {
-    const csrf = pendingCsrfCookie(); if (!csrf) return
-    button.disabled = true
+  root.innerHTML = renderIdentityDecision(locale, conflict)
+  if (preview || conflict) return
+  const csrf = pendingCsrfCookie()
+  if (!csrf) { root.innerHTML = renderIdentityDecision(locale, true); return }
+  try {
     const response = await fetch('/auth/identity/decision', { method: 'POST', credentials: 'same-origin',
       headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
-      body: JSON.stringify({ action: button.dataset.identityAction }) })
+      body: JSON.stringify({ action: 'create_new' }) })
     if (response.redirected) { location.assign(response.url); return }
     const data = await response.json().catch(() => null) as { location?: unknown; accountCreated?: unknown } | null
     if (await navigateAfterIdentityDecision(response, data, location.origin, (target) => location.assign(target), trackMetaCompleteRegistration)) return
-    const result = root.querySelector<HTMLElement>('[data-identity-result]')
-    if (result) result.textContent = response.status === 429
-      ? appText(locale, 'rateLimited')
-      : appText(locale, 'identityConflict')
-    button.disabled = false
-  }))
+    root.innerHTML = renderIdentityDecision(locale, true)
+  } catch {
+    root.innerHTML = renderIdentityDecision(locale, true)
+  }
 }
 
 async function postCustomerJson(path: string, body: object): Promise<Response> {
@@ -1112,7 +1162,7 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
     try {
       let data: unknown
       if (preview) {
-        data = previewMode === 'promotions' && (route === '/app' || route === '/app/deals' || route === '/app/orders')
+        data = previewMode === 'promotions' && (route === '/app/deals' || route === '/app/orders')
           ? (await import('./customer-preview-fixtures')).promotionPreviewData(route)
           : previewData(route, locale, previewMode)
         if (route === '/app/account') data = { ...(data as object), signInMethods: previewMode === 'providers-both'
@@ -1174,6 +1224,19 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
           throw new Error('customer read unavailable')
         }
         data = await response.json()
+        if (route === '/app') {
+          const dashboardResponse = await customerRequests.get('/api/customer/dashboard')
+          if (navigation !== customerNavigationGeneration) return
+          if (!dashboardResponse.ok) {
+            if (dashboardResponse.status === 429) {
+              root.innerHTML = renderError(locale, route, 'rateLimited')
+              installCustomerInteractions(root, run, locale, preview, replacementPreview)
+              return
+            }
+            throw new Error('customer dashboard unavailable')
+          }
+          data = { promotion: data, dashboard: await dashboardResponse.json() }
+        }
         if (route === '/app/account') {
           const methodsResponse = await customerRequests.get('/api/customer/sign-in-methods')
           if (!methodsResponse.ok) {

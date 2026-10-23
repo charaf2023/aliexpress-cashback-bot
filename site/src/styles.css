@@ -189,6 +189,7 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .cashly-flow-node { min-width: 0; display: grid; }
 .cashly-flow-node .step-card { width: 100%; height: 100%; min-height: 170px; padding: 20px 22px; }
 .cashly-flow-node .step-card h3 { margin: 28px 0 8px; }
+.cashly-flow-arrow { justify-self: center; margin-block: 3px -14px; color: var(--cashly-cyan); font-size: 1.3rem; line-height: 1; text-shadow: 0 0 12px rgba(77,231,255,.65); }
 .cashly-flow-node:nth-child(3n+2) .step-card { border-color: rgba(83,255,173,.48); box-shadow: 0 0 0 1px rgba(51,245,154,.12), 0 18px 52px rgba(0,0,0,.27), 0 0 30px rgba(51,245,154,.11), inset 0 1px 0 rgba(235,255,244,.12); }
 .cashly-flow-node:nth-child(3n) .step-card { border-color: rgba(183,149,255,.5); box-shadow: 0 0 0 1px rgba(139,92,246,.13), 0 18px 52px rgba(0,0,0,.27), 0 0 30px rgba(139,92,246,.12), inset 0 1px 0 rgba(246,240,255,.13); }
 .cashly-flow-node--celebration { grid-column: 2; }
@@ -592,6 +593,25 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 .customer-tone-emerald strong, .customer-tone-emerald .app-icon { color: #69f5c5; }
 .customer-metric-note { display: inline-flex; align-items: center; gap: 6px; width: fit-content; margin-top: 7px; color: #9ed9c7; font-size: .7rem; font-weight: 650; }
 .customer-metric-note b { display: inline-grid; width: 16px; height: 16px; place-items: center; border: 1px solid rgba(105,245,197,.48); border-radius: 50%; color: #69f5c5; font-size: .62rem; font-style: normal; }
+.customer-dashboard { display: grid; gap: 12px; min-width: 0; }
+.customer-dashboard-promotion { min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-radius: 16px; }
+.customer-dashboard-promotion strong { overflow: hidden; color: #f5fbff; text-overflow: ellipsis; white-space: nowrap; }
+.customer-dashboard-promotion a, .customer-dashboard-balance-link, .customer-dashboard-orders { flex: none; color: var(--cashly-cyan); font-size: .83rem; font-weight: 700; }
+.customer-dashboard-balance-link { justify-self: end; }
+.customer-dashboard-quad { gap: 10px; }
+.customer-dashboard-quad .customer-metric { min-height: 112px; padding: 14px; border-radius: 16px; }
+.customer-dashboard-quad .customer-metric .app-icon { display: none; }
+.customer-dashboard-quad .customer-metric strong { margin-top: 4px; font-size: clamp(1.25rem, 2vw, 1.8rem); }
+.customer-dashboard-quad .customer-metric-note { line-height: 1.3; }
+.customer-dashboard-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.customer-dashboard-action { min-width: 0; margin: 0; padding: 16px; border-radius: 17px; }
+.customer-dashboard-action h2 { margin: 0 0 10px; font-size: 1rem; }
+.customer-dashboard-action form { gap: 8px; }
+.customer-dashboard-action form label { min-width: 0; gap: 4px; }
+.customer-dashboard-action form input { min-width: 0; min-height: 44px; }
+.customer-dashboard-action form button { min-height: 44px; }
+.customer-dashboard-action .customer-result:empty { display: none; }
+.customer-dashboard-orders { display: inline-block; margin-top: 9px; }
 .customer-tone-violet { border-color: rgba(139,92,246,.52); box-shadow: 0 0 30px rgba(139,92,246,.11), inset 0 0 22px rgba(139,92,246,.04); }
 .customer-tone-violet strong, .customer-tone-violet .app-icon { color: #c0a7ff; }
 .customer-tone-gold { border-color: rgba(255,201,92,.48); box-shadow: 0 0 30px rgba(255,184,74,.1), inset 0 0 22px rgba(255,184,74,.035); }
@@ -915,9 +935,6 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 @media(prefers-reduced-motion:reduce){.promo-product,.promo-product-image img{transition:none}.promo-carousel{scroll-behavior:auto}}
 
 /* Static responsive How to Cashly artwork in a restrained Cashly display frame. */
-.how-cashly-artwork{position:relative;isolation:isolate;width:100%;max-width:1440px;margin:clamp(28px,4vw,56px) auto;padding:0;overflow:hidden;border:1px solid transparent;border-radius:24px;background:linear-gradient(rgba(5,14,28,.94),rgba(5,14,28,.94)) padding-box,linear-gradient(135deg,#47eafa,#3788ff 48%,#9c72ef 76%,#55dffc) border-box;box-shadow:0 14px 34px rgba(0,5,16,.34),0 0 16px rgba(42,204,255,.12),0 0 22px rgba(144,95,226,.09),inset 0 1px 0 rgba(209,247,255,.12)}
-.how-cashly-artwork picture{display:block;width:100%;overflow:hidden;border-radius:inherit;background:#071326}
-.how-cashly-artwork img{display:block;width:100%;max-width:100%;height:auto;margin:0;border-radius:inherit}
 
 /* Make desktop navigation open by default while keeping the compact rail as the user's saved choice. */
 .customer-layout{transition:grid-template-columns .18s ease-out}
@@ -958,6 +975,25 @@ svg { width: 1.25em; height: 1.25em; flex: 0 0 auto; }
 @media(max-width:820px){.promo-carousel{grid-auto-columns:calc((100% - 12px)/2)}.promo-deals-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.promo-hero{min-height:260px}}
 @media(max-width:700px){.promo-categories{grid-template-columns:repeat(3,minmax(0,1fr))}.promo-tiles{grid-template-columns:1fr}}
 @media(max-width:600px){.customer-content{padding:22px 16px 38px}.promo-carousel{grid-auto-columns:88%}.promo-deals-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.promo-hero{min-height:230px}}
+@media(max-width:600px){
+  .customer-dashboard { gap: 9px; }
+  .customer-dashboard-promotion { padding: 9px 12px; }
+  .customer-dashboard-quad, .customer-metrics--four.customer-dashboard-quad { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+  .customer-dashboard-quad .customer-metric, .customer-metrics--four.customer-dashboard-quad .customer-metric:last-child { grid-column: auto; min-height: 86px; padding: 9px 11px; }
+  .customer-dashboard-quad .customer-metric span { font-size: .72rem; }
+  .customer-dashboard-quad .customer-metric strong { font-size: clamp(1.1rem, 5vw, 1.38rem); }
+  .customer-dashboard-quad .customer-metric-note { font-size: .61rem; line-height: 1.2; }
+  .customer-dashboard-actions { grid-template-columns: 1fr; gap: 9px; }
+  .customer-dashboard-action { padding: 11px 13px; }
+  .customer-dashboard-action h2 { margin-bottom: 6px; }
+  .customer-dashboard-action form { grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 7px; }
+  .customer-dashboard-action form button { padding-inline: 11px; }
+  .customer-dashboard-action form input { padding-inline: 9px; }
+}
+@media(max-width:360px){
+  .customer-dashboard-action form { grid-template-columns: minmax(0, 1fr); }
+  .customer-dashboard-action form button { width: 100%; }
+}
 @media(max-width:375px){.promo-deals-grid{grid-template-columns:1fr}}
 
 @media(max-width:1100px){.customer-orders-header{display:none}.customer-order-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 18px;padding:18px}.customer-order-cell{display:grid;gap:6px;min-width:0;overflow-wrap:anywhere}.customer-order-cell::before{content:attr(data-label);color:#91a9be;font-size:.65rem;font-weight:700}.customer-order-action{grid-column:1/-1}.customer-order-toggle{width:100%}}

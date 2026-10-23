@@ -185,7 +185,20 @@ const translations = {
 
 export type CustomerAppTextKey = keyof typeof translations.ar
 
+const simplifiedSignInTitle: Record<PublicLocale, string> = {
+  ar: 'سجّل الدخول لتتبع طلباتك',
+  en: 'Sign in to track your orders',
+  fr: 'Connectez-vous pour suivre vos commandes',
+}
+const simplifiedSignInText: Record<PublicLocale, string> = {
+  ar: 'تابع عبر Google أو Telegram. يمكنك ربط طريقة الدخول الأخرى لاحقا من حسابك.',
+  en: 'Continue with Google or Telegram. You can link another sign-in method later in Account.',
+  fr: 'Continuez avec Google ou Telegram. Vous pourrez associer une autre méthode de connexion plus tard dans votre compte.',
+}
+
 export function appText(locale: PublicLocale, key: CustomerAppTextKey): string {
+  if (key === 'signInTitle') return simplifiedSignInTitle[locale]
+  if (key === 'signInText') return simplifiedSignInText[locale]
   return translations[locale][key]
 }
 

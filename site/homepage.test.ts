@@ -17,7 +17,7 @@ describe('Cashly public homepage', () => {
     expect(normalizePublicLocale('de')).toBe('ar')
     expect(localeDirection('ar')).toBe('rtl')
     expect(renderHomepage('ar')).toContain('lang="ar" dir="rtl"')
-    expect(renderHomepage('ar')).toContain('aria-label="اربح كاش باك مع كل عملية شراء من AliExpress"')
+    expect(renderHomepage('ar')).toContain('aria-label="استرجع جزءا من مشترياتك مع كل عملية شراء من AliExpress"')
   })
 
   it('renders complete natural English and French LTR variants', () => {
@@ -39,20 +39,18 @@ describe('Cashly public homepage', () => {
     expect(html.match(/class="button button-primary" href="\/app\/"/g)).toHaveLength(2)
     expect(html).toContain('class="button button-secondary" href="#how"')
     expect(html).toContain(`<span>${learnLabel}</span>`)
-    expect(html).toContain('<section class="how-cashly-artwork" id="how"')
-    expect(html).toContain(`how-to-${locale}-mobile.webp`)
-    expect(html).toContain(`how-to-${locale}-tablet.webp`)
-    expect(html).toContain(`how-to-${locale}-desktop.webp`)
+    expect(html).toContain('<section class="section" id="how"')
+    expect(html.match(/class="cashly-flow-node/g)).toHaveLength(7)
   })
 
   it('renders the approved Arabic, English, and French hero with localized responsive artwork', () => {
     expect(translations.ar).toMatchObject({
       eyebrow: 'كل عملية شراء = كاش باك',
-      heroTitle: 'اربح كاش باك مع كل عملية شراء من AliExpress',
-      heroTitleLead: 'اربح كاش باك',
+      heroTitle: 'استرجع جزءا من مشترياتك مع كل عملية شراء من AliExpress',
+      heroTitleLead: 'استرجع جزءا من مشترياتك',
       heroTitleAccent: 'مع كل عملية شراء',
       heroLead: 'تسوّق عبر Cashly، ثم أضف رقم مرجع طلبك لتتابع الكاش باك حتى يصبح متاحاً للسحب.',
-      start: 'ابدأ تربح كاش باك',
+      start: 'ابدأ الآن',
     })
     expect(translations.en).toMatchObject({
       heroTitle: 'Buy and earn cashback. Shop smarter!',
@@ -64,12 +62,8 @@ describe('Cashly public homepage', () => {
     })
     for (const locale of ['ar', 'en', 'fr'] as const) {
       const html = renderHomepage(locale)
-      expect(html).toContain(`how-to-${locale}-mobile.webp`)
-      expect(html).toContain(`how-to-${locale}-tablet.webp`)
-      expect(html).toContain(`how-to-${locale}-desktop.webp`)
-      expect(html).toContain('media="(max-width: 600px)"')
-      expect(html).toContain('media="(max-width: 1000px)"')
-      expect(html).toContain('loading="lazy" decoding="async"')
+      expect(html.match(/class="cashly-flow-node/g)).toHaveLength(7)
+      expect(html).not.toContain('how-cashly-artwork')
       expect(html).not.toContain('how-cashly-card')
       expect(html).not.toContain('how-cashly-connector')
       expect(html).not.toContain('tracking-warning')
@@ -116,7 +110,7 @@ describe('Cashly public homepage', () => {
     expect(css).toContain('[dir="rtl"] .hero h1 strong')
     expect(css).toContain('[dir="rtl"] .hero h1 { letter-spacing: -.045em; line-height: 1.4;')
     expect(css).toContain('[dir="rtl"] .hero h1.hero-title-ar strong { display: block;')
-    expect(html).toMatch(/<h1 class="hero-title-ar" dir="rtl"[^>]*><strong aria-hidden="true">اربح كاش باك<\/strong><span aria-hidden="true">مع كل عملية شراء <span class="hero-title-brand-group">من <bdi class="hero-title-brand" dir="ltr">AliExpress<\/bdi><\/span><\/span><\/h1>/)
+    expect(html).toMatch(/<h1 class="hero-title-ar" dir="rtl"[^>]*><strong aria-hidden="true">استرجع جزءا من مشترياتك<\/strong><span aria-hidden="true">مع كل عملية شراء <span class="hero-title-brand-group">من <bdi class="hero-title-brand" dir="ltr">AliExpress<\/bdi><\/span><\/span><\/h1>/)
     expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -3%;')
     expect(css).toContain('.card-withdraw { inset-block-end: -3%; inset-inline-start: -4%; }')
     expect(css).toContain('.card-withdraw { inset-block-end: -2%; inset-inline-start: -2%; }')
@@ -128,8 +122,8 @@ describe('Cashly public homepage', () => {
     const css = readFileSync('site/src/styles.css', 'utf8')
     expect(html.indexOf('كل عملية شراء = كاش باك')).toBeLessThan(html.indexOf('class="hero-title-ar"'))
     expect(html.indexOf('class="hero-title-ar"')).toBeLessThan(html.indexOf('class="hero-lead"'))
-    expect(html.indexOf('class="hero-lead"')).toBeLessThan(html.indexOf('ابدأ تربح كاش باك'))
-    expect(html.indexOf('ابدأ تربح كاش باك')).toBeLessThan(html.indexOf('class="hero-visual'))
+    expect(html.indexOf('class="hero-lead"')).toBeLessThan(html.indexOf('ابدأ الآن'))
+    expect(html.indexOf('ابدأ الآن')).toBeLessThan(html.indexOf('class="hero-visual'))
     expect(html).toContain('<span>كيف أربح؟</span>')
     expect(css).toMatch(/\.hero-actions \.button-primary \{[^}]*color: #fff;/)
     expect(css).toContain('.hero-aurora { width: min(760px, 170vw);')
@@ -172,25 +166,23 @@ describe('Cashly public homepage', () => {
     expect(html).not.toContain('One cashback item is never split between payouts')
   })
 
-  it('uses one localized static artwork without duplicate reconstructed journey content', () => {
+  it('restores seven localized cards including TADAAA without the large process artwork', () => {
     for (const [locale, direction] of [['ar', 'rtl'], ['en', 'ltr'], ['fr', 'ltr']] as const) {
       const html = renderHomepage(locale)
-      expect(html).toContain(`class="how-cashly-artwork" id="how" lang="${locale}" dir="${direction}"`)
-      expect(html).toContain(`how-to-${locale}-mobile.webp`)
-      expect(html).toContain(`how-to-${locale}-tablet.webp`)
-      expect(html).toContain(`how-to-${locale}-desktop.webp`)
+      expect(html).toContain(`lang="${locale}" dir="${direction}"`)
+      expect(html.match(/class="cashly-flow-node/g)).toHaveLength(7)
+      expect(html).toContain('cashly-flow-node--celebration')
+      expect(html).not.toContain('how-cashly-artwork')
       expect(html).not.toContain('how-cashly-card')
       expect(html).not.toContain('how-cashly-connector')
     }
   })
 
-  it('frames the infographic in a static responsive Cashly neon panel', () => {
+  it('lays out the recovered cards responsively', () => {
     const css = readFileSync('site/src/styles.css', 'utf8')
-    expect(css).toContain('max-width:1440px;margin:clamp(28px,4vw,56px) auto;padding:0;overflow:hidden;border:1px solid transparent;border-radius:24px')
-    expect(css).toContain('linear-gradient(rgba(5,14,28,.94),rgba(5,14,28,.94)) padding-box,linear-gradient(135deg')
-    expect(css).toContain('.how-cashly-artwork picture{display:block;width:100%;overflow:hidden;border-radius:inherit')
-    expect(css).toMatch(/\.how-cashly-artwork img\{[^}]*height:auto/)
-    expect(css).not.toMatch(/how-cashly.*(?:animation|@keyframes)/)
+    expect(css).toContain('.cashly-flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));')
+    expect(css).toContain('.cashly-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }')
+    expect(css).toContain('.cashly-flow { grid-template-columns: 1fr; }')
   })
 
   it('positions Web and Telegram as two interfaces for one Cashly platform', () => {

@@ -1,7 +1,6 @@
 import { publicSiteConfig } from './config'
 import { localeDirection, publicText, type PublicLocale, type TranslationKey } from './i18n'
 import { escapeHtml, external, icon, renderAuthToast, renderFooter, renderHeader } from './shared'
-import { renderHowToCashlyArtwork } from './how-to-cashly'
 
 const homepageExperience: Record<PublicLocale, {
   steps: Array<{ title: string; body: string }>
@@ -18,10 +17,10 @@ const homepageExperience: Record<PublicLocale, {
       { title: 'ابدأ مع Cashly', body: 'اختر منتجك وأنشئ رابط الكاش باك من Cashly.' },
       { title: 'افتح AliExpress عبر Cashly', body: 'استخدم رابط الكاش باك للانتقال إلى المنتج.' },
       { title: 'أكمل الشراء كالمعتاد', body: 'أتمم طلبك على AliExpress بصورة طبيعية.' },
-      { title: 'أضف طلبك إلى Cashly', body: 'افتح AliExpress ← طلباتي. ابحث عن طلبك وانسخ رقم المرجع، ثم ارجع إلى حسابك في Cashly والصقه في إضافة طلب.' },
+      { title: 'أضف رقم المرجع إلى Cashly', body: 'افتح AliExpress ← طلباتي. ابحث عن طلبك وانسخ رقم المرجع، ثم ارجع إلى حسابك في Cashly والصقه في إضافة رقم المرجع.' },
       { title: 'انتظر تحديث المنصة', body: 'بعد الشراء، ننتظر تحديث المنصة من دون خطوات إضافية منك.' },
       { title: 'تابع تقدّم الكاش باك', body: 'إذا كان الطلب مؤهلاً، فسيستمر الكاش باك في التقدّم عبر مراحله.' },
-      { title: 'تااادا! الكاش باك جاهز', body: 'عندما يصبح متاحاً، يمكنك سحب الكاش باك بسهولة.' },
+      { title: 'تااادا! الكاش باك جاهز', body: 'عندما يصبح الكاش باك متاحاً ويبلغ الحد الأدنى، يمكنك طلب سحب رصيدك المتاح.' },
     ],
     lifecycle: {
       title: 'رحلة الطلب والكاش باك', lead: 'شرح مبسّط لما تراه في حسابك، من إضافة الطلب إلى السحب.',
@@ -48,10 +47,10 @@ const homepageExperience: Record<PublicLocale, {
       { title: 'Start with Cashly', body: 'Choose your product and create a cashback link in Cashly.' },
       { title: 'Open AliExpress through Cashly', body: 'Use your cashback link to open the product.' },
       { title: 'Complete your purchase normally', body: 'Finish your order normally on AliExpress.' },
-      { title: 'Add your order to Cashly', body: 'Open AliExpress → My Orders. Find your order and copy its Ref. Number. Then return to your Cashly account and paste it into Add Order.' },
+      { title: 'Add your Ref. Number to Cashly', body: 'Open AliExpress → My Orders. Find your order and copy its Ref. Number. Then return to your Cashly account and paste it into Add Ref. Number.' },
       { title: 'Wait for the platform update', body: 'After your purchase, wait for the platform update—nothing else is needed from you.' },
       { title: 'Follow cashback progress', body: 'If eligible, your cashback continues through its stages.' },
-      { title: 'TADAAA — cashback is ready', body: 'Once available, you can withdraw your cashback.' },
+      { title: 'TADAAA — cashback is ready', body: 'Once cashback is available and reaches the minimum, you can request withdrawal of your available balance.' },
     ],
     lifecycle: {
       title: 'Your order and cashback journey', lead: 'A customer-safe view of what happens from adding an order to withdrawing cashback.',
@@ -78,10 +77,10 @@ const homepageExperience: Record<PublicLocale, {
       { title: 'Commencez avec Cashly', body: 'Choisissez votre produit et créez un lien cashback dans Cashly.' },
       { title: 'Ouvrez AliExpress via Cashly', body: 'Utilisez votre lien cashback pour ouvrir le produit.' },
       { title: 'Finalisez votre achat normalement', body: 'Terminez votre commande normalement sur AliExpress.' },
-      { title: 'Ajoutez votre commande à Cashly', body: 'Ouvrez AliExpress → Mes commandes. Trouvez votre commande et copiez son numéro de référence, puis revenez sur votre compte Cashly et collez-le dans Ajouter une commande.' },
+      { title: 'Ajoutez votre numéro de référence à Cashly', body: 'Ouvrez AliExpress → Mes commandes. Trouvez votre commande et copiez son numéro de référence, puis revenez sur votre compte Cashly et collez-le dans Ajouter un numéro de référence.' },
       { title: 'Attendez la mise à jour de la plateforme', body: 'Après l’achat, aucune autre action n’est nécessaire de votre part.' },
       { title: 'Suivez la progression du cashback', body: 'Si la commande est éligible, le cashback poursuit ses étapes.' },
-      { title: 'TADAAA — le cashback est prêt', body: 'Une fois disponible, vous pouvez retirer votre cashback.' },
+      { title: 'TADAAA — le cashback est prêt', body: 'Une fois disponible et le minimum atteint, vous pouvez demander le retrait de votre solde disponible.' },
     ],
     lifecycle: {
       title: 'Le parcours de votre commande et du cashback', lead: 'Une vue simple, de l’ajout de la commande jusqu’au retrait.',
@@ -172,7 +171,13 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
         </div>
       </section>
 
-      ${renderHowToCashlyArtwork(locale)}
+      <section class="section" id="how">
+        <div class="container">${sectionHeading(locale, 'howKicker', 'howTitle', 'howLead')}
+          <div class="cashly-flow" aria-label="${t('howTitle')}">
+            ${experience.steps.map((step, index) => `<div class="cashly-flow-node${index === experience.steps.length - 1 ? ' cashly-flow-node--celebration' : ''}"><article class="glass-card step-card reveal"><div class="card-top"><span class="icon-box">${icon((['sparkle','bag','cashback','history','history','cashback','wallet'] as const)[index])}</span><span class="step-number">${String(index + 1).padStart(2, '0')}</span></div><h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.body)}</p></article>${index < experience.steps.length - 1 ? '<span class="cashly-flow-arrow" aria-hidden="true">↓</span>' : ''}</div>`).join('')}
+          </div>
+        </div>
+      </section>
 
       <section class="section section-soft" id="journey">
         <div class="container">
