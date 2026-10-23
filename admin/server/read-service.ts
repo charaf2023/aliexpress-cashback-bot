@@ -984,16 +984,16 @@ export async function listFundingCandidates(currency: string, env: AdminReadEnv)
   return result.rows.map((row)=>({id:count(row.id),subOrderId:String(row.sub_order_id),orderId:String(row.order_id),customer:maskIdentifier(String(row.telegram_user_id)),amount:decimal(row.cashback_amount),currency:String(row.source_currency),sourceCommission:row.source_commission===null?null:decimal(row.source_commission),commissionBasis:row.commission_basis_field===null?null:String(row.commission_basis_field),settledAt:iso(row.settled_at),alreadySelected:bool(row.already_selected),hasOpenConflict:bool(row.has_open_conflict)}))
 }
 
-export async function listUsers(input: PageInput, env: AdminReadEnv): Promise<PageResult<Record<string, unknown>>> {
+export async function listUsers(input: PageInput, env: AdminReadEnv, includeEmail = false): Promise<PageResult<Record<string, unknown>>> {
   const db = createDatabase(env)
   const search = input.search?.trim() ?? ''
-  const pattern = `%${search}%`
-  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from users u where ${search === ''} or u.id::text=${search} or u.telegram_user_id ilike ${pattern} or coalesce(u.telegram_username,'') ilike ${pattern} or exists(select 1 from cashback_claims c left join affiliate_orders ao on ao.order_id=c.order_id where c.user_id=u.id and (c.order_id=${search} or ao.sub_order_id=${search}))`)
+  const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from users u left join admin_actions_api.customer_email_safe e on e.user_id=u.id where ${search === ''} or u.id::text=${search} or position(lower(${search}) in lower(u.telegram_user_id)) > 0 or position(lower(${search}) in lower(u.telegram_username)) > 0 or (${includeEmail} and position(lower(${search}) in lower(e.verified_email)) > 0) or exists(select 1 from cashback_claims c left join affiliate_orders ao on ao.order_id=c.order_id where c.user_id=u.id and (c.order_id=${search} or ao.sub_order_id=${search}))`)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select u.id, u.telegram_user_id, u.telegram_username, u.created_at,
+    select u.id, u.telegram_user_id, u.telegram_username, u.created_at, u.account_closed_at,
+      case when ${includeEmail} then e.verified_email else null end as verified_email,
       orders.order_count, withdrawals.withdrawal_count,
       balances.pending_usd, balances.waiting_usd, balances.available_usd
-    from users u
+    from users u left join admin_actions_api.customer_email_safe e on e.user_id=u.id
     cross join lateral (select count(*)::int as order_count from cashback_claims where user_id = u.id) orders
     cross join lateral (select count(*)::int as withdrawal_count from withdrawal_requests where user_id = u.id) withdrawals
     cross join lateral (
@@ -1003,20 +1003,37 @@ export async function listUsers(input: PageInput, env: AdminReadEnv): Promise<Pa
         coalesce(sum(ci.cashback_amount) filter (where ci.state = 'available' and ci.source_currency = 'USD'), 0)::text as available_usd
       from cashback_claims c left join cashback_items ci on ci.claim_id = c.id where c.user_id = u.id
     ) balances
-    where ${search === ''} or u.id::text=${search} or u.telegram_user_id ilike ${pattern} or coalesce(u.telegram_username,'') ilike ${pattern} or exists(select 1 from cashback_claims c left join affiliate_orders ao on ao.order_id=c.order_id where c.user_id=u.id and (c.order_id=${search} or ao.sub_order_id=${search}))
+    where ${search === ''} or u.id::text=${search} or position(lower(${search}) in lower(u.telegram_user_id)) > 0 or position(lower(${search}) in lower(u.telegram_username)) > 0 or (${includeEmail} and position(lower(${search}) in lower(e.verified_email)) > 0) or exists(select 1 from cashback_claims c left join affiliate_orders ao on ao.order_id=c.order_id where c.user_id=u.id and (c.order_id=${search} or ao.sub_order_id=${search}))
     order by u.created_at desc, u.id desc limit ${input.limit} offset ${offset(input)}
   `)
   return { items: result.rows.map((row) => ({
-    id: count(row.id), customer: maskIdentifier(String(row.telegram_user_id)), username: row.telegram_username ? maskIdentifier(String(row.telegram_username)) : null, joinedAt: iso(row.created_at),
+    id: count(row.id), customer: row.telegram_user_id ? maskIdentifier(String(row.telegram_user_id)) : `#${row.id}`,
+    username: row.telegram_username ? maskIdentifier(String(row.telegram_username)) : null,
+    email: row.verified_email === null ? null : String(row.verified_email),
+    status: row.account_closed_at === null ? 'active' : 'closed', telegramLinked: row.telegram_user_id !== null,
+    joinedAt: iso(row.created_at),
     orderCount: count(row.order_count), withdrawalCount: count(row.withdrawal_count),
     pendingUsd: decimal(row.pending_usd), waitingFundingUsd: decimal(row.waiting_usd), availableUsd: decimal(row.available_usd),
   })), page: input.page, limit: input.limit, total: count(totalResult.rows[0]?.total ?? 0) }
 }
 
-export async function getUserDetail(id: number, env: AdminReadEnv) {
+export async function getTelegramCustomerMetrics(env: AdminReadEnv): Promise<{ linkedCustomers: number; activeLinkedCustomers: number; closedLinkedCustomers: number }> {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select u.id,u.telegram_user_id,u.telegram_username,u.created_at,
+    select count(*) filter(where telegram_user_id is not null)::int as linked,
+      count(*) filter(where telegram_user_id is not null and account_closed_at is null)::int as active,
+      count(*) filter(where telegram_user_id is not null and account_closed_at is not null)::int as closed
+    from public.users
+  `)
+  const row = result.rows[0]
+  return { linkedCustomers: count(row?.linked), activeLinkedCustomers: count(row?.active), closedLinkedCustomers: count(row?.closed) }
+}
+
+export async function getUserDetail(id: number, env: AdminReadEnv, includeEmail = false) {
+  const db = createDatabase(env)
+  const result = await db.execute<Record<string, unknown>>(sql`
+    select u.id,u.telegram_user_id,u.telegram_username,u.created_at,u.account_closed_at,
+      case when ${includeEmail} then e.verified_email else null end as verified_email,
       (select count(*)::int from cashback_claims c where c.user_id=u.id) as claim_count,
       (select count(*)::int from affiliate_orders ao join cashback_claims c on c.order_id=ao.order_id where c.user_id=u.id) as provider_order_count,
       (select count(*)::int from cashback_items ci join cashback_claims c on c.id=ci.claim_id where c.user_id=u.id) as cashback_count,
@@ -1027,7 +1044,7 @@ export async function getUserDetail(id: number, env: AdminReadEnv) {
       (select count(*)::int from customer_notification_outbox n where n.user_id=u.id and n.status='sent') as notification_sent_count,
       (select count(*)::int from customer_notification_outbox n where n.user_id=u.id and n.status='failed') as notification_failed_count,
       (select count(*)::int from order_reconciliation_api.order_financial_reconciliation_conflicts_safe x where x.customer_id=u.id and x.review_status in ('open','acknowledged')) as active_conflict_count
-    from users u where u.id=${id} limit 1
+    from users u left join admin_actions_api.customer_email_safe e on e.user_id=u.id where u.id=${id} limit 1
   `)
   const row = result.rows[0]
   if (!row) return null
@@ -1063,7 +1080,11 @@ export async function getUserDetail(id: number, env: AdminReadEnv) {
     ) w group by warning order by warning
   `)
   return {
-    id: count(row.id), customer: maskIdentifier(String(row.telegram_user_id)), username: row.telegram_username ? maskIdentifier(String(row.telegram_username)) : null, joinedAt: iso(row.created_at),
+    id: count(row.id), customer: row.telegram_user_id ? maskIdentifier(String(row.telegram_user_id)) : `#${row.id}`,
+    username: row.telegram_username ? maskIdentifier(String(row.telegram_username)) : null,
+    email: row.verified_email === null ? null : String(row.verified_email),
+    status: row.account_closed_at === null ? 'active' : 'closed', telegramLinked: row.telegram_user_id !== null,
+    joinedAt: iso(row.created_at),
     orderCount:count(row.claim_count),providerOrderCount:count(row.provider_order_count),cashbackCount:count(row.cashback_count),withdrawalCount:count(row.withdrawal_count),
     notificationCount:count(row.notification_count),notificationPendingCount:count(row.notification_pending_count),notificationSendingCount:count(row.notification_sending_count),notificationSentCount:count(row.notification_sent_count),failedNotificationCount:count(row.notification_failed_count),activeConflictCount:count(row.active_conflict_count),
     balances:balanceRows.rows.map((entry)=>({currency:entry.currency===null?'Unknown':String(entry.currency),state:String(entry.state),itemCount:count(entry.item_count),amount:decimal(entry.exact_amount)})),

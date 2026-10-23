@@ -498,6 +498,13 @@
       "when": 1794236400000,
       "tag": "0071_generic_manual_payout",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1794322800000,
+      "tag": "0072_admin_customer_closure",
+      "breakpoints": true
     }
   ]
 }

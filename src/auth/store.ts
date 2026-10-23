@@ -200,20 +200,24 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
         || !['created', 'linked', 'existing'].includes(row.resolution)) {
         throw new Error('Verified Telegram identity could not be resolved.')
       }
+      const open = await db.execute<{ open: boolean }>(sql`
+        select account_closed_at is null as open from public.users where id=${row.user_id}
+      `)
+      if (open.rows[0]?.open !== true) throw new Error('Customer account is closed.')
       return {
         userId: row.user_id,
         resolution: row.resolution as 'created' | 'linked' | 'existing',
       }
     },
     async createSession(input) {
-      await db.execute(sql`
+      const created = await db.execute<{ id: number }>(sql`
         insert into public.customer_web_sessions(
           user_id, token_hash, csrf_hash, created_at, expires_at
-        ) values (
-          ${input.userId}, ${input.tokenHash}, ${input.csrfHash},
-          ${input.createdAt}, ${input.expiresAt}
-        )
+        ) select id,${input.tokenHash},${input.csrfHash},${input.createdAt},${input.expiresAt}
+          from public.users where id=${input.userId} and account_closed_at is null
+        returning id
       `)
+      if (!created.rows[0]) throw new Error('Customer account is closed or unavailable.')
     },
     async getSession(tokenHash, now) {
       const result = await db.execute<SessionRow>(sql`
@@ -224,6 +228,7 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
         where s.token_hash = ${tokenHash}
           and s.revoked_at is null
           and s.expires_at > ${now}
+          and u.account_closed_at is null
         limit 1
       `)
       const row = result.rows[0]
@@ -244,14 +249,14 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
       `)
     },
     async createHandoff(input) {
-      await db.execute(sql`
+      const created = await db.execute<{ id: number }>(sql`
         insert into public.customer_web_handoffs(
           user_id, token_hash, return_path, created_at, expires_at
-        ) values (
-          ${input.userId}, ${input.tokenHash}, ${input.returnPath},
-          ${input.createdAt}, ${input.expiresAt}
-        )
+        ) select id,${input.tokenHash},${input.returnPath},${input.createdAt},${input.expiresAt}
+          from public.users where id=${input.userId} and account_closed_at is null
+        returning id
       `)
+      if (!created.rows[0]) throw new Error('Customer account is closed or unavailable.')
     },
     async claimHandoff(tokenHash, now) {
       const result = await db.execute<{ user_id: number; return_path: string }>(sql`
@@ -260,6 +265,7 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
         where token_hash = ${tokenHash}
           and consumed_at is null
           and expires_at > ${now}
+          and exists(select 1 from public.users u where u.id=customer_web_handoffs.user_id and u.account_closed_at is null)
         returning user_id, return_path
       `)
       const row = result.rows[0]

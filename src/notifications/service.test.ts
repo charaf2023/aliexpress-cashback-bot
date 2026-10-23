@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { PgDialect } from 'drizzle-orm/pg-core'
 
 const { execute, select, update, sendMessage, createTelegramClient } = vi.hoisted(() => {
   const send = vi.fn()
@@ -48,6 +49,9 @@ describe('notification delivery empty-work fast path', () => {
     expect(select).not.toHaveBeenCalled()
     expect(update).not.toHaveBeenCalled()
     expect(createTelegramClient).not.toHaveBeenCalled()
+    const statement=new PgDialect().sqlToQuery(execute.mock.calls[0][0]).sql
+    expect(statement).toContain('u.account_closed_at is not null')
+    expect(statement).toContain('u.account_closed_at is null')
   })
 
   it('preserves send, status-update, and final queue-count behavior when work exists', async () => {

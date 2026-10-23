@@ -8,8 +8,14 @@ vi.mock('./server/read-service', async (importOriginal) => ({
   ], history: [] })),
   listFunding: vi.fn(async () => ({ items: [], page: 1, limit: 25, total: 0, metrics: { draftCount: 0, staleDraftCount: 0, blockedDraftCount: 0, confirmedLast30Days: 0, staleThresholdDays: 7, eligibleByCurrency: [] } })),
   listUsers: vi.fn(async () => ({items:[{id:7,customer:'••••1234'}],page:1,limit:25,total:1})),
+  getTelegramCustomerMetrics: vi.fn(async () => ({linkedCustomers:4,activeLinkedCustomers:3,closedLinkedCustomers:1})),
   getUserDetail: vi.fn(async (id:number) => id===7?({id:7,customer:'••••1234',balances:[{currency:'USD',state:'available',amount:'0.30'}],warnings:[]}):null),
   listCustomerSupportSection: vi.fn(async () => ({items:[{id:2,event_type:'cashback_available'}],page:1,limit:25,total:1})),
+}))
+
+vi.mock('./server/customer-closure', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./server/customer-closure')>(),
+  closeCustomerAccount: vi.fn(async () => 'closed'),
 }))
 
 vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn(async () => ({ result_code: 'retry_scheduled', resulting_status: 'pending', resulting_attempt_count: 3 })) }))
@@ -225,6 +231,36 @@ describe('admin Worker hardening', () => {
     expect(section.status).toBe(200)
     await expect(section.json()).resolves.not.toHaveProperty('destination_data')
     expect((await app.request('https://admin.test/api/admin/users/7/not-a-section',{headers},env)).status).toBe(404)
+  })
+
+  it('gates customer email visibility and serves aggregate Telegram metrics',async()=>{
+    const {listUsers,getUserDetail}=await import('./server/read-service')
+    const headers={'Cf-Access-Jwt-Assertion':'test-token'}
+    expect((await createAdminApp(verified).request('https://admin.test/api/admin/users',{headers},env)).status).toBe(200)
+    expect(vi.mocked(listUsers).mock.lastCall?.[2]).toBe(false)
+    expect((await createAdminApp(verified).request('https://admin.test/api/admin/users/7',{headers},env)).status).toBe(200)
+    expect(vi.mocked(getUserDetail).mock.lastCall?.[2]).toBe(false)
+    expect((await createAdminApp(support).request('https://admin.test/api/admin/users?search=amine%40example.com',{headers},env)).status).toBe(200)
+    expect(vi.mocked(listUsers).mock.lastCall?.[2]).toBe(true)
+    const metrics=await createAdminApp(support).request('https://admin.test/api/admin/users/telegram-metrics',{headers},env)
+    expect(metrics.status).toBe(200)
+    await expect(metrics.json()).resolves.toEqual({linkedCustomers:4,activeLinkedCustomers:3,closedLinkedCustomers:1})
+  })
+
+  it('requires Owner, origin, CSRF, reason, DELETE, and acknowledgement to close a customer',async()=>{
+    const owner=async()=>({email:'owner@example.test',subject:'owner',groups:['owner'],issuedAt:null})
+    const endpoint='https://admin.test/api/admin/actions/users/7/close'
+    const base={'Cf-Access-Jwt-Assertion':'test-token','content-type':'application/json'}
+    const protectedHeaders={...base,origin:'https://admin.test',cookie:'admin_csrf=csrf','x-csrf-token':'csrf'}
+    const body={reason:'Customer requested account deletion',confirmation:'DELETE',acknowledged:true}
+    const request=(app:ReturnType<typeof createAdminApp>,headers:Record<string,string>,value:unknown)=>app.request(endpoint,{method:'POST',headers,body:JSON.stringify(value)},{...env,ADMIN_ACTIONS_DATABASE_URL:'unused'})
+    expect((await request(createAdminApp(finance),protectedHeaders,body)).status).toBe(403)
+    expect((await request(createAdminApp(owner),base,body)).status).toBe(403)
+    for(const invalid of [{...body,reason:'   '},{...body,confirmation:'delete'},{...body,acknowledged:false}])
+      expect((await request(createAdminApp(owner),protectedHeaders,invalid)).status).toBe(422)
+    const response=await request(createAdminApp(owner),protectedHeaders,body)
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({status:'closed',financialHistoryPreserved:true})
   })
 
   it('denies customer-console reads to identities with no recognized staff role',async()=>{

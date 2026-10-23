@@ -51,6 +51,7 @@ class AuthStore implements CustomerAuthStore {
 
 class IdentityStore implements CustomerIdentityStore {
   known:number|null=null; created=0; createdProvider:IdentityProvider|null=null; conflict=false; attached:Array<[number,VerifiedProviderIdentity]>=[]
+  recordedEmails:Array<[string,string]>=[]
   pendingRecord:PendingIdentityRecord|null=null; pendingHash=''; providers:IdentityProvider[]=['telegram']
   async resolveIdentity(){return this.known}
   async connectedProviders(){return this.providers}
@@ -60,6 +61,7 @@ class IdentityStore implements CustomerIdentityStore {
   async startPendingLink(){return this.pendingRecord}
   async createPendingCustomer(_hash:string,provider:IdentityProvider){this.created++;this.createdProvider=provider;this.pendingRecord=null;return {user_id:91,locale:'ar' as const,return_path:'/app'}}
   async linkPendingToVerified(){return {user_id:7,locale:'ar' as const,return_path:'/app'}}
+  async recordVerifiedGoogleEmail(subject:string,email:string){this.recordedEmails.push([subject,email])}
 }
 
 describe('Google auth and identity decision HTTP',()=>{
@@ -90,11 +92,25 @@ describe('Google auth and identity decision HTTP',()=>{
     expect(auth.flow).toMatchObject({provider:'google',purpose:'login'})
     const response=await callback(); expect(response.status).toBe(303)
     expect([...auth.sessions.values()][0]?.userId).toBe(7)
+    expect(identity.recordedEmails).toEqual([['google-subject','same@example.test']])
     expect(warning).not.toHaveBeenCalled()
     const raw=information.mock.calls.map((call:unknown[])=>String(call[0])).join('\n')
     const events=information.mock.calls.map((call:unknown[])=>JSON.parse(String(call[0])).event)
     expect(events).toEqual(['google_auth_flow_created','google_callback_received','google_callback_flow_claimed'])
     for(const sensitive of [state,verifier,nonce,'once','google-subject','same@example.test'])expect(raw).not.toContain(sensitive)
+  })
+
+  it('records only provider-verified email and never exposes it in the callback response',async()=>{
+    await start()
+    const response=await callback()
+    expect(identity.recordedEmails).toEqual([['google-subject','same@example.test']])
+    expect(await response.text()).not.toContain('same@example.test')
+
+    auth=new AuthStore();identity=new IdentityStore();deps.authStore=auth;deps.identityStore=identity
+    deps.verifyToken=async()=>({subject:'google-subject',email:'unverified@example.test',emailVerified:false})
+    tokens=[state,verifier,nonce,pending,pendingCsrf,'t'.repeat(43),'c'.repeat(43)]
+    await start();await callback()
+    expect(identity.recordedEmails).toEqual([])
   })
 
   it('blocks a new Google OAuth start before flow creation when Google sign-in is disabled',async()=>{

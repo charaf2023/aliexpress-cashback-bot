@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import type { TelegramUser } from '../telegram/types'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import { users, type User } from '../db/schema'
@@ -62,6 +62,7 @@ export async function findOrCreateTelegramUser(
     ))
     .limit(1)
   if (linkedIdentity) {
+    if (linkedIdentity.users.accountClosedAt) throw new Error('Customer account is closed.')
     if (linkedIdentity.users.telegramUserId !== telegramUserId) {
       throw new Error('Telegram identity conflicts with an existing Cashly user.')
     }
@@ -108,6 +109,7 @@ export async function findOrCreateTelegramUser(
   if (!existingUser) {
     throw new Error('Telegram user could not be stored.')
   }
+  if (existingUser.accountClosedAt) throw new Error('Customer account is closed.')
 
   return ensureTelegramIdentity(existingUser, telegramUserId, env)
 }
@@ -124,9 +126,9 @@ export async function findTelegramUser(
     .where(and(eq(customerIdentities.provider, 'telegram'),
       eq(customerIdentities.providerUserId, telegramUserId)))
     .limit(1)
-  if (linked) return linked.user
+  if (linked) return linked.user.accountClosedAt ? null : linked.user
   const [legacy] = await db.select().from(users).where(eq(users.telegramUserId, telegramUserId)).limit(1)
-  return legacy ?? null
+  return legacy && !legacy.accountClosedAt ? legacy : null
 }
 
 export async function setTelegramUserLocale(
@@ -141,7 +143,7 @@ export async function setTelegramUserLocale(
   const [user] = await db
     .update(users)
     .set({ locale })
-    .where(eq(users.id, userId))
+    .where(and(eq(users.id, userId), isNull(users.accountClosedAt)))
     .returning()
   if (!user) throw new Error('Telegram user locale could not be updated.')
   return user

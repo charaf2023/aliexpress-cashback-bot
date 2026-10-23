@@ -4,10 +4,10 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { neon } from '@neondatabase/serverless'
 
-export const EXPECTED_PRODUCTION_MIGRATION_BEFORE = 70
-export const EXPECTED_REPOSITORY_MIGRATION_COUNT = 71
-export const EXPECTED_PENDING_MIGRATION_TAG = '0071_generic_manual_payout'
-export const EXPECTED_PENDING_MIGRATION = '0071_generic_manual_payout.sql'
+export const EXPECTED_PRODUCTION_MIGRATION_BEFORE = 71
+export const EXPECTED_REPOSITORY_MIGRATION_COUNT = 72
+export const EXPECTED_PENDING_MIGRATION_TAG = '0072_admin_customer_closure'
+export const EXPECTED_PENDING_MIGRATION = '0072_admin_customer_closure.sql'
 
 function blocked(category) {
   return new Error(`production_migration_blocked=${category}`)

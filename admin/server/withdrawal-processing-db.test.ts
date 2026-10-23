@@ -35,7 +35,7 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
 import { createWithdrawalRequest } from '../../src/withdrawals/service'
 import { inspectScheduledOrderWork } from '../../src/jobs/order-sync'
 import { deliverCustomerNotifications } from '../../src/notifications/service'
-import { getOrderDetail, getWithdrawalDetail, getUserDetail, listCustomerSupportSection, listOrders, listWithdrawals, listFunding } from './read-service'
+import { getOrderDetail, getWithdrawalDetail, getUserDetail, getTelegramCustomerMetrics, listUsers, listCustomerSupportSection, listOrders, listWithdrawals, listFunding } from './read-service'
 import { getOperationsOverview } from './operations-read-service'
 import { getBusinessAnalytics, getCanonicalWithdrawalExecutiveSummary, getCanonicalWithdrawalFlowTrend, listExpenseCategories, listExpenses } from './analytics-read-service'
 import { getCanonicalSettledEconomicsTrend, getCanonicalTreasuryPeriodEconomics, getTreasury } from './treasury-read-service'
@@ -578,12 +578,12 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   it('applies 0054 with narrow, fixed-path identity authority and no direct runtime identity DML',()=>{
     expect(crossProviderIdentityUpgradeApplied).toBe(true)
     expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api' and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public, cashly_identity_api'];").output).toBe('2')
-    expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api' and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public'];").output).toBe('5')
+    expect(query("select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api' and p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public'];").output).toBe('6')
     expect(query("select has_schema_privilege('public','cashly_identity_api','USAGE')||'|'||has_function_privilege('public','cashly_identity_api.attach_identity(integer,text,text,text,text)','EXECUTE');").output).toBe('false|false')
     expect(query("select has_table_privilege('cashly_runtime','public.customer_pending_identities','INSERT')||'|'||has_table_privilege('cashly_runtime','public.customer_identities','UPDATE')||'|'||has_sequence_privilege('cashly_runtime','public.customer_pending_identities_id_seq','USAGE');").output).toBe('false|false|false')
     expect(query("select has_function_privilege('cashly_runtime','cashly_identity_api.attach_identity(integer,text,text,text,text)','EXECUTE')||'|'||has_function_privilege('cashly_runtime','cashly_identity_api.create_pending_customer(text,text)','EXECUTE');").output).toBe('true|true')
   })
-  it('applies 0055 by transferring all seven identity definers to the non-login executor without changing grants or paths',()=>{
+  it('retains 0055 identity ownership after adding the narrow verified-email definer',()=>{
     expect(identityDefinerOwnershipRepairApplied).toBe(true)
     expect(query(`select count(*)||'|'||count(*) filter(where pg_get_userbyid(p.proowner)='admin_action_executor')
       ||'|'||count(*) filter(where p.prosecdef)
@@ -591,7 +591,7 @@ suite('isolated PostgreSQL withdrawal processing', () => {
       ||'|'||count(*) filter(where has_function_privilege('cashly_runtime',p.oid,'EXECUTE'))
       ||'|'||count(*) filter(where has_function_privilege('public',p.oid,'EXECUTE'))
       from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='cashly_identity_api';`).output)
-      .toBe('7|7|7|7|7|0')
+      .toBe('8|8|8|8|8|0')
     expect(query("select rolcanlogin::text from pg_roles where rolname='admin_action_executor';").output).toBe('false')
   })
   it('applies 0057 and 0060 with deterministic enabled defaults and least-privilege snapshot access',()=>{
@@ -2454,6 +2454,72 @@ suite('isolated PostgreSQL withdrawal processing', () => {
   it('keeps customer auth tables private and the resolver narrowly executable',()=>{
     expect(query("select has_table_privilege('public','public.customer_identities','SELECT,INSERT,UPDATE,DELETE')::text||'|'||has_table_privilege('public','public.customer_web_sessions','SELECT,INSERT,UPDATE,DELETE')::text||'|'||has_function_privilege('public','public.resolve_verified_telegram_identity(text,text,text)','EXECUTE')::text;").output).toBe('false|false|false')
     expect(query("select prosecdef::text||'|'||(proconfig @> array['search_path=pg_catalog, public'])::text from pg_proc where oid='public.resolve_verified_telegram_identity(text,text,text)'::regprocedure;").output).toBe('false|true')
+  })
+  it('captures verified Google email for Admin-only search without exposing it to the runtime role',async()=>{
+    const env={DATABASE_URL:'local-fixture'}
+    const linkedBefore=(await getTelegramCustomerMetrics(env)).linkedCustomers
+    query("insert into public.users(id,locale) values(390072,'en'); insert into public.customer_identities(user_id,provider,provider_subject,verified_at) values(390072,'google','google-customer-390072',now());")
+    expect((await getTelegramCustomerMetrics(env)).linkedCustomers).toBe(linkedBefore)
+    expect(query("set role cashly_runtime; select cashly_identity_api.record_verified_google_email('google-customer-390072','  Amine.Example@Example.COM  '); reset role;",true).status).toBe(0)
+    expect(query("select verified_email from public.customer_identities where user_id=390072;").output).toBe('amine.example@example.com')
+    expect(query("select has_table_privilege('cashly_runtime','admin_actions_api.customer_email_safe','SELECT')||'|'||has_table_privilege('admin_readonly','admin_actions_api.customer_email_safe','SELECT');").output).toBe('false|true')
+    expect(query("set role admin_readonly; select verified_email from admin_actions_api.customer_email_safe where user_id=390072; reset role;").output).toBe('amine.example@example.com')
+    for(const search of ['amine.example@example.com','AMINE.EXAMPLE@EXAMPLE.COM','amine']) {
+      const result=await listUsers({page:1,limit:25,search},env,true)
+      expect(result.items).toEqual(expect.arrayContaining([expect.objectContaining({id:390072,email:'amine.example@example.com'})]))
+    }
+    expect((await listUsers({page:1,limit:25,search:'no-match@example.com'},env,true)).items).not.toEqual(expect.arrayContaining([expect.objectContaining({id:390072})]))
+    expect((await listUsers({page:1,limit:25,search:'%'},env,true)).items).not.toEqual(expect.arrayContaining([expect.objectContaining({id:390072})]))
+    expect((await listUsers({page:1,limit:25,search:'amine'},env,false)).items).not.toEqual(expect.arrayContaining([expect.objectContaining({id:390072})]))
+    expect((await getUserDetail(390072,env,false))?.email).toBeNull()
+    expect((await getUserDetail(390072,env,true))?.email).toBe('amine.example@example.com')
+  })
+  it('closes a safe customer atomically, revokes sessions, and retains identity and order history',async()=>{
+    query(`insert into public.users(id,telegram_user_id,telegram_username,locale) values(390073,'390073','former_name','ar');
+      insert into public.customer_identities(user_id,provider,provider_subject,provider_user_id,verified_at,verified_email)
+        values(390073,'telegram','telegram-390073','390073',now(),null),
+          (390073,'google','google-390073',null,now(),'close@example.com');
+      insert into public.customer_web_sessions(user_id,token_hash,csrf_hash,expires_at)
+        values(390073,repeat('a',43),repeat('b',43),now()+interval '1 day');
+      insert into public.customer_pending_identities(token_hash,csrf_hash,provider,provider_subject,expires_at,consumed_at,verified_email)
+        values(repeat('c',43),repeat('d',43),'google','google-390073',now()+interval '5 minutes',now(),'close@example.com');
+      insert into public.withdrawal_drafts(user_id,stage,payout_method,phone_number,pending_destination_data,expires_at)
+        values(390073,'destination','mobile_topup','0555000000','{"phoneNumber":"0555000000"}'::jsonb,now()+interval '15 minutes');
+      insert into public.cashback_claims(id,order_id,user_id,status)
+        values(390073,'CLOSED-HISTORY-390073',390073,'cancelled');`)
+    const closure=`set role admin_actions; select admin_actions_api.close_customer_account(390073,'Customer requested account deletion','owner-390073','owner@example.test','owner','request-390073','DELETE',true); reset role;`
+    expect(query(closure).output).toBe('closed')
+    expect(query("select (account_closed_at is not null)::text||'|'||coalesce(telegram_username,'null') from public.users where id=390073;").output).toBe('true|null')
+    expect(query("select (revoked_at is not null)::text from public.customer_web_sessions where user_id=390073;").output).toBe('true')
+    expect(query("select count(*)||'|'||count(*) filter(where verified_email is null) from public.customer_identities where user_id=390073;").output).toBe('2|2')
+    expect(query("select verified_email is null from public.customer_pending_identities where provider_subject='google-390073';").output).toBe('t')
+    expect(query("select count(*) from public.withdrawal_drafts where user_id=390073;").output).toBe('0')
+    expect(query("select count(*) from public.cashback_claims where user_id=390073;").output).toBe('1')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='customer_account_closed' and target_reference='390073' and reason='Customer requested account deletion';").output).toBe('1')
+    expect(query("update public.users set telegram_username='revived' where id=390073;",true).status).not.toBe(0)
+    expect(query("update public.customer_identities set verified_email='revived@example.com' where user_id=390073 and provider='google';",true).status).not.toBe(0)
+    expect(query("select * from public.resolve_verified_telegram_identity('telegram-390073','390073',null);",true).status).not.toBe(0)
+    expect(query(closure).output).toBe('already_closed')
+    expect((await getTelegramCustomerMetrics({DATABASE_URL:'local-fixture'})).closedLinkedCustomers).toBeGreaterThanOrEqual(1)
+  })
+  it('blocks customer closure with unsettled claims and denies runtime and read-only callers',()=>{
+    query("insert into public.users(id,locale) values(390074,'en'); insert into public.cashback_claims(id,order_id,user_id,status) values(390074,'OPEN-390074',390074,'pending');")
+    const invoke=(role:string,reason:string,confirmation:string,ack:boolean)=>query(`set role ${role}; select admin_actions_api.close_customer_account(390074,'${reason}','owner-390074','owner@example.test','owner','request-390074','${confirmation}',${ack}); reset role;`,true)
+    expect(invoke('cashly_runtime','valid reason','DELETE',true).status).not.toBe(0)
+    expect(invoke('admin_readonly','valid reason','DELETE',true).status).not.toBe(0)
+    expect(invoke('admin_actions','  ','DELETE',true).status).not.toBe(0)
+    expect(invoke('admin_actions','valid reason','WRONG',true).status).not.toBe(0)
+    expect(invoke('admin_actions','valid reason','DELETE',false).status).not.toBe(0)
+    expect(invoke('admin_actions','valid reason','DELETE',true).output).toBe('unsettled_claim')
+    expect(query("select account_closed_at is null from public.users where id=390074;").output).toBe('t')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='customer_account_closed' and target_reference='390074';").output).toBe('0')
+  })
+  it('does not close a customer or delete financial rows while a withdrawal is pending',()=>{
+    query("insert into public.users(id,locale) values(390075,'en'); insert into public.withdrawal_requests(id,user_id,status,requested_amount_usd,payout_method) values(390075,390075,'requested',5,'usdt');")
+    const result=query("set role admin_actions; select admin_actions_api.close_customer_account(390075,'Customer requested deletion','owner-390075','owner@example.test','owner','request-390075','DELETE',true); reset role;")
+    expect(result.output).toBe('pending_withdrawal')
+    expect(query("select account_closed_at is null from public.users where id=390075;").output).toBe('t')
+    expect(query("select count(*) from public.withdrawal_requests where user_id=390075;").output).toBe('1')
   })
   it('reads the bounded Operations dashboard model from isolated PostgreSQL',async()=>{
     const overview=await getOperationsOverview({DATABASE_URL:'local-fixture'})

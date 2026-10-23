@@ -39,6 +39,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
       '/api/admin/actions/funding/drafts',
       '/api/admin/actions/funding/:id/confirm',
       '/api/admin/actions/funding/:id/cancel',
+      '/api/admin/actions/users/:id/close',
       '/api/admin/read-state/notifications/:id',
       '/api/admin/actions/expenses',
       '/api/admin/actions/expenses/:expenseId/correct',

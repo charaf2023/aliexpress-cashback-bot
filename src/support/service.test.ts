@@ -143,5 +143,7 @@ describe('durable support relay', () => {
     expect(query).toContain("set status = 'manual_review'")
     expect(query).toContain("where status = 'sending' and locked_at < now() - interval '10 minutes'")
     expect(query).not.toContain("or (o.status = 'sending'")
+    expect(query).toContain("o.delivery_type in ('staff_to_customer','closed_to_customer') and o.status = 'pending'")
+    expect(query).toContain("o.delivery_type not in ('staff_to_customer','closed_to_customer') or u.account_closed_at is null")
   })
 })

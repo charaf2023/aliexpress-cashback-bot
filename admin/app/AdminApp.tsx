@@ -10,6 +10,8 @@ import { FinancialReconciliationActions } from './FinancialReconciliationActions
 import { OperationsPage } from './OperationsPage'
 import { SupportConversationPage, SupportInboxPage } from './SupportPage'
 import { TeamRolesPage } from './TeamRolesPage'
+import { CustomerClosureAction } from './CustomerClosureAction'
+import { TelegramUserMetrics } from './TelegramUserMetrics'
 import { AnalyticsPage } from './AnalyticsPage'
 import { ExecutiveDashboardPage } from './ExecutiveDashboardPage'
 import { HomePromotionsPage } from './HomePromotionsPage'
@@ -124,7 +126,7 @@ function AsyncState<T>({ state, children }: { state: ReturnType<typeof useApi<T>
 interface DashboardMetrics { customers:number; parentOrders:number; pendingUsd:string; waitingFundingUsd:string; availableUsd:string; reservedUsd:string; activeWithdrawals:number; notificationQueue:number }
 function Dashboard() {
   const state = useApi<DashboardMetrics>('/api/admin/dashboard')
-  return <><PageHeading title="Dashboard" description="Current customer cashback operations." /><AsyncState state={state}>{(data) => <>
+  return <><PageHeading title="Dashboard" description="Current customer cashback operations." /><TelegramUserMetrics/><AsyncState state={state}>{(data) => <>
     <MetricGrid className="seven">
       <MetricCard label="Total Customers" value={String(data.customers)} detail="Live read-only metric" tone="blue" icon="users" />
       <MetricCard label={DASHBOARD_PARENT_CLAIMS_LABEL} value={String(data.parentOrders)} detail="Live read-only metric" tone="blue" icon="orders" />
@@ -488,8 +490,8 @@ function FundingDetailPage(){
   </>
 }
 
-interface UserRow{id:number;customer:string;username?:string|null;joinedAt:string;orderCount:number;withdrawalCount:number;pendingUsd:string;waitingFundingUsd:string;availableUsd:string;reservedUsd?:string;paidUsd?:string}
-function UsersPage(){
+interface UserRow{id:number;customer:string;username?:string|null;email:string|null;status:'active'|'closed';telegramLinked:boolean;joinedAt:string;orderCount:number;withdrawalCount:number;pendingUsd:string;waitingFundingUsd:string;availableUsd:string;reservedUsd?:string;paidUsd?:string}
+function UsersPage({canViewEmail}:{canViewEmail:boolean}){
   const [params,setParams]=useSearchParams()
   const urlSearch=params.get('search')??''
   const [search,setSearch]=useState(urlSearch)
@@ -497,25 +499,28 @@ function UsersPage(){
   useEffect(()=>{if(debouncedSearch.trim()!==urlSearch)setParams(updateListQuery(params,'search',debouncedSearch))},[debouncedSearch,params,setParams,urlSearch])
   useEffect(()=>setSearch(urlSearch),[urlSearch])
   const state=useApi<PageResult<UserRow>>(buildAdminListPath('/api/admin/users',params,['search']))
+  const telegram=useApi<{linkedCustomers:number;activeLinkedCustomers:number;closedLinkedCustomers:number}>('/api/admin/users/telegram-metrics')
   return <>
-    <PageHeading title="Users" description="Masked customer accounts and USD cashback balances."/>
-    <div className="toolbar"><input value={search} onChange={(event)=>setSearch(event.target.value)} placeholder="Customer ID, Telegram ID/username, or order ID"/></div>
+    <PageHeading title="Users" description="Customer accounts and USD cashback balances. Verified Google emails appear after the customer next signs in."/>
+    {telegram.data&&<section className="status-panel block"><h2>Telegram users</h2><p>{telegram.data.linkedCustomers} linked customers · {telegram.data.activeLinkedCustomers} active · {telegram.data.closedLinkedCustomers} closed</p></section>}
+    <div className="toolbar"><input value={search} onChange={(event)=>setSearch(event.target.value)} placeholder={canViewEmail?'Customer ID, email, Telegram ID/username, or order ID':'Customer ID, Telegram ID/username, or order ID'}/></div>
     <AsyncState state={state}>{(data)=>data.items.length===0?<Empty/>:<>
-      <DataTable heads={['Customer','Joined','Parent claims','Pending (USD)','Waiting (USD)','Available (USD)','Withdrawals']}>
-        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/users/${row.id}`}>{row.customer}<span className="cell-note">{row.username??'No username stored'}</span></Link></td><td>{formatAdminDate(row.joinedAt)}</td><td>{row.orderCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td><td>{usd(row.availableUsd)}</td><td>{row.withdrawalCount}</td></tr>)}
+      <DataTable heads={['Customer',...(canViewEmail?['Email']:[]),'Status','Telegram','Joined','Parent claims','Pending (USD)','Waiting (USD)','Available (USD)','Withdrawals']}>
+        {data.items.map((row)=><tr key={row.id}><td className="primary"><Link className="table-link" to={`/users/${row.id}`}>#{row.id} · {row.customer}<span className="cell-note">{row.username??'No username stored'}</span></Link></td>{canViewEmail&&<td>{row.email??'Not yet recorded'}</td>}<td>{row.status}</td><td>{row.telegramLinked?'Linked':'Not linked'}</td><td>{formatAdminDate(row.joinedAt)}</td><td>{row.orderCount}</td><td>{usd(row.pendingUsd)}</td><td>{usd(row.waitingFundingUsd)}</td><td>{usd(row.availableUsd)}</td><td>{row.withdrawalCount}</td></tr>)}
       </DataTable>
       <Pager {...data} setPage={(next)=>setParams(updateListQuery(params,'page',String(next)))}/>
     </>}</AsyncState>
   </>
 }
 interface CustomerOverview{
-  id:number;customer:string;username:string|null;joinedAt:string;orderCount:number;providerOrderCount:number;cashbackCount:number;withdrawalCount:number;
+  id:number;customer:string;username:string|null;email:string|null;status:'active'|'closed';telegramLinked:boolean;joinedAt:string;orderCount:number;providerOrderCount:number;cashbackCount:number;withdrawalCount:number;
   notificationCount:number;notificationPendingCount:number;notificationSendingCount:number;notificationSentCount:number;failedNotificationCount:number;activeConflictCount:number;
   balances:Array<{currency:string;state:string;itemCount:number;amount:string}>;
   warnings:Array<{message:string;itemCount:number}>
 }
-function UserDetailPage(){
+function UserDetailPage({canViewEmail,canDelete}:{canViewEmail:boolean;canDelete:boolean}){
   const {id=''}=useParams()
+  const [closedLocally,setClosedLocally]=useState(false)
   const [params,setParams]=useSearchParams()
   const section=params.get('section')??'orders'
   const page=params.get('page')??'1'
@@ -548,8 +553,11 @@ function UserDetailPage(){
     section==='reconciliation'?`/financial-reconciliation/${String(row.id??'')}`:null
   return <>
     <Breadcrumb to="/users" label="Back to Users"/>
-    <PageHeading title="Customer support" description="Read-only lifecycle view. Customer funds and statuses cannot be edited here."/>
+    <PageHeading title="Customer support" description="Customer lifecycle and financial records are read-only here. Owners may close an eligible account."/>
     <AsyncState state={state}>{(data)=><>
+      <section className="detail-grid"><div><span>Account status</span><strong>{closedLocally?'closed':data.status}</strong></div>{canViewEmail&&<div><span>Verified Google email</span><strong>{closedLocally?'Removed on closure':data.email??'Not yet recorded'}</strong></div>}<div><span>Telegram</span><strong>{data.telegramLinked?'Linked':'Not linked'}</strong></div></section>
+      {canDelete&&data.status==='active'&&!closedLocally&&<CustomerClosureAction id={data.id} onClosed={()=>setClosedLocally(true)}/>}
+      {closedLocally&&<p className="notice" role="status">Customer account closed successfully. Historical financial records were preserved.</p>}
       <section className="detail-grid"><div><span>Customer reference</span><strong>#{data.id} · {data.customer}</strong></div><div><span>Username</span><strong>{data.username??'Unavailable'}</strong></div><div><span>Account created</span><strong>{formatAdminDate(data.joinedAt)}</strong></div><div><span>Orders / provider records</span><strong>{data.orderCount} / {data.providerOrderCount}</strong></div><div><span>Cashback items</span><strong>{data.cashbackCount}</strong></div><div><span>Withdrawals</span><strong>{data.withdrawalCount}</strong></div><div><span>Notifications · pending/sending/sent/failed</span><strong>{data.notificationPendingCount}/{data.notificationSendingCount}/{data.notificationSentCount}/{data.failedNotificationCount} · {data.notificationCount} total</strong></div><div><span>Active financial conflicts</span><strong>{data.activeConflictCount}</strong></div></section>
       <section className="status-panel block customer-balance"><h2>Derived cashback balances</h2><p>Exact database totals by source currency; no currency conversion.</p>{data.balances.length===0?<InlineEmpty text="No cashback items."/>:<div className="detail-grid">{data.balances.map((balance)=><div key={`${balance.currency}:${balance.state}`}><span>{balance.currency} · {balance.state.replaceAll('_',' ')} · {balance.itemCount} items</span><strong>{balance.amount} {balance.currency}</strong></div>)}</div>}</section>
       {data.warnings.length>0&&<section className="notice error customer-warnings"><strong>Consistency warnings · advisory</strong>{data.warnings.map((warning)=><span key={warning.message}>{warning.message} ({warning.itemCount})</span>)}</section>}
@@ -774,7 +782,7 @@ export function AdminApp(){
       <Route path="/home-promotions/:campaignId/preview/deals" element={identity.loading?<LoadingState/>:canManagePromotions&&identity.data?.roles.includes('owner')?<HomePromotionPreviewPage deals/>:<NotFoundPage/>}/>
       <Route path="/home-promotions/:campaignId/preview" element={identity.loading?<LoadingState/>:canManagePromotions&&identity.data?.roles.includes('owner')?<HomePromotionPreviewPage/>:<NotFoundPage/>}/>
       <Route path="/home-promotions" element={identity.loading?<LoadingState/>:canManagePromotions?<HomePromotionsPage/>:<NotFoundPage/>}/>
-      <Route path="/operations" element={<OperationsPage/>}/><Route path="/exceptions" element={<ExceptionsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage/>}/><Route path="/users/:id" element={<UserDetailPage/>}/><Route path="/team" element={<TeamRolesPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/treasury" element={<TreasuryPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/>
+      <Route path="/operations" element={<OperationsPage/>}/><Route path="/exceptions" element={<ExceptionsPage/>}/><Route path="/orders" element={<OrdersPage/>}/><Route path="/orders/:orderId" element={<OrderDetailPage/>}/><Route path="/financial-reconciliation" element={<FinancialReconciliationPage/>}/><Route path="/financial-reconciliation/:id" element={<FinancialReconciliationDetailPage/>}/><Route path="/withdrawals" element={<WithdrawalsPage/>}/><Route path="/withdrawals/:id" element={<WithdrawalDetailPage/>}/><Route path="/funding" element={<FundingPage/>}/><Route path="/funding/:id" element={<FundingDetailPage/>}/><Route path="/users" element={<UsersPage canViewEmail={identity.data?.capabilities.includes('customer_pii_view')===true}/>}/><Route path="/users/:id" element={<UserDetailPage canViewEmail={identity.data?.capabilities.includes('customer_pii_view')===true} canDelete={identity.data?.capabilities.includes('customer_delete')===true}/>}/><Route path="/team" element={<TeamRolesPage/>}/><Route path="/support" element={<SupportInboxPage/>}/><Route path="/support/:reference" element={<SupportConversationPage/>}/><Route path="/notifications" element={<NotificationsPage/>}/><Route path="/notifications/:id" element={<NotificationDetailPage/>}/><Route path="/analytics" element={<AnalyticsPage/>}/><Route path="/treasury" element={<TreasuryPage/>}/><Route path="/settings" element={<SettingsPage/>}/><Route path="*" element={<NotFoundPage/>}/>
     </Routes></main>
   </div>
 }

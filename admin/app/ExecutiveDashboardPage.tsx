@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { adminGet } from './api'
 import { formatAdminAmount, formatAdminDate } from './presentation'
+import { TelegramUserMetrics } from './TelegramUserMetrics'
 
 type Status = 'available' | 'unavailable' | 'unauthorized' | 'temporarily_unavailable' | 'not_implemented_yet'
 type Section<T> = { status: Status; readAt: string; data?: T }
@@ -162,7 +163,7 @@ export function ExecutiveDashboardPage() {
   }, [preset, currency, refresh, requestKey])
   const updateQuery = (key: string, value: string) => { const next = new URLSearchParams(params); next.set(key, value); if (key === 'preset') next.delete('currency'); setParams(next) }
   const loading = state.loading || state.key !== requestKey
-  return <div className="executive-dashboard"><header className="executive-header"><div><h1>Dashboard</h1><p>Business performance, customer progress, liabilities and operational issues.</p></div><div className="executive-controls"><label>Period<select aria-label="Dashboard period" value={preset} onChange={event => updateQuery('preset', event.target.value)}>{EXECUTIVE_PRESET_OPTIONS.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label><button type="button" onClick={() => setRefresh(value => value + 1)} disabled={loading}>Retry / refresh</button></div></header>
+  return <div className="executive-dashboard"><header className="executive-header"><div><h1>Dashboard</h1><p>Business performance, customer progress, liabilities and operational issues.</p></div><div className="executive-controls"><label>Period<select aria-label="Dashboard period" value={preset} onChange={event => updateQuery('preset', event.target.value)}>{EXECUTIVE_PRESET_OPTIONS.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select></label><button type="button" onClick={() => setRefresh(value => value + 1)} disabled={loading}>Retry / refresh</button></div></header><TelegramUserMetrics/>
     {loading ? <div className="executive-loading" role="status" aria-live="polite">Loading executive dashboard…</div> : state.error ? <div className="executive-unavailable" role="alert">{state.error} <button type="button" onClick={() => setRefresh(value => value + 1)}>Retry</button></div> : state.data && <><p className="executive-asof">As of {formatAdminDate(state.data.generatedAt)} · UTC period {state.data.period.start.slice(0, 10)} to {state.data.period.end.slice(0, 10)} (end exclusive)</p><ExecutiveDashboardView data={state.data} currency={currency} onCurrencyChange={value => updateQuery('currency', value)}/></>}
   </div>
 }

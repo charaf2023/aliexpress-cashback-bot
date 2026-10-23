@@ -190,15 +190,23 @@ export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEn
     const google = await d.verifyToken({ idToken, clientId: config.clientId,
       expectedNonceHash: flow.nonceHash, flowCreatedAt: flow.createdAt, now })
     const identity = { provider: 'google' as const, subject: google.subject }
+    const recordVerifiedEmail = async () => {
+      if (google.emailVerified && google.email) {
+        try { await d.identityStore.recordVerifiedGoogleEmail?.(google.subject, google.email) }
+        catch { console.warn('Verified Google email recording failed.', { error_category: 'identity_email_storage' }) }
+      }
+    }
     let userId: number | null
     if (flow.purpose === 'link_session') {
       if (!(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) return featureTemporarilyUnavailableResponse()
       if (!flow.targetUserId) throw new Error('Missing link target.')
       await d.identityStore.attachIdentity(flow.targetUserId, identity); userId = flow.targetUserId
+      await recordVerifiedEmail()
     } else if (flow.purpose === 'link_pending') {
       if (!(await checkFeatureControl('IDENTITY_LINKING', env, 'identity_linking')).enabled) return featureTemporarilyUnavailableResponse()
       if (!flow.pendingIdentityId) throw new Error('Missing pending identity.')
       userId = (await d.identityStore.linkPendingToVerified(flow.pendingIdentityId, identity)).user_id
+      await recordVerifiedEmail()
       try {
         await bindPendingTelegramAcquisitionByIdentity(userId, flow.pendingIdentityId, env)
       } catch {
@@ -213,6 +221,7 @@ export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEn
           locale: normalizeCustomerLocale(new URL(flow.returnPath, config.webOrigin).searchParams.get('locale')),
           returnPath: flow.returnPath, createdAt: now,
           expiresAt: new Date(now.getTime() + PENDING_IDENTITY_SECONDS * 1000) })
+        await recordVerifiedEmail()
         const headers = new Headers({ location: `${config.webOrigin}/auth/identity/decision`,
           'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
         headers.append('set-cookie', clearHostCookie(GOOGLE_FLOW_COOKIE, true, 'Lax'))
@@ -220,6 +229,7 @@ export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEn
         headers.append('set-cookie', hostCookie(PENDING_IDENTITY_CSRF_COOKIE, pendingCsrf, PENDING_IDENTITY_SECONDS, false, 'Strict'))
         return new Response(null, { status: 303, headers })
       }
+      await recordVerifiedEmail()
     }
     const response = await issueCustomerSessionRedirect({ request, userId, returnPath: flow.returnPath,
       webOrigin: config.webOrigin, store: d.authStore, now, randomToken: d.randomToken, acquisitionEnv: env })

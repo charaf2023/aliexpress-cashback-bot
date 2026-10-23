@@ -478,10 +478,19 @@ async function claimSupportDeliveries(env: DatabaseEnv, limit: number): Promise<
       set status = 'manual_review', locked_at = null, last_error_category = 'stale_sending'
       where status = 'sending' and locked_at < now() - interval '10 minutes'
       returning id
+    ), closed_customer as (
+      update public.support_delivery_outbox o
+      set status = 'failed', locked_at = null, last_error_category = 'customer_account_closed'
+      from public.support_tickets t join public.users u on u.id = t.user_id
+      where o.ticket_id = t.id and u.account_closed_at is not null
+        and o.delivery_type in ('staff_to_customer','closed_to_customer') and o.status = 'pending'
+      returning o.id
     ), candidates as (
       select o.id from public.support_delivery_outbox o
       join public.support_tickets t on t.id = o.ticket_id
+      join public.users u on u.id = t.user_id
       where o.status = 'pending' and o.available_at <= now()
+        and (o.delivery_type not in ('staff_to_customer','closed_to_customer') or u.account_closed_at is null)
         and (o.delivery_type = 'create_topic' or t.topic_state = 'ready')
       order by o.id
       limit ${Math.min(Math.max(limit, 1), 25)}

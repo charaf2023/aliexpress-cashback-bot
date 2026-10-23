@@ -1,4 +1,4 @@
-import { eq, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql } from 'drizzle-orm'
 import { createDatabase, type DatabaseEnv } from '../db/client'
 import {
   customerNotificationOutbox,
@@ -35,7 +35,8 @@ export async function enqueueNotificationForTelegramUser(
   env: DatabaseEnv,
 ): Promise<boolean> {
   const db = createDatabase(env)
-  const [user] = await db.select({ id: users.id }).from(users).where(eq(users.telegramUserId, telegramUserId)).limit(1)
+  const [user] = await db.select({ id: users.id }).from(users)
+    .where(and(eq(users.telegramUserId, telegramUserId), isNull(users.accountClosedAt))).limit(1)
   return user ? enqueueCustomerNotification({ ...input, userId: user.id }, env) : false
 }
 
@@ -49,11 +50,12 @@ export async function deliverCustomerNotifications(
     with inapplicable as (
       update customer_notification_outbox n
       set status='not_applicable',locked_at=null,last_error=null
-      from users u where u.id=n.user_id and u.telegram_user_id is null
+      from users u where u.id=n.user_id and (u.telegram_user_id is null or u.account_closed_at is not null)
         and n.status in ('pending','sending') returning n.id
     ), candidates as (
       select n.id from customer_notification_outbox n join users u on u.id=n.user_id
-      where u.telegram_user_id is not null and ((n.status = 'pending' and n.available_at <= now())
+      where u.telegram_user_id is not null and u.account_closed_at is null
+        and ((n.status = 'pending' and n.available_at <= now())
          or (n.status = 'sending' and n.locked_at < now() - interval '10 minutes'))
       order by id
       limit ${Math.min(Math.max(limit, 1), 25)}

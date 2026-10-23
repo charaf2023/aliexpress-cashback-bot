@@ -32,6 +32,7 @@ import { changeFeatureControl, listFeatureControls, parseFeatureControlChange } 
 import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminSupportTickets, parseSupportInbox, parseSupportReply, parseSupportStateAction } from './server/support'
 import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketViewed}from'./server/read-state'
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
+import { closeCustomerAccount, parseCustomerClosure } from './server/customer-closure'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
 import { deleteDraftHomePromotion, importAliExpressPromotionProducts, listHomePromotions, parsePromotionCampaignInput, readHomePromotionPreview, saveHomePromotion, setHomePromotionPublished } from './server/home-promotions'
 import { parseFeaturedPromoInput, parseFeaturedPromoItems, type FeaturedPromoDiscoveryOutcome, type FeaturedPromoFetchResult, type FeaturedPromoInput } from '../src/aliexpress/featured-promo'
@@ -68,7 +69,7 @@ import {
   ADMIN_ORDER_STATUSES, ADMIN_WITHDRAWAL_STATUSES,
   getDashboardMetrics, getFundingDetail, getOrderDetail, getReadOnlySettings,
   getUserDetail, getWithdrawalDetail, listFunding, listNotifications,
-  listOrders, listUsers, listWithdrawals, listWithdrawalPaymentMethods, listFundingCandidates,
+  listOrders, listUsers, getTelegramCustomerMetrics, listWithdrawals, listWithdrawalPaymentMethods, listFundingCandidates,
   CUSTOMER_SUPPORT_SECTIONS, listCustomerSupportSection,
   type AdminReadEnv, type PageInput,
 } from './server/read-service'
@@ -1573,16 +1574,41 @@ export function createAdminApp(
     if(!isKnownAdminReader(actor)) return c.json({error:'forbidden'},403)
     const input = parsePageInput(new URL(c.req.url), { allowSearch: true })
     if (!input) return c.json({ error: 'invalid_request' }, 400)
-    try { return c.json(await listUsers(input, c.env)) }
+    try { return c.json(await listUsers(input, c.env, hasCapability(actor, 'customer_pii_view'))) }
     catch { console.error('Admin users read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.get('/api/admin/users/telegram-metrics', async (c) => {
+    if (!isKnownAdminReader(c.get('actionActor'))) return c.json({error:'forbidden'},403)
+    try { return c.json(await getTelegramCustomerMetrics(c.env)) }
+    catch { return c.json({error:'unavailable'},503) }
   })
   app.get('/api/admin/users/:id', async (c) => {
     const actor=c.get('actionActor')
     if(!isKnownAdminReader(actor)) return c.json({error:'forbidden'},403)
     const id = positiveId(c.req.param('id'))
     if (!id) return c.json({ error: 'invalid_request' }, 400)
-    try { const detail = await getUserDetail(id, c.env); return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404) }
+    try { const detail = await getUserDetail(id, c.env, hasCapability(actor, 'customer_pii_view')); return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404) }
     catch { console.error('Admin user detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.post('/api/admin/actions/users/:id/close', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'customer_delete') || !actor.roles.includes('owner')) return c.json({error:'forbidden'},403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({error:http.error},403)
+    const id = positiveId(c.req.param('id'))
+    if (!id) return c.json({error:'invalid_request'},400)
+    const bounded = await readBoundedBody(c.req.raw, 2048).catch(() => null)
+    if (!bounded) return c.json({error:'invalid_request'},400)
+    if (!bounded.ok) return c.json({error:'payload_too_large'},413)
+    const parsed = parseCustomerClosure(parseJsonObject(bounded.bytes))
+    if (!parsed) return c.json({error:'invalid_customer_closure'},422)
+    try {
+      const result = await closeCustomerAccount(id, parsed,
+        {subject:actor.subject,email:actor.email,role:'owner',requestId:crypto.randomUUID()},c.env)
+      if (result==='not_found') return c.json({error:result},404)
+      if (result!=='closed') return c.json({error:result},409)
+      return c.json({status:'closed',financialHistoryPreserved:true})
+    } catch { console.error('Customer closure failed.', {error_category:'customer_closure_unavailable'}); return c.json({error:'unavailable'},503) }
   })
   app.get('/api/admin/users/:id/:section', async (c) => {
     const actor=c.get('actionActor')

@@ -32,6 +32,7 @@ export interface CustomerIdentityStore {
   startPendingLink(tokenHash: string, expectedProvider: IdentityProvider): Promise<PendingIdentityRecord | null>
   createPendingCustomer(tokenHash: string, expectedProvider: IdentityProvider): Promise<UserResult>
   linkPendingToVerified(pendingId: PendingIdentityId, identity: VerifiedProviderIdentity): Promise<UserResult>
+  recordVerifiedGoogleEmail?(subject: string, email: string): Promise<void>
 }
 
 export function pendingIdentityId(value: unknown): PendingIdentityId {
@@ -48,6 +49,9 @@ export function createCustomerIdentityStore(env: DatabaseEnv): CustomerIdentityS
     identity.provider, identity.subject, identity.providerUserId ?? null, identity.username ?? null,
   ] as const
   return {
+    async recordVerifiedGoogleEmail(subject, email) {
+      await db.execute(sql`select cashly_identity_api.record_verified_google_email(${subject},${email})`)
+    },
     async resolveIdentity(identity) {
       const [provider, subject, providerUserId] = args(identity)
       const result = await db.execute<{ user_id: number | null }>(sql`
