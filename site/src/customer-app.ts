@@ -1,7 +1,7 @@
 import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
 import { customerRequests } from './customer-requests'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
-import { trackMetaPageView } from './meta-pixel'
+import { trackMetaCompleteRegistration, trackMetaPageView } from './meta-pixel'
 import { renderPromotionHeroHome, renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
@@ -456,6 +456,24 @@ export function renderIdentityDecision(locale: PublicLocale, conflict = false, p
   return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="identity-decision-shell customer-neon-card"><img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly"><p class="customer-eyebrow">Cashly · Google + Telegram</p><h1>${appText(locale, reverse ? 'reverseIdentityQuestion' : 'identityQuestion')}</h1><div class="identity-choice-grid"><article class="identity-choice identity-choice--existing"><div class="identity-choice-icon">${icon(reverse ? 'google' : 'telegram')}</div><h2>${appText(locale, reverse ? 'reverseIdentityExistingTitle' : 'identityExistingTitle')}</h2><p>${appText(locale, reverse ? 'reverseIdentityExistingBody' : 'identityExistingBody')}</p><button class="customer-button customer-button--primary" type="button" data-identity-action="link_existing">${appText(locale, reverse ? 'reverseIdentityExistingAction' : 'identityExistingAction')}</button></article><article class="identity-choice identity-choice--new"><div class="identity-choice-icon">${icon(reverse ? 'telegram' : 'google')}</div><h2>${appText(locale, reverse ? 'reverseIdentityNewTitle' : 'identityNewTitle')}</h2><button class="customer-button customer-button--orange" type="button" data-identity-action="create_new">${appText(locale, reverse ? 'reverseIdentityNewAction' : 'identityNewAction')}</button><p class="identity-warning">${appText(locale, reverse ? 'reverseIdentityNewWarning' : 'identityNewWarning')}</p></article></div><div data-identity-result role="status" aria-live="polite"></div></section></main>`
 }
 
+export async function navigateAfterIdentityDecision(
+  response: Pick<Response, 'ok'>,
+  data: { location?: unknown; accountCreated?: unknown } | null,
+  origin: string,
+  navigate: (location: string) => void,
+  onNewAccount: () => Promise<void>,
+): Promise<boolean> {
+  if (!response.ok || typeof data?.location !== 'string') return false
+  let destination: URL
+  try { destination = new URL(data.location, origin) } catch { return false }
+  if (destination.origin !== origin) return false
+  if (data.accountCreated === true) {
+    try { await onNewAccount() } catch { /* Analytics must never block a completed registration. */ }
+  }
+  navigate(destination.href)
+  return true
+}
+
 export async function initializeIdentityDecision(root: HTMLElement): Promise<void> {
   customerRequests.clear()
   const query = new URLSearchParams(location.search)
@@ -481,8 +499,8 @@ export async function initializeIdentityDecision(root: HTMLElement): Promise<voi
       headers: { 'content-type': 'application/json', 'x-csrf-token': csrf },
       body: JSON.stringify({ action: button.dataset.identityAction }) })
     if (response.redirected) { location.assign(response.url); return }
-    const data = await response.json().catch(() => null) as { location?: string } | null
-    if (response.ok && data?.location) { location.assign(data.location); return }
+    const data = await response.json().catch(() => null) as { location?: unknown; accountCreated?: unknown } | null
+    if (await navigateAfterIdentityDecision(response, data, location.origin, (target) => location.assign(target), trackMetaCompleteRegistration)) return
     const result = root.querySelector<HTMLElement>('[data-identity-result]')
     if (result) result.textContent = response.status === 429
       ? appText(locale, 'rateLimited')

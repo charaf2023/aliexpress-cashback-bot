@@ -200,9 +200,51 @@ describe('Google auth and identity decision HTTP',()=>{
     tokens=['t'.repeat(43),'c'.repeat(43)]
     const response=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/decision`,{method:'POST',headers:{origin,
       'content-type':'application/json','x-csrf-token':pendingCsrf,cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`},body:JSON.stringify({action:'create_new'})}),env,deps)
-    expect(response.status).toBe(303);expect(identity.created).toBe(1)
-    expect(response.headers.get('location')).toBe(`${origin}/auth/onboarding/country`)
+    expect(response.status).toBe(200);expect(identity.created).toBe(1)
+    expect(await response.json()).toEqual({location:`${origin}/auth/onboarding/country`,accountCreated:true})
+    expect(response.headers.get('location')).toBeNull()
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+    const cookies = response.headers.getSetCookie().join('\n')
+    expect(cookies).toContain(customerAuthCookieNames.session)
+    expect(cookies).toContain(customerAuthCookieNames.csrf)
     expect([...auth.sessions.values()][0]?.userId).toBe(91)
+    const replay = await postPendingIdentityDecision(new Request(`${origin}/auth/identity/decision`, { method:'POST',
+      headers:{origin,'content-type':'application/json','x-csrf-token':pendingCsrf,
+        cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`},
+      body:JSON.stringify({action:'create_new'}) }), env, deps)
+    expect(replay.status).toBe(403)
+    expect(identity.created).toBe(1)
+  })
+
+  it('never labels an existing identity login or relogin as a new registration',async()=>{
+    identity.known=7
+    await start()
+    const first=await callback()
+    expect(first.status).toBe(303)
+    expect(first.headers.get('location')).toBe(`${origin}/app`)
+    // Revoke the prior session, as logout does, then authenticate again.
+    const previousSessionHash=[...auth.sessions.keys()][0]!
+    await auth.revokeSession(previousSessionHash)
+    tokens=[state,verifier,nonce,'t'.repeat(43),'c'.repeat(43)]
+    await start()
+    const second=await callback()
+    expect(second.status).toBe(303)
+    expect(second.headers.get('location')).toBe(`${origin}/app`)
+    expect(identity.created).toBe(0)
+  })
+
+  it('does not return a registration marker when account creation fails',async()=>{
+    await start(); await callback()
+    vi.spyOn(identity,'createPendingCustomer').mockRejectedValueOnce(new Error('storage unavailable'))
+    const response=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/decision`,{
+      method:'POST',headers:{origin,'content-type':'application/json','x-csrf-token':pendingCsrf,
+        cookie:`${googleAuthCookieNames.pending}=${pending}; ${googleAuthCookieNames.pendingCsrf}=${pendingCsrf}`},
+      body:JSON.stringify({action:'create_new'})}),env,deps)
+    expect(response.status).toBe(409)
+    expect(await response.json()).toEqual({error:'identity_conflict'})
+    expect(auth.sessions.size).toBe(0)
+    expect(identity.created).toBe(0)
   })
 
   it('caps decision bodies and rate-limits before consuming pending identity state',async()=>{
@@ -237,8 +279,8 @@ describe('Google auth and identity decision HTTP',()=>{
     expect(identity.created).toBe(0)
     const create=await postPendingIdentityDecision(new Request(`${origin}/auth/identity/telegram-decision`,{
       method:'POST',headers,body:JSON.stringify({action:'create_new'})}),env,deps)
-    expect(create.status).toBe(303)
-    expect(create.headers.get('location')).toBe(`${origin}/auth/onboarding/country`)
+    expect(create.status).toBe(200)
+    expect(await create.json()).toEqual({location:`${origin}/auth/onboarding/country`,accountCreated:true})
     expect(identity.createdProvider).toBe('telegram')
   })
 

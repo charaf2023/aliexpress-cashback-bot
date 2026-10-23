@@ -14,6 +14,7 @@ const safePaths = new Set<string>([
   '/app/support', '/app/account',
 ])
 const initializedWindows = new WeakSet<Window>()
+const registrationTasks = new WeakMap<Window, Promise<void>>()
 
 function safePageUrl(href: string): string | null {
   let url: URL
@@ -28,6 +29,44 @@ function safePageUrl(href: string): string | null {
   return url.href
 }
 
+function safeRegistrationUrl(url: URL): boolean {
+  return /^\/auth\/identity\/(?:telegram-)?decision\/?$/.test(url.pathname) && !url.search && !url.hash
+}
+
+function safeReferrer(pixelWindow: PixelWindow, pixelDocument: Document, allowDecisionPage = false): boolean {
+  if (!pixelDocument.referrer) return true
+  try {
+    const referrer = new URL(pixelDocument.referrer)
+    return referrer.origin !== pixelWindow.location.origin || !!safePageUrl(referrer.href)
+      || (allowDecisionPage && safeRegistrationUrl(referrer))
+  } catch { return false }
+}
+
+function initializeMetaPixel(pixelWindow: PixelWindow, pixelDocument: Document): HTMLScriptElement | null {
+  if (initializedWindows.has(pixelWindow)) return null
+  let script: HTMLScriptElement | null = null
+  if (!pixelWindow.fbq) {
+    const pixel: PixelFunction = ((...args: PixelCall) => {
+      if (pixel.callMethod) pixel.callMethod(...args)
+      else pixel.queue!.push(args)
+    }) as PixelFunction
+    pixel.queue = []
+    pixel.loaded = true
+    pixel.version = '2.0'
+    pixelWindow.fbq = pixel
+    pixelWindow._fbq = pixel
+    script = pixelDocument.createElement('script')
+    script.async = true
+    script.src = 'https://connect.facebook.net/en_US/fbevents.js'
+    pixelDocument.head.appendChild(script)
+  }
+  // Disable automatic event configuration: Stage 0.2 emits only explicit events.
+  pixelWindow.fbq('set', 'autoConfig', false, META_PIXEL_ID)
+  pixelWindow.fbq('init', META_PIXEL_ID)
+  initializedWindows.add(pixelWindow)
+  return script
+}
+
 export function createMetaPageViewTracker(pixelWindow: PixelWindow, pixelDocument: Document, enabled: boolean): () => void {
   let lastPageUrl: string | null = null
   return () => {
@@ -35,41 +74,53 @@ export function createMetaPageViewTracker(pixelWindow: PixelWindow, pixelDocumen
     const pageUrl = safePageUrl(pixelWindow.location.href)
     if (!pageUrl || pageUrl === lastPageUrl) return
     // A same-origin document referrer may contain a private route or query.
-    if (pixelDocument.referrer) {
-      try {
-        const referrer = new URL(pixelDocument.referrer)
-        if (referrer.origin === pixelWindow.location.origin && !safePageUrl(referrer.href)) return
-      } catch { return }
-    }
-    if (!initializedWindows.has(pixelWindow)) {
-      if (!pixelWindow.fbq) {
-        const pixel: PixelFunction = ((...args: PixelCall) => {
-          if (pixel.callMethod) pixel.callMethod(...args)
-          else pixel.queue!.push(args)
-        }) as PixelFunction
-        pixel.queue = []
-        pixel.loaded = true
-        pixel.version = '2.0'
-        pixelWindow.fbq = pixel
-        pixelWindow._fbq = pixel
-        const script = pixelDocument.createElement('script')
-        script.async = true
-        script.src = 'https://connect.facebook.net/en_US/fbevents.js'
-        pixelDocument.head.appendChild(script)
-      }
-      // Disable automatic event configuration: Stage 0.1 emits PageView only.
-      pixelWindow.fbq('set', 'autoConfig', false, META_PIXEL_ID)
-      pixelWindow.fbq('init', META_PIXEL_ID)
-      initializedWindows.add(pixelWindow)
-    }
+    if (!safeReferrer(pixelWindow, pixelDocument)) return
+    initializeMetaPixel(pixelWindow, pixelDocument)
     pixelWindow.fbq!('track', 'PageView')
     lastPageUrl = pageUrl
   }
 }
 
+export function createMetaRegistrationTracker(pixelWindow: PixelWindow, pixelDocument: Document, enabled: boolean): () => Promise<void> {
+  return () => {
+    if (!enabled) return Promise.resolve()
+    const existing = registrationTasks.get(pixelWindow)
+    if (existing) return existing
+    const url = new URL(pixelWindow.location.href)
+    // The event is called only after the server's successful create_new result.
+    // Keep auth callback URLs and any query/fragment data out of Meta requests.
+    if (!safeRegistrationUrl(url) || !safeReferrer(pixelWindow, pixelDocument, true)) return Promise.resolve()
+    const task = (async () => {
+      const script = initializeMetaPixel(pixelWindow, pixelDocument)
+      if (script) {
+        // OAuth changes documents. Give a cold Pixel script a bounded chance to
+        // load before tracking; blocked Meta requests must not stall signup.
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1200)
+          const done = () => { clearTimeout(timer); resolve() }
+          script.addEventListener('load', done, { once: true })
+          script.addEventListener('error', done, { once: true })
+        })
+      }
+      pixelWindow.fbq!('track', 'CompleteRegistration')
+      // Let the browser initiate the pixel request before leaving this document.
+      await new Promise<void>((resolve) => { setTimeout(resolve, 150) })
+    })()
+    registrationTasks.set(pixelWindow, task)
+    return task
+  }
+}
+
 let websiteTracker: (() => void) | null = null
+let websiteRegistrationTracker: (() => Promise<void>) | null = null
 export function trackMetaPageView(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
   websiteTracker ??= createMetaPageViewTracker(window as PixelWindow, document, import.meta.env.PROD)
   websiteTracker()
+}
+
+export async function trackMetaCompleteRegistration(): Promise<void> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  websiteRegistrationTracker ??= createMetaRegistrationTracker(window as PixelWindow, document, import.meta.env.PROD)
+  await websiteRegistrationTracker()
 }

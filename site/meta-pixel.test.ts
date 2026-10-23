@@ -1,22 +1,24 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
-import { createMetaPageViewTracker, META_PIXEL_ID } from './src/meta-pixel'
+import { describe, expect, it, vi } from 'vitest'
+import { createMetaPageViewTracker, createMetaRegistrationTracker, META_PIXEL_ID } from './src/meta-pixel'
+import { navigateAfterIdentityDecision } from './src/customer-app'
 
 function harness(initialUrl = 'https://cash-ly.com/', enabled = true) {
   const appended: HTMLScriptElement[] = []
+  const scriptListeners = new Map<string, () => void>()
   const pixelWindow = { location: new URL(initialUrl) } as unknown as Window
   const pixelDocument = {
     referrer: '',
-    createElement: () => ({ async: false, src: '' }),
-    head: { appendChild: (script: HTMLScriptElement) => { appended.push(script) } },
+    createElement: () => ({ async: false, src: '', addEventListener: (name: string, callback: () => void) => { scriptListeners.set(name, callback) } }),
+    head: { appendChild: (script: HTMLScriptElement) => { appended.push(script); queueMicrotask(() => scriptListeners.get('load')?.()) } },
   } as unknown as Document
   const track = createMetaPageViewTracker(pixelWindow, pixelDocument, enabled)
   const calls = () => (pixelWindow as Window & { fbq?: { queue?: unknown[][] } }).fbq?.queue ?? []
   const navigate = (url: string) => { (pixelWindow as unknown as { location: URL }).location = new URL(url) }
-  return { track, calls, navigate, appended, pixelWindow }
+  return { track, calls, navigate, appended, pixelWindow, pixelDocument }
 }
 
-describe('Meta Pixel Stage 0.1', () => {
+describe('Meta Pixel PageView and registration', () => {
   it('initializes the configured Pixel once and emits one initial PageView without a real request', () => {
     const page = harness()
     page.track()
@@ -78,7 +80,94 @@ describe('Meta Pixel Stage 0.1', () => {
     expect(disabled.appended).toHaveLength(0)
   })
 
-  it('is present only in Website, with no Admin bundle entry or custom events', () => {
+  it('emits CompleteRegistration once only after the successful new-account response', async () => {
+    const page = harness('https://cash-ly.com/auth/identity/decision')
+    const registration = createMetaRegistrationTracker(page.pixelWindow, page.pixelDocument, true)
+    const navigate = vi.fn()
+    const onNewAccount = vi.fn(registration)
+    const origin = 'https://cash-ly.com'
+    expect(await navigateAfterIdentityDecision({ ok: true },
+      { location: `${origin}/auth/onboarding/country`, accountCreated: true }, origin, navigate, onNewAccount)).toBe(true)
+    expect(onNewAccount).toHaveBeenCalledOnce()
+    expect(navigate).toHaveBeenCalledWith(`${origin}/auth/onboarding/country`)
+    await registration() // duplicate render/callback in the same document
+    expect(page.calls()).toEqual([
+      ['set', 'autoConfig', false, META_PIXEL_ID],
+      ['init', META_PIXEL_ID],
+      ['track', 'CompleteRegistration'],
+    ])
+    expect(page.appended).toHaveLength(1)
+    // A refreshed document has no successful create_new response to consume.
+    const refresh = harness('https://cash-ly.com/auth/onboarding/country')
+    refresh.track()
+    expect(refresh.calls()).toEqual([])
+  })
+
+  it('does not register on login, linking, failed creation, or untrusted navigation', async () => {
+    const page = harness('https://cash-ly.com/auth/identity/telegram-decision')
+    const registration = createMetaRegistrationTracker(page.pixelWindow, page.pixelDocument, true)
+    const navigate = vi.fn()
+    const origin = 'https://cash-ly.com'
+    for (const [ok, data] of [
+      [true, { location: '/app/' }], // existing identity login/link
+      [false, { location: '/app/', accountCreated: true }], // failed server response
+      [true, null], // abandoned or failed request
+      [true, { location: 'https://attacker.invalid/', accountCreated: true }],
+    ] as const) await navigateAfterIdentityDecision({ ok }, data, origin, navigate, registration)
+    expect(page.calls()).toEqual([])
+    expect(page.appended).toHaveLength(0)
+    page.navigate('https://cash-ly.com/app/')
+    await registration() // returning signed-in user cannot trigger registration
+    expect(page.calls()).toEqual([])
+  })
+
+  it('does not send an OAuth callback referrer or URL parameters to Meta', async () => {
+    const unsafe = harness('https://cash-ly.com/auth/identity/decision')
+    ;(unsafe.pixelDocument as unknown as { referrer: string }).referrer = 'https://cash-ly.com/auth/google/callback?code=private'
+    await createMetaRegistrationTracker(unsafe.pixelWindow, unsafe.pixelDocument, true)()
+    expect(unsafe.calls()).toEqual([])
+    const query = harness('https://cash-ly.com/auth/identity/decision?email=private@example.com')
+    await createMetaRegistrationTracker(query.pixelWindow, query.pixelDocument, true)()
+    expect(query.calls()).toEqual([])
+    const refreshedDecision = harness('https://cash-ly.com/auth/identity/decision')
+    ;(refreshedDecision.pixelDocument as unknown as { referrer: string }).referrer = 'https://cash-ly.com/auth/identity/decision'
+    await createMetaRegistrationTracker(refreshedDecision.pixelWindow, refreshedDecision.pixelDocument, true)()
+    expect(refreshedDecision.calls().filter((call) => call[0] === 'track')).toEqual([['track', 'CompleteRegistration']])
+  })
+
+  it('suppresses simultaneous duplicate registration tracking attempts', async () => {
+    const page = harness('https://cash-ly.com/auth/identity/decision')
+    const registration = createMetaRegistrationTracker(page.pixelWindow, page.pixelDocument, true)
+    const first = registration()
+    const duplicate = registration()
+    expect(duplicate).toBe(first)
+    await Promise.all([first, duplicate])
+    expect(page.calls().filter((call) => call[0] === 'track')).toEqual([['track', 'CompleteRegistration']])
+    expect(page.calls().filter((call) => call[0] === 'init')).toHaveLength(1)
+  })
+
+  it('never blocks a completed registration when Meta is unavailable', async () => {
+    const navigate = vi.fn()
+    expect(await navigateAfterIdentityDecision({ ok: true },
+      { location: '/auth/onboarding/country', accountCreated: true }, 'https://cash-ly.com',
+      navigate, async () => { throw new Error('Pixel unavailable') })).toBe(true)
+    expect(navigate).toHaveBeenCalledWith('https://cash-ly.com/auth/onboarding/country')
+  })
+
+  it('preserves PageView behavior and does not load a registration Pixel in development', async () => {
+    const page = harness('https://cash-ly.com/')
+    page.track()
+    page.navigate('https://cash-ly.com/app/')
+    page.track()
+    expect(page.calls().filter((call) => call[0] === 'track')).toEqual([
+      ['track', 'PageView'], ['track', 'PageView'],
+    ])
+    const dev = harness('https://cash-ly.com/auth/identity/decision', false)
+    await createMetaRegistrationTracker(dev.pixelWindow, dev.pixelDocument, false)()
+    expect(dev.appended).toHaveLength(0)
+  })
+
+  it('is present only in Website, with no Admin bundle entry or other conversion events', () => {
     const main = readFileSync('site/src/main.ts', 'utf8')
     const customer = readFileSync('site/src/customer-app.ts', 'utf8')
     const pixel = readFileSync('site/src/meta-pixel.ts', 'utf8')
@@ -91,6 +180,7 @@ describe('Meta Pixel Stage 0.1', () => {
     expect(adminHtml).not.toMatch(/meta-pixel|facebook|fbq/)
     expect(headers).toContain("script-src 'self' https://connect.facebook.net;")
     expect(headers).toContain("connect-src 'self' https://www.facebook.com;")
-    expect(pixel).not.toMatch(/CompleteRegistration|Purchase|Lead|CashbackLinkGenerated|CashbackRefAdded/)
+    expect(pixel).toContain("('track', 'CompleteRegistration')")
+    expect(pixel).not.toMatch(/Purchase|Lead|CashbackLinkGenerated|CashbackRefAdded/)
   })
 })

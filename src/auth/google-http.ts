@@ -306,8 +306,16 @@ export async function postPendingIdentityDecision(request: Request, env: GoogleA
   }
   try {
     const created = await d.identityStore.createPendingCustomer(tokenHash, pending.provider)
-    return issueCustomerSessionRedirect({ request, userId: created.user_id, returnPath: '/auth/onboarding/country',
+    const sessionResponse = await issueCustomerSessionRedirect({ request, userId: created.user_id, returnPath: '/auth/onboarding/country',
       webOrigin: origin, store: d.authStore, now: d.now(), randomToken: d.randomToken, acquisitionEnv: env })
+    // This response is consumed by the identity-decision fetch, unlike an OAuth
+    // callback redirect. Only this transaction has proven a new user was made.
+    const headers = new Headers(sessionResponse.headers)
+    const location = headers.get('location')
+    if (!location) throw new Error('New customer session redirect is unavailable.')
+    headers.delete('location')
+    headers.set('content-type', 'application/json; charset=utf-8')
+    return new Response(JSON.stringify({ location, accountCreated: true }), { status: 200, headers })
   } catch {
     console.error('New Google customer creation failed.', { error_category: 'identity_conflict_or_storage' })
     return authJson({ error: 'identity_conflict' }, 409)
