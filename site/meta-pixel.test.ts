@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { createMetaPageViewTracker, createMetaRegistrationTracker, META_PIXEL_ID } from './src/meta-pixel'
+import { createMetaCashlyFunnelTracker, createMetaPageViewTracker, createMetaRegistrationTracker, META_PIXEL_ID } from './src/meta-pixel'
 import { navigateAfterIdentityDecision } from './src/customer-app'
 
 function harness(initialUrl = 'https://cash-ly.com/', enabled = true) {
@@ -167,7 +167,46 @@ describe('Meta Pixel PageView and registration', () => {
     expect(dev.appended).toHaveLength(0)
   })
 
-  it('is present only in Website, with no Admin bundle entry or other conversion events', () => {
+  it('emits only parameter-free funnel events on their safe customer routes, without a second Pixel', () => {
+    const page = harness('https://cash-ly.com/app/shop/')
+    page.track()
+    const funnel = createMetaCashlyFunnelTracker(page.pixelWindow, page.pixelDocument, true)
+    funnel('CashbackLinkGenerated')
+    funnel('CashbackLinkGenerated') // two distinct successful generations may each fire
+    funnel('CashbackRefAdded') // wrong route
+    page.navigate('https://cash-ly.com/app/orders/add/')
+    page.track()
+    funnel('CashbackRefAdded')
+    expect(page.calls()).toEqual([
+      ['set', 'autoConfig', false, META_PIXEL_ID], ['init', META_PIXEL_ID],
+      ['track', 'PageView'],
+      ['trackCustom', 'CashbackLinkGenerated'], ['trackCustom', 'CashbackLinkGenerated'],
+      ['track', 'PageView'], ['trackCustom', 'CashbackRefAdded'],
+    ])
+    expect(page.appended).toHaveLength(1)
+  })
+
+  it('does not emit funnel events from unsafe URLs, private referrers, or development', () => {
+    for (const url of [
+      'https://cash-ly.com/app/shop/?productUrl=private',
+      'https://cash-ly.com/app/orders/add/?orderId=private',
+      'https://cash-ly.com/app/orders/private',
+    ]) {
+      const page = harness(url)
+      const funnel = createMetaCashlyFunnelTracker(page.pixelWindow, page.pixelDocument, true)
+      funnel('CashbackLinkGenerated'); funnel('CashbackRefAdded')
+      expect(page.calls()).toEqual([])
+    }
+    const privateReferrer = harness('https://cash-ly.com/app/orders/add/')
+    ;(privateReferrer.pixelDocument as unknown as { referrer: string }).referrer = 'https://cash-ly.com/app/orders/private'
+    createMetaCashlyFunnelTracker(privateReferrer.pixelWindow, privateReferrer.pixelDocument, true)('CashbackRefAdded')
+    expect(privateReferrer.calls()).toEqual([])
+    const dev = harness('https://cash-ly.com/app/shop/', false)
+    createMetaCashlyFunnelTracker(dev.pixelWindow, dev.pixelDocument, false)('CashbackLinkGenerated')
+    expect(dev.appended).toHaveLength(0)
+  })
+
+  it('is present only in Website, with no Admin bundle entry or misleading conversion events', () => {
     const main = readFileSync('site/src/main.ts', 'utf8')
     const customer = readFileSync('site/src/customer-app.ts', 'utf8')
     const pixel = readFileSync('site/src/meta-pixel.ts', 'utf8')
@@ -181,6 +220,7 @@ describe('Meta Pixel PageView and registration', () => {
     expect(headers).toContain("script-src 'self' https://connect.facebook.net;")
     expect(headers).toContain("connect-src 'self' https://www.facebook.com;")
     expect(pixel).toContain("('track', 'CompleteRegistration')")
-    expect(pixel).not.toMatch(/Purchase|Lead|CashbackLinkGenerated|CashbackRefAdded/)
+    expect(pixel).toContain("'trackCustom', event")
+    expect(pixel).not.toMatch(/Purchase|Lead|CashbackFirstTrackedOrder|InitiateCheckout|AddPaymentInfo|AddToCart/)
   })
 })

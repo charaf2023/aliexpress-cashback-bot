@@ -15,6 +15,7 @@ const safePaths = new Set<string>([
 ])
 const initializedWindows = new WeakSet<Window>()
 const registrationTasks = new WeakMap<Window, Promise<void>>()
+export type MetaCashlyFunnelEvent = 'CashbackLinkGenerated' | 'CashbackRefAdded'
 
 function safePageUrl(href: string): string | null {
   let url: URL
@@ -60,7 +61,7 @@ function initializeMetaPixel(pixelWindow: PixelWindow, pixelDocument: Document):
     script.src = 'https://connect.facebook.net/en_US/fbevents.js'
     pixelDocument.head.appendChild(script)
   }
-  // Disable automatic event configuration: Stage 0.2 emits only explicit events.
+  // Disable automatic event configuration: Cashly emits only explicit events.
   pixelWindow.fbq('set', 'autoConfig', false, META_PIXEL_ID)
   pixelWindow.fbq('init', META_PIXEL_ID)
   initializedWindows.add(pixelWindow)
@@ -111,8 +112,21 @@ export function createMetaRegistrationTracker(pixelWindow: PixelWindow, pixelDoc
   }
 }
 
+export function createMetaCashlyFunnelTracker(pixelWindow: PixelWindow, pixelDocument: Document, enabled: boolean): (event: MetaCashlyFunnelEvent) => void {
+  return (event) => {
+    if (!enabled) return
+    const pageUrl = safePageUrl(pixelWindow.location.href)
+    if (!pageUrl || !safeReferrer(pixelWindow, pixelDocument)) return
+    const path = new URL(pageUrl).pathname.replace(/\/$/, '')
+    if (event === 'CashbackLinkGenerated' ? path !== '/app/shop' : path !== '/app/orders/add') return
+    initializeMetaPixel(pixelWindow, pixelDocument)
+    pixelWindow.fbq!('trackCustom', event)
+  }
+}
+
 let websiteTracker: (() => void) | null = null
 let websiteRegistrationTracker: (() => Promise<void>) | null = null
+let websiteFunnelTracker: ((event: MetaCashlyFunnelEvent) => void) | null = null
 export function trackMetaPageView(): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
   websiteTracker ??= createMetaPageViewTracker(window as PixelWindow, document, import.meta.env.PROD)
@@ -123,4 +137,10 @@ export async function trackMetaCompleteRegistration(): Promise<void> {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
   websiteRegistrationTracker ??= createMetaRegistrationTracker(window as PixelWindow, document, import.meta.env.PROD)
   await websiteRegistrationTracker()
+}
+
+export function trackMetaCashlyFunnelEvent(event: MetaCashlyFunnelEvent): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return
+  websiteFunnelTracker ??= createMetaCashlyFunnelTracker(window as PixelWindow, document, import.meta.env.PROD)
+  websiteFunnelTracker(event)
 }

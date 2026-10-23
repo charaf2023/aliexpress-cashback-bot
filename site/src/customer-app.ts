@@ -1,7 +1,7 @@
 import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
 import { customerRequests } from './customer-requests'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
-import { trackMetaCompleteRegistration, trackMetaPageView } from './meta-pixel'
+import { trackMetaCashlyFunnelEvent, trackMetaCompleteRegistration, trackMetaPageView } from './meta-pixel'
 import { renderPromotionHeroHome, renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
@@ -565,8 +565,10 @@ export async function submitCustomerShopLink(input: {
   productUrl: FormDataEntryValue | null
   locale: PublicLocale
   request?: ShopRequest
+  onGenerated?: () => void
 }): Promise<boolean> {
-  const { form, submit, label, result, feedback, popup, dialog, productUrl, locale, request = postCustomerJson } = input
+  const { form, submit, label, result, feedback, popup, dialog, productUrl, locale, request = postCustomerJson,
+    onGenerated = () => trackMetaCashlyFunnelEvent('CashbackLinkGenerated') } = input
   if (form.dataset.submitting === 'true') return false
   form.dataset.submitting = 'true'
   form.setAttribute('aria-busy', 'true')
@@ -597,6 +599,7 @@ export async function submitCustomerShopLink(input: {
     if (renderedOffers.length > 0) {
       if (typeof document !== 'undefined') document.body.classList.add('customer-dialog-open')
       dialog.focus()
+      try { onGenerated() } catch { /* Analytics cannot block a usable shopping link. */ }
     }
     return true
   } catch {
@@ -608,6 +611,53 @@ export async function submitCustomerShopLink(input: {
     submit.disabled = false
     submit.classList.remove('is-loading')
     label.textContent = appText(locale, 'createOffers')
+  }
+}
+
+export async function submitCustomerOrderReference(input: {
+  form: HTMLFormElement
+  result: HTMLElement | null
+  orderId: FormDataEntryValue | null
+  locale: PublicLocale
+  request?: ShopRequest
+  onCreated?: () => void
+}): Promise<boolean> {
+  const { form, result, orderId, locale, request = postCustomerJson,
+    onCreated = () => trackMetaCashlyFunnelEvent('CashbackRefAdded') } = input
+  if (form.dataset.submitting === 'true') return false
+  form.dataset.submitting = 'true'
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')
+  if (submit) submit.disabled = true
+  try {
+    const response = await request('/api/customer/orders', { orderId })
+    if (!result) return true
+    if (!response.ok) {
+      const data = await response.json().catch(() => null) as { error?: string } | null
+      result.textContent = response.status === 429 ? appText(locale, 'rateLimited')
+        : data?.error === 'feature_temporarily_unavailable' ? featureUnavailableText(locale)
+        : data?.error === 'invalid_order_id' ? appText(locale, 'invalidOrderId')
+        : data?.error === 'already_claimed' ? appText(locale, 'orderClaimConflict')
+          : appText(locale, 'actionError')
+      return true
+    }
+    const data = await response.json() as { claimCreated?: boolean; claimStatus?: 'awaiting_order' | 'pending' | 'cancelled' }
+    const statusText = data.claimStatus === 'pending' ? appText(locale, 'orderVerified')
+      : data.claimStatus === 'cancelled' ? appText(locale, 'orderNotEligible')
+        : appText(locale, 'orderSubmittedBody')
+    result.innerHTML = `<div class="customer-order-success" role="status"><h2>${appText(locale, 'orderSubmittedTitle')}</h2><p>${statusText}</p><p>${appText(locale, 'orderSubmittedNotice')}</p><a class="customer-button customer-button--primary" href="/app/orders">${appText(locale, 'orders')}</a></div>`
+    form.hidden = true
+    if (response.status === 201 && data.claimCreated === true) {
+      try { onCreated() } catch { /* Analytics cannot block an accepted reference. */ }
+    }
+    return true
+  } catch {
+    if (result) result.textContent = appText(locale, 'actionError')
+    return true
+  } finally {
+    if (!form.hidden) {
+      form.dataset.submitting = 'false'
+      if (submit) submit.disabled = false
+    }
   }
 }
 
@@ -860,31 +910,8 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
     root.querySelector<HTMLFormElement>('[data-order-claim-form]')?.addEventListener('submit', async (event) => {
       event.preventDefault()
       const form = event.currentTarget as HTMLFormElement
-      if (form.dataset.submitting === 'true') return
-      const result = root.querySelector<HTMLElement>('[data-order-claim-result]')
-      const orderId = new FormData(form).get('orderId')
-      form.dataset.submitting = 'true'
-      const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')
-      if (submit) submit.disabled = true
-      const response = await postCustomerJson('/api/customer/orders', { orderId })
-      if (!result) return
-      if (!response.ok) {
-        const data = await response.json().catch(() => null) as { error?: string } | null
-        result.textContent = response.status === 429 ? appText(locale, 'rateLimited')
-          : data?.error === 'feature_temporarily_unavailable' ? featureUnavailableText(locale)
-          : data?.error === 'invalid_order_id' ? appText(locale, 'invalidOrderId')
-          : data?.error === 'already_claimed' ? appText(locale, 'orderClaimConflict')
-            : appText(locale, 'actionError')
-        form.dataset.submitting = 'false'
-        if (submit) submit.disabled = false
-        return
-      }
-      const data = await response.json() as { claimStatus?: 'awaiting_order' | 'pending' | 'cancelled' }
-      const statusText = data.claimStatus === 'pending' ? appText(locale, 'orderVerified')
-        : data.claimStatus === 'cancelled' ? appText(locale, 'orderNotEligible')
-          : appText(locale, 'orderSubmittedBody')
-      result.innerHTML = `<div class="customer-order-success" role="status"><h2>${appText(locale, 'orderSubmittedTitle')}</h2><p>${statusText}</p><p>${appText(locale, 'orderSubmittedNotice')}</p><a class="customer-button customer-button--primary" href="/app/orders">${appText(locale, 'orders')}</a></div>`
-      form.hidden = true
+      await submitCustomerOrderReference({ form, result: root.querySelector<HTMLElement>('[data-order-claim-result]'),
+        orderId: new FormData(form).get('orderId'), locale })
     })
 
     root.querySelector<HTMLFormElement>('[data-withdraw-form]')?.addEventListener('submit', async (event) => {

@@ -14,6 +14,7 @@ import {
   renderShopOffers,
   safeCountryOnboardingReturn,
   submitCustomerShopLink,
+  submitCustomerOrderReference,
 } from './src/customer-app'
 import { appText, customerAppTranslationsComplete, featureUnavailableText } from './src/customer-app-i18n'
 
@@ -555,6 +556,75 @@ describe('Cashly authenticated customer web app', () => {
     expect(popup.hidden).toBe(true)
     expect(submit.disabled).toBe(false)
     expect(form.dataset.submitting).toBe('false')
+  })
+
+  it('tracks one usable shop-link result per successful generation, never invalid or failed results', async () => {
+    const events = vi.fn()
+    const form = { dataset: {}, setAttribute: vi.fn() } as unknown as HTMLFormElement
+    const submit = { disabled: false, classList: { add: vi.fn(), remove: vi.fn() } } as unknown as HTMLButtonElement
+    const result = { innerHTML: '' } as HTMLElement
+    const popup = { hidden: true } as HTMLElement
+    const input = { form, submit, label: { textContent: '' } as HTMLElement, result,
+      feedback: { textContent: '' } as HTMLElement, popup, dialog: { focus: vi.fn() } as unknown as HTMLElement,
+      locale: 'en' as const, productUrl: 'https://www.aliexpress.com/item/100500.html', onGenerated: events }
+    const valid = () => Response.json({ offers: [{ key: 'standard', label: 'Offer', url: 'https://www.aliexpress.com/item/1.html' }] })
+    let resolve!: (response: Response) => void
+    const request = vi.fn(() => new Promise<Response>((done) => { resolve = done }))
+    const first = submitCustomerShopLink({ ...input, request })
+    expect(await submitCustomerShopLink({ ...input, request })).toBe(false)
+    resolve(valid())
+    await first
+    expect(events).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(1)
+    // Reopening an existing result is not another generation action.
+    popup.hidden = false
+    expect(events).toHaveBeenCalledTimes(1)
+    await submitCustomerShopLink({ ...input, request: async () => Response.json({ error: 'invalid_link' }, { status: 422 }) })
+    await submitCustomerShopLink({ ...input, request: async () => Response.json({ error: 'unavailable' }, { status: 503 }) })
+    await submitCustomerShopLink({ ...input, request: async () => { throw new Error('provider unavailable') } })
+    await submitCustomerShopLink({ ...input, request: async () => Response.json({ offers: [] }) })
+    expect(events).toHaveBeenCalledTimes(1)
+    await submitCustomerShopLink({ ...input, request: async () => valid() })
+    expect(events).toHaveBeenCalledTimes(2)
+  })
+
+  it('tracks only a newly persisted Ref, never duplicate, invalid, failed, or displayed references', async () => {
+    const events = vi.fn()
+    const button = { disabled: false } as HTMLButtonElement
+    const form = { dataset: {}, hidden: false, querySelector: vi.fn(() => button) } as unknown as HTMLFormElement
+    const result = { innerHTML: '', textContent: '' } as HTMLElement
+    const orderId = '12345678901234567890'
+    const input = { form, result, orderId, locale: 'en' as const, onCreated: events }
+    let resolve!: (response: Response) => void
+    const request = vi.fn(() => new Promise<Response>((done) => { resolve = done }))
+    const first = submitCustomerOrderReference({ ...input, request })
+    expect(await submitCustomerOrderReference({ ...input, request })).toBe(false)
+    resolve(Response.json({ claimCreated: true, claimStatus: 'awaiting_order' }, { status: 201 }))
+    await first
+    expect(events).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith('/api/customer/orders', { orderId })
+    expect(await submitCustomerOrderReference({ ...input, request })).toBe(false) // success view/rerender
+    expect(events).toHaveBeenCalledTimes(1)
+    form.hidden = false; form.dataset.submitting = 'false'
+    for (const response of [
+      Response.json({ error: 'invalid_order_id' }, { status: 422 }),
+      Response.json({ error: 'already_claimed' }, { status: 409 }),
+      Response.json({ error: 'unavailable' }, { status: 503 }),
+      Response.json({ claimCreated: false, claimStatus: 'pending' }, { status: 200 }),
+    ]) {
+      form.hidden = false; form.dataset.submitting = 'false' // A fresh Add Ref form/action.
+      await submitCustomerOrderReference({ ...input, request: async () => response })
+    }
+    expect(events).toHaveBeenCalledTimes(1)
+    form.hidden = false; form.dataset.submitting = 'false'
+    await submitCustomerOrderReference({ ...input, request: async () => { throw new Error('backend unavailable') } })
+    expect(events).toHaveBeenCalledTimes(1)
+    form.hidden = false; form.dataset.submitting = 'false'
+    await submitCustomerOrderReference({ ...input, orderId: '22345678901234567890',
+      request: async () => Response.json({ claimCreated: true, claimStatus: 'awaiting_order' }, { status: 201 }) })
+    expect(events).toHaveBeenCalledTimes(2)
+    expect(events.mock.calls).toEqual([[], []]) // No Ref Number reaches Meta callback.
   })
 
   it('opens a compact popup with stacked links, copy/open controls, and one neon Add Order CTA last', () => {
