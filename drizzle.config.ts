@@ -15,7 +15,9 @@ if ((mode === 'local' && guard !== 'DISPOSABLE_LOCAL_DATABASE_ONLY')
 
 export default defineConfig({
   schema: './src/db/schema.ts',
-  out: './drizzle',
+  out: mode === 'production' && process.env.CASHLY_DRIZZLE_MIGRATIONS_OUT
+    ? process.env.CASHLY_DRIZZLE_MIGRATIONS_OUT
+    : './drizzle',
   dialect: 'postgresql',
   dbCredentials: {
     url: databaseUrl,

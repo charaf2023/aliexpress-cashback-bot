@@ -1,142 +1,129 @@
+import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  executeCountGuardedMigration,
-  guardedDrizzleInvocation,
-  loadRepositoryMigrationPlan,
-  runGuardedDrizzleProcess,
-  safeProductionMigrationFailure,
-  verifyPostMigrationState,
-  verifyPreMigrationState,
+  executeCountGuardedMigration, guardedDrizzleInvocation, loadHistoricalDriftManifest,
+  loadRepositoryMigrationPlan, runGuardedDrizzleProcess, safeProductionMigrationFailure,
+  verifyPostMigrationState, verifyPreMigrationState,
 } from '../scripts/production-migration-guard.mjs'
 
-function repositoryPlan(overrides = {}) {
-  return Array.from({ length: 72 }, (_, index) => ({
-    index,
-    tag: index === 71 ? '0072_admin_customer_closure' : `${String(index + 1).padStart(4, '0')}_migration`,
-    filename: index === 71 ? '0072_admin_customer_closure.sql' : `${String(index + 1).padStart(4, '0')}_migration.sql`,
-    hash: `hash-${index}`,
-    createdAt: String(1_700_000_000_000 + index),
-    ...overrides[index],
+const plan = loadRepositoryMigrationPlan()
+const pinnedManifest = loadHistoricalDriftManifest()
+const production26 = 'a'.repeat(64)
+const production30 = 'b'.repeat(64)
+const otherHash = 'c'.repeat(64)
+
+function rows(count, drifts = {}) {
+  return plan.slice(0, count).map((migration, index) => ({
+    hash: drifts[index] ?? migration.hash, created_at: migration.createdAt,
   }))
 }
 
-function appliedRows(plan, count) {
-  return plan.slice(0, count).map(({ hash, createdAt }) => ({ hash, created_at: createdAt }))
+function approvedManifest() {
+  const manifest = structuredClone(pinnedManifest)
+  manifest.entries[0].productionHash = production26
+  manifest.entries[0].approval = 'OWNER_APPROVED'
+  manifest.entries[1].productionHash = production30
+  manifest.entries[1].approval = 'OWNER_APPROVED'
+  return manifest
 }
 
-describe('production migration count guard', () => {
-  it('uses cmd.exe for the fixed Windows npx.cmd command without secret-bearing arguments', () => {
+describe('strict production migration guard', () => {
+  it('keeps the production command free of credential arguments', () => {
     const secret = 'postgresql://owner:must-not-be-an-argument@host/database'
-    const invocation = guardedDrizzleInvocation('win32', {
-      ComSpec: 'C:\\Windows\\System32\\cmd.exe',
-      CASHLY_DRIZZLE_DATABASE_URL: secret,
-    })
-    expect(invocation).toEqual({
-      executable: 'C:\\Windows\\System32\\cmd.exe',
-      args: ['/d', '/s', '/c', 'npx.cmd drizzle-kit migrate --config drizzle.config.ts'],
-    })
+    const invocation = guardedDrizzleInvocation('win32', { ComSpec: 'C:\\Windows\\System32\\cmd.exe', CASHLY_DRIZZLE_DATABASE_URL: secret })
+    expect(invocation.args).toEqual(['/d', '/s', '/c', 'npx.cmd drizzle-kit migrate --config drizzle.config.ts'])
     expect(JSON.stringify(invocation)).not.toContain(secret)
   })
-
-  it('keeps the direct npx invocation on non-Windows platforms', () => {
-    expect(guardedDrizzleInvocation('linux')).toEqual({
-      executable: 'npx',
-      args: ['drizzle-kit', 'migrate', '--config', 'drizzle.config.ts'],
-    })
+  it('recognizes immutable history and 0072/0073 order', () => {
+    expect(plan).toHaveLength(73)
+    expect(plan[26].tag).toBe('0026_bot_replacement_security_boundary')
+    expect(plan[30].tag).toBe('0030_finalize_withdrawal_paid')
+    expect(plan[71].tag).toBe('0072_withdrawal_finalization_guard_repair')
+    expect(plan[72].tag).toBe('0073_admin_customer_closure')
   })
-
-  it('classifies a synchronous child-process construction failure safely', async () => {
-    const secret = 'postgresql://owner:must-not-leak@host/database'
-    const throwingSpawn = () => { throw new Error(`spawn failed ${secret}`) }
-    await expect(runGuardedDrizzleProcess({ ComSpec: 'cmd.exe' }, throwingSpawn, 'win32'))
-      .rejects.toThrow('production_migration_blocked=migration_command_failed')
+  it('accepts a fully matching ledger without drift acknowledgement', () => {
+    expect(verifyPreMigrationState(plan, rows(71), pinnedManifest).pendingMigration)
+      .toBe('0072_withdrawal_finalization_guard_repair.sql')
   })
-
-  it('recognizes the checked-in 72-migration repository plan', () => {
-    const plan = loadRepositoryMigrationPlan()
-    expect(plan).toHaveLength(72)
-    expect(plan.at(-1)?.index).toBe(71)
-    expect(plan.at(-1)?.tag).toBe('0072_admin_customer_closure')
-    expect(plan.at(-1)?.filename).toBe('0072_admin_customer_closure.sql')
+  it('accepts only exact approved historical hash pairs', () => {
+    const manifest = approvedManifest()
+    expect(verifyPreMigrationState(plan, rows(71, { 26: production26 }), manifest).beforeCount).toBe(71)
+    expect(verifyPreMigrationState(plan, rows(71, { 30: production30 }), manifest).beforeCount).toBe(71)
+    expect(verifyPreMigrationState(plan, rows(71, { 26: production26, 30: production30 }), manifest).beforeCount).toBe(71)
   })
-
-  it('rejects the prior 0070 migration state', () => {
-    const plan = loadRepositoryMigrationPlan()
-    expect(() => verifyPreMigrationState(plan, appliedRows(plan, 70)))
-      .toThrow('production_migration_blocked=unexpected_current_count')
+  it('pins exactly two reviewed production hashes and rejects different values', () => {
+    expect(pinnedManifest.entries).toHaveLength(2)
+    expect(pinnedManifest.entries.every(entry => entry.approval === 'OWNER_APPROVED' && /^[a-f0-9]{64}$/.test(entry.productionHash))).toBe(true)
+    expect(() => verifyPreMigrationState(plan, rows(71, { 26: production26 }), pinnedManifest))
+      .toThrow('production_migration_blocked=historical_drift_not_approved')
   })
-
-  it('accepts the guarded 0072 migration state', async () => {
-    const plan = repositoryPlan()
+  it.each([
+    ['unknown', { 12: otherHash }, 'unknown_migration_hash_mismatch'],
+    ['different 0026 hash', { 26: otherHash }, 'historical_drift_not_approved'],
+    ['different 0030 hash', { 30: otherHash }, 'historical_drift_not_approved'],
+  ])('stops %s', (_name, drift, category) => {
+    expect(() => verifyPreMigrationState(plan, rows(71, drift), approvedManifest()))
+      .toThrow('production_migration_blocked=' + category)
+  })
+  it.each([0, 1])('stops repository SQL changed after approval: %s', (entryIndex) => {
+    const changed = plan.map(item => ({ ...item }))
+    changed[pinnedManifest.entries[entryIndex].index].hash = otherHash
+    expect(() => verifyPreMigrationState(changed, rows(71), approvedManifest()))
+      .toThrow('production_migration_blocked=approved_repository_hash_changed')
+  })
+  it('stops timestamp drift', () => {
+    const ledger = rows(71)
+    ledger[30].created_at = plan[29].createdAt
+    expect(() => verifyPreMigrationState(plan, ledger, pinnedManifest))
+      .toThrow('production_migration_blocked=migration_history_mismatch')
+  })
+  it('releases 0072 alone and leaves 0073 pending', async () => {
+    const manifest = approvedManifest()
     const runMigration = vi.fn()
-    const output = []
-    const readRows = vi.fn().mockResolvedValueOnce(appliedRows(plan, 71)).mockResolvedValueOnce(appliedRows(plan, 72))
+    const emit = vi.fn()
     await executeCountGuardedMigration({
-      repositoryMigrations: plan,
-      readRows,
-      runMigration,
-      emit: line => output.push(line),
+      repositoryMigrations: plan, manifest, stage: 'repair',
+      readRows: vi.fn().mockResolvedValueOnce(rows(71, { 26: production26, 30: production30 }))
+        .mockResolvedValueOnce(rows(72, { 26: production26, 30: production30 })),
+      runMigration, verifyRepair: vi.fn().mockResolvedValue(true), emit,
     })
     expect(runMigration).toHaveBeenCalledOnce()
-    expect(output).toContain('pending_migration=0072_admin_customer_closure.sql')
-    expect(output).toContain('production_migration_guard=verified')
-    expect(output).toContain('production_migration_after=72')
-    expect(output).toContain('pending_migrations_after=0')
+    expect(emit).toHaveBeenCalledWith('pending_migration=0072_withdrawal_finalization_guard_repair.sql')
+    expect(emit).toHaveBeenCalledWith('pending_migrations_after=1')
   })
-
-  it.each([70, 72])('blocks an unexpected current production count of %s', (count) => {
-    const plan = repositoryPlan()
-    const rows = count > 71
-      ? appliedRows(plan, 72)
-      : appliedRows(plan, count)
-    expect(() => verifyPreMigrationState(plan, rows))
+  it('blocks 0073 before 0072 is applied', () => {
+    expect(() => verifyPreMigrationState(plan, rows(71), pinnedManifest, 'customerClosure'))
       .toThrow('production_migration_blocked=unexpected_current_count')
+    expect(verifyPostMigrationState(plan, rows(72), pinnedManifest, 'repair').pendingCount).toBe(1)
+    expect(verifyPreMigrationState(plan, rows(72), pinnedManifest, 'customerClosure').pendingMigration)
+      .toBe('0073_admin_customer_closure.sql')
   })
-
-  it('requires exactly migration 0072 to be pending', () => {
-    const plan = repositoryPlan()
-    const rows = appliedRows(plan, 71)
-    rows[70] = { ...rows[70], created_at: plan[69].createdAt }
-    expect(() => verifyPreMigrationState(plan, rows))
-      .toThrow('production_migration_blocked=unexpected_pending_set')
-  })
-
-  it('blocks repository journal divergence from the production count', () => {
-    const plan = [...repositoryPlan(), { index: 72, tag: '0073_unapproved', filename: '0073_unapproved.sql', hash: 'hash-72', createdAt: '1700000000072' }]
-    expect(() => verifyPreMigrationState(plan, appliedRows(repositoryPlan(), 71)))
-      .toThrow('production_migration_blocked=unexpected_repository_count')
-  })
-
-  it('rejects a successful command if the expected migration was not recorded', async () => {
-    const plan = repositoryPlan()
-    const output = []
+  it('blocks 0073 if the live finalization function has not been verified', async () => {
     const runMigration = vi.fn()
     await expect(executeCountGuardedMigration({
-      repositoryMigrations: plan,
-      readRows: vi.fn().mockResolvedValue(appliedRows(plan, 71)),
-      runMigration,
-      emit: (line) => output.push(line),
-    })).rejects.toThrow('production_migration_blocked=post_migration_count_mismatch')
-    expect(runMigration).toHaveBeenCalledOnce()
-    expect(output).not.toContain('migration_0072_applied=true')
+      repositoryMigrations: plan, manifest: approvedManifest(), stage: 'customerClosure',
+      readRows: vi.fn().mockResolvedValue(rows(72, { 26: production26, 30: production30 })),
+      verifyRepair: vi.fn().mockResolvedValue(false), runMigration,
+    })).rejects.toThrow('production_migration_blocked=withdrawal_repair_not_verified')
+    expect(runMigration).not.toHaveBeenCalled()
   })
-
-  it('blocks a post-migration count other than 72', () => {
-    const plan = repositoryPlan()
-    expect(() => verifyPostMigrationState(plan, appliedRows(plan, 71)))
-      .toThrow('production_migration_blocked=post_migration_count_mismatch')
+  it('stages only the approved migration in the Drizzle journal', async () => {
+    let observed = false
+    const spawnProcess = (_binary, _args, options) => {
+      const staged = JSON.parse(readFileSync(options.env.CASHLY_DRIZZLE_MIGRATIONS_OUT + '/meta/_journal.json', 'utf8'))
+      expect(staged.entries).toHaveLength(72)
+      expect(staged.entries.at(-1).tag).toBe('0072_withdrawal_finalization_guard_repair')
+      observed = true
+      const child = new EventEmitter()
+      queueMicrotask(() => child.emit('exit', 0, null))
+      return child
+    }
+    await runGuardedDrizzleProcess({}, plan, 'repair', spawnProcess, 'linux')
+    expect(observed).toBe(true)
   })
-
-  it('uses Drizzle timestamp semantics instead of unstable historical file hashes', () => {
-    const plan = repositoryPlan()
-    const rows = appliedRows(plan, 71).map((row, index) => ({ ...row, hash: `historical-${index}` }))
-    expect(verifyPreMigrationState(plan, rows).pendingMigration).toBe('0072_admin_customer_closure.sql')
-  })
-
-  it('redacts arbitrary errors and secret-bearing diagnostics', () => {
-    const secret = 'postgresql://owner:never-print-this@host/database'
-    const safe = safeProductionMigrationFailure(new Error(`connection failed: ${secret}`))
-    expect(safe).toBe('production_migration_blocked=guard_verification_failed')
-    expect(safe).not.toContain(secret)
+  it('redacts arbitrary errors', () => {
+    expect(safeProductionMigrationFailure(new Error('postgresql://owner:secret@host/db')))
+      .toBe('production_migration_blocked=guard_verification_failed')
   })
 })

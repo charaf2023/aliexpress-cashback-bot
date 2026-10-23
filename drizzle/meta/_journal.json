@@ -503,7 +503,14 @@
       "idx": 71,
       "version": "7",
       "when": 1794322800000,
-      "tag": "0072_admin_customer_closure",
+      "tag": "0072_withdrawal_finalization_guard_repair",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1794409200000,
+      "tag": "0073_admin_customer_closure",
       "breakpoints": true
     }
   ]

@@ -1620,6 +1620,36 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query("select state from public.withdrawal_payout_allocations where id=2;").output).toBe('failed')
     expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('paid')
   })
+  it.each([
+    ["update public.withdrawal_payout_allocations set amount_usd=7.99 where id=2;", 'unequal replacement amount'],
+    ["update public.withdrawal_payout_allocations set state='processing' where id=2;", 'original allocation not failed'],
+    ["set session_replication_role=replica; insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,evidence_type,external_reference,actor_type,actor_reference,request_id,idempotency_reference,paid_at) values(2,8,8,'USDT','crypto_transaction','TX-OLD-INVALID','cloudflare_access','finance-finalizer','old-payout-request','old-payout-key-0001',now()); set session_replication_role=origin;", 'original has payout evidence'],
+  ])('0072 refuses %s before any paid transition (%s)', (mutation) => {
+    makeFinalizationFixture(true)
+    query(mutation)
+    expect(query("select sum(amount_usd) from public.withdrawal_payout_allocations where withdrawal_request_id=1 and id in (1,3);").output).toBe('10.27')
+    expect(query(finalizeCall()).output).toBe('conflict')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query("select count(*) from public.cashback_items where state='paid';").output).toBe('0')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.finalize_paid' and outcome='completed';").output).toBe('0')
+  })
+  it('0072 refuses a cross-withdrawal replacement even when effective total and payout evidence are valid', () => {
+    makeFinalizationFixture(true)
+    query(`set session_replication_role=replica;
+      insert into public.withdrawal_requests(id,user_id,status,allocation_model,requested_amount_usd,payout_method,updated_at)
+        values(2,2,'requested','legacy_single',8,'allocations',now());
+      update public.withdrawal_payout_allocations set withdrawal_request_id=2 where id=3;
+      insert into public.withdrawal_payout_allocations(id,withdrawal_request_id,payment_method_id,method_code_snapshot,method_display_name_snapshot,payout_currency_snapshot,destination_type_snapshot,destination_data,amount_usd,state,processing_at,paid_at)
+        select 4,1,payment_method_id,method_code_snapshot,method_display_name_snapshot,payout_currency_snapshot,destination_type_snapshot,destination_data,amount_usd,state,processing_at,paid_at from public.withdrawal_payout_allocations where id=3;
+      insert into admin_actions_api.withdrawal_allocation_payouts(allocation_id,allocated_usd_snapshot,actual_payout_amount,actual_payout_currency,evidence_type,external_reference,actor_type,actor_reference,request_id,idempotency_reference,paid_at)
+        values(4,8,8,'USDT','crypto_transaction','TX-SYNTHETIC-4','cloudflare_access','finance-finalizer','evidence-request-0004','evidence-idempotency-0004',now());
+      set session_replication_role=origin;`)
+    expect(query("select sum(amount_usd) from public.withdrawal_payout_allocations where withdrawal_request_id=1 and id in (1,4);").output).toBe('10.27')
+    expect(query(finalizeCall()).output).toBe('conflict')
+    expect(query("select status from public.withdrawal_requests where id=1;").output).toBe('processing')
+    expect(query("select count(*) from public.cashback_items where state='paid';").output).toBe('0')
+    expect(query("select count(*) from admin_actions_api.admin_action_audit where action_type='withdrawal.finalize_paid' and outcome='completed';").output).toBe('0')
+  })
   it('omits withdrawal country unless every linked provider order has the same valid country', () => {
     makeFinalizationFixture()
     query("update public.affiliate_orders set ship_to_country=case when sub_order_id='SYNTHETIC-ITEM-1' then 'DZ' else null end;")

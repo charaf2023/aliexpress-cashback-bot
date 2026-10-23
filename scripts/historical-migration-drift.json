@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "index": 26,
+      "tag": "0026_bot_replacement_security_boundary",
+      "repositoryHash": "b0ea7b5248fed27c3f7541294991beb4cd81230cea0063fad28355c3b18a57b3",
+      "productionHash": "429d488533de62176805f8c7dfbf4b6aa00d9424be3b0fcd81583d7cf19e4853",
+      "classification": "AUDITED_HISTORICAL_DRIFT_WITH_SCHEMA_EFFECTS_VERIFIED",
+      "approval": "OWNER_APPROVED",
+      "evidence": "Read-only production ledger row at journal index 26, timestamp 1790510400000; catalog audit verified intended current structural effects. Exact applied SQL remains unavailable.",
+      "reason": "The historical checksum differs. Presence of current schema effects does not establish byte or semantic equivalence of the original SQL."
+    },
+    {
+      "index": 30,
+      "tag": "0030_finalize_withdrawal_paid",
+      "repositoryHash": "f1c3ac5345be8c247f33399fb436b99e97b1c1f4a851dd730f4f4c6f6645d1c7",
+      "productionHash": "5a9a4a287aa0d056dc1f51ba1928f8d7eadf88c39cbfc507335880decbdf435c",
+      "classification": "PRODUCTION_SCHEMA_DRIFT_REQUIRING_FORWARD_REPAIR",
+      "approval": "OWNER_APPROVED",
+      "evidence": "Read-only production ledger row at journal index 30, timestamp 1790856000000; function-body audit found that the 0034 wrapper invokes a legacy body without independent supersession-topology validation.",
+      "reason": "Acknowledging a historical hash mismatch does not certify financial correctness; migration 0072 repairs the reachable path."
+    }
+  ]
+}
