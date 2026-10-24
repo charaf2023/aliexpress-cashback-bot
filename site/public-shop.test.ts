@@ -77,6 +77,35 @@ describe('public homepage shopping card', () => {
     expect(onGenerated).not.toHaveBeenCalled()
   })
 
+  it('keeps the public Generate button in its own grid slot through Turnstile and loading', async () => {
+    const html = renderPublicShop('ar')
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(html.indexOf('data-public-shop-submit')).toBeLessThan(html.indexOf('data-public-turnstile'))
+    expect(css).toContain('.public-shop-card form .public-turnstile { grid-column: 1 / -1; }')
+    expect(css).toContain('minmax(220px, .7fr)')
+    expect(css).toContain('.public-shop-generate.is-loading::before')
+    vi.stubGlobal('FormData', class { get(name: string) { return name === 'countryCode' ? 'DZ' : 'https://www.aliexpress.com/item/1.html' } })
+    const label = { textContent: 'إنشاء رابط الكاش باك' } as HTMLElement
+    const button = { disabled: false, classList: { add: vi.fn(), remove: vi.fn() }, querySelector: () => label } as unknown as HTMLButtonElement
+    const form = { dataset: {}, setAttribute: vi.fn(), querySelector: (selector: string) => selector === '[data-public-shop-submit]' ? button : {} } as unknown as HTMLFormElement
+    let finishChallenge!: (value: { token: string; finish: () => void }) => void
+    const challenge = vi.fn(() => new Promise<{ token: string; finish: () => void }>(resolve => { finishChallenge = resolve }))
+    const request = vi.fn(async () => Response.json({ error: 'invalid_link' }, { status: 422 }))
+    const input = { form, result: { hidden: true } as HTMLElement, feedback: { textContent: '' } as HTMLElement, locale: 'ar' as const, challenge, request }
+    const pending = submitPublicShop(input)
+    expect(button.disabled).toBe(true)
+    expect(label.textContent).toBe('جارٍ إنشاء الرابط…')
+    expect(button.classList.add).toHaveBeenCalledWith('is-loading')
+    expect(await submitPublicShop(input)).toBe(false)
+    expect(request).not.toHaveBeenCalled()
+    finishChallenge({ token: 'fresh-token', finish: vi.fn() })
+    await pending
+    expect(request).toHaveBeenCalledOnce()
+    expect(button.disabled).toBe(false)
+    expect(label.textContent).toBe('إنشاء رابط الكاش باك')
+    expect(button.classList.remove).toHaveBeenCalledWith('is-loading')
+  })
+
   it('keeps the token live until the protected request completes, then resets it', async () => {
     vi.stubGlobal('FormData', class { get(name: string) { return name === 'countryCode' ? 'DZ' : 'https://www.aliexpress.com/item/1.html' } })
     const finish = vi.fn()

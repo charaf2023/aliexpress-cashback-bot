@@ -56,6 +56,7 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).toContain('customer-dashboard-quad')
     expect(html.indexOf('customer-dashboard-promotion')).toBeGreaterThan(html.indexOf('data-order-claim-form'))
     expect(html).toContain('customer-dashboard-shortcuts')
+    expect(html).toContain('<a href="/app/balance">Balance →</a><a href="/app/orders">My Orders →</a>')
     expect(html).toContain('data-shop-form')
     expect(html).toContain('customer-shop-inline-result')
     expect(html).not.toContain('data-shop-popup')
@@ -64,13 +65,21 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).not.toContain('how-cashly-artwork')
     expect(html).not.toContain('data-deal-item')
     expect(html).not.toContain('promo-product-image')
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(css).toContain('.customer-dashboard-shortcuts { display: flex; flex-wrap: nowrap;')
+    expect(css).toContain('.customer-dashboard-shortcuts a { display: inline-flex; flex: 0 1 auto;')
+    expect(css).toContain('min-height: 42px')
   })
 
   it('shows the four authoritative balance values and reuses the existing customer actions on home', () => {
     const html = renderCustomerAppPage('/app', 'en', {
       promotion: { generatedAt: '2026-10-15T00:00:00.000Z', campaign: { content: { hero: {
         title: { ar: 'عرض', en: '11.11 deal', fr: 'Offre' },
+        eyebrow: { ar: 'عرض', en: '11.11', fr: 'Offre' },
+        subtitle: { ar: 'تسوّق الآن', en: 'Shop the promotion', fr: 'Profitez de l’offre' },
         ctaText: { ar: 'تسوق', en: 'Shop deal', fr: 'Acheter' }, ctaPath: '/app/deals',
+        backgroundImage: '/assets/11-11-test-banner.webp', foregroundImage: null,
+        artworkOnly: false, couponSummary: false, autoplay: false, autoplayIntervalSeconds: 5,
       } } } },
       dashboard: { locale: 'en', balance: { ...zeroBalance, availableUsd: '5.25', processingUsd: '3.00', totalUsd: '8.25' }, estimatedEarningsUsd: '1.50', counts: { trackedOrderCount: 2, withdrawalCount: 0 } },
     })
@@ -79,7 +88,10 @@ describe('Cashly authenticated customer web app', () => {
     expect(html).toContain('Shop deal')
     expect(html).toContain('data-shop-form')
     expect(html).toContain('data-order-claim-form')
-    expect(html).toContain('My Orders (2)')
+    expect(html).toContain('My Orders →')
+    expect(html).toContain('class="promo-home promo-home-hero"')
+    expect(html).toContain('class="promo-hero customer-neon-card promo-hero--illustrated"')
+    expect(html.indexOf('customer-dashboard-promotion')).toBeGreaterThan(html.indexOf('data-order-claim-form'))
     expect(html).not.toContain('how-cashly-artwork')
     expect(html).not.toContain('promo-hero-mascot')
   })

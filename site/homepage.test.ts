@@ -201,6 +201,14 @@ describe('Cashly public homepage', () => {
     expect(css).toContain('.step-number { position: relative; z-index: 1; display: inline-grid;')
   })
 
+  it('explains the receipt, confirmation, and 15-day dispute window plainly in each language', () => {
+    expect(translations.ar.faqThreeA).toContain('تستلم الطلب')
+    expect(translations.ar.faqThreeA).toContain('يتأكد الطلب')
+    expect(translations.ar.faqThreeA).toContain('نزاع خلال 15 يوم')
+    expect(translations.en.faqThreeA).toContain('following 15 days')
+    expect(translations.fr.faqThreeA).toContain('15 jours suivants')
+  })
+
   it('lays out the recovered cards responsively', () => {
     const css = readFileSync('site/src/styles.css', 'utf8')
     expect(css).toContain('.cashly-flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));')

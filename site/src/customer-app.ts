@@ -3,7 +3,7 @@ import { customerRequests } from './customer-requests'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
 import { trackMetaCashlyFunnelEvent, trackMetaCompleteRegistration, trackMetaPageView } from './meta-pixel'
 import { pendingOrderResultText, renderShopEstimate, type ShopEstimate } from './public-shop'
-import { renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
+import { renderDealsPage, renderPromotionHeroHome, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
   CustomerAccountResponse,
@@ -185,18 +185,14 @@ function renderBalanceQuad(locale: PublicLocale, data: CustomerDashboardResponse
 }
 
 function renderCustomerHome(locale: PublicLocale, data: CustomerHomeData): string {
-  const hero = data.promotion.campaign?.content.hero
-  const promotionTitle = hero?.title[locale] ?? promoWords(locale).title
-  const promotionDestination = hero?.ctaPath || '/app/deals'
-  const promotionAction = hero?.ctaText[locale] || appText(locale, 'view')
   return `<div class="customer-dashboard">
     ${renderBalanceQuad(locale, data.dashboard, true)}
-    <nav class="customer-dashboard-shortcuts" aria-label="${escapeHtml(appText(locale, 'dashboard'))}"><a href="/app/balance">${escapeHtml(appText(locale, 'balance'))} →</a><a href="/app/orders">${escapeHtml(appText(locale, 'myOrders'))} (${data.dashboard.counts.trackedOrderCount}) →</a></nav>
+    <nav class="customer-dashboard-shortcuts" aria-label="${escapeHtml(appText(locale, 'dashboard'))}"><a href="/app/balance">${escapeHtml(appText(locale, 'balance'))} →</a><a href="/app/orders">${escapeHtml(appText(locale, 'myOrders'))} →</a></nav>
     <div class="customer-dashboard-actions">
       <section class="customer-form-card customer-neon-card customer-dashboard-action customer-shop-flow"><h2>${escapeHtml(appText(locale, 'shopPage'))}</h2><form data-shop-form aria-busy="false"><label>${escapeHtml(appText(locale, 'productLink'))}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span><span data-shop-submit-label>${escapeHtml(appText(locale, 'createOffers'))}</span></button></form><div class="customer-result customer-shop-feedback" data-shop-feedback aria-live="polite"></div><div class="customer-shop-inline-result customer-shop-offers" data-shop-result aria-live="polite"></div></section>
       <section class="customer-form-card customer-neon-card customer-dashboard-action"><h2>${escapeHtml(appText(locale, 'addOrderTitle'))}</h2><form data-order-claim-form><label>${escapeHtml(appText(locale, 'orderIdLabel'))}<input name="orderId" type="text" inputmode="numeric" pattern="[0-9]{10,30}" minlength="10" maxlength="30" required autocomplete="off"></label><button class="customer-button customer-button--orange" type="submit">${escapeHtml(appText(locale, 'addOrderAction'))}</button></form><div class="customer-result" data-order-claim-result aria-live="polite"></div></section>
     </div>
-    <section class="customer-dashboard-promotion customer-neon-card" aria-label="${escapeHtml(promotionTitle)}"><strong>${escapeHtml(promotionTitle)}</strong><a href="${escapeHtml(promotionDestination)}">${escapeHtml(promotionAction)} →</a></section>
+    <section class="customer-dashboard-promotion">${renderPromotionHeroHome(locale, data.promotion)}</section>
   </div>`
 }
 

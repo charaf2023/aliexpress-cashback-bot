@@ -38,7 +38,7 @@ export function renderPublicShop(locale: PublicLocale): string {
   const flow = funnelCopy[locale]
   return `<section class="section public-shop-section" id="generate-link" tabindex="-1"><div class="container public-shop-journey"><div class="public-shop-card">
     <div class="public-shop-intro"><span class="eyebrow">Cashly × AliExpress</span><h2>${escapeHtml(t.title)}</h2><p>${escapeHtml(t.lead)}</p></div>
-    <form data-public-shop-form aria-busy="false"><label>${escapeHtml(t.link)}<input type="url" name="productUrl" required maxlength="2048" inputmode="url" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><label>${escapeHtml(t.country)}<select name="countryCode" required>${DESTINATION_COUNTRIES.filter(country => country.enabled && country.providerVerified).map(country => `<option value="${country.code}"${country.code === 'DZ' ? ' selected' : ''}>${escapeHtml(country.names[locale])}</option>`).join('')}</select></label><div class="public-turnstile" data-public-turnstile aria-label="${escapeHtml(verificationCopy[locale].label)}"></div><button class="button button-primary public-shop-generate" type="submit" data-public-shop-submit>${icon('arrow')}<span>${escapeHtml(t.action)}</span></button></form>
+    <form data-public-shop-form aria-busy="false"><label>${escapeHtml(t.link)}<input type="url" name="productUrl" required maxlength="2048" inputmode="url" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><label>${escapeHtml(t.country)}<select name="countryCode" required>${DESTINATION_COUNTRIES.filter(country => country.enabled && country.providerVerified).map(country => `<option value="${country.code}"${country.code === 'DZ' ? ' selected' : ''}>${escapeHtml(country.names[locale])}</option>`).join('')}</select></label><button class="button button-primary public-shop-generate" type="submit" data-public-shop-submit>${icon('arrow')}<span data-public-shop-label>${escapeHtml(t.action)}</span></button><div class="public-turnstile" data-public-turnstile aria-label="${escapeHtml(verificationCopy[locale].label)}"></div></form>
     <p class="public-shop-example">${escapeHtml(t.example)}</p><p class="public-shop-feedback" data-public-shop-feedback role="status" aria-live="polite"></p>
     <div class="public-shop-demo" data-public-shop-demo><span class="public-shop-demo-label">${escapeHtml(flow.demo)}</span><strong>${icon('tag')}${escapeHtml(flow.phone)}</strong>${renderShopEstimate(locale, { indicativePriceUsd: '249.00', estimatedCashbackUsd: '12.45' })}</div>
     <div class="public-shop-result" data-public-shop-result aria-live="polite" hidden></div>
@@ -84,10 +84,12 @@ export async function submitPublicShop(input: {
   let challengeComplete = false
   let challengeResult: AnonymousChallenge | undefined
   const submit = form.querySelector<HTMLButtonElement>('[data-public-shop-submit]')
+  const submitLabel = submit?.querySelector?.<HTMLElement>('[data-public-shop-label]')
   const values = new FormData(form)
   form.dataset.submitting = 'true'
   form.setAttribute('aria-busy', 'true')
-  if (submit) { submit.disabled = true; submit.textContent = t.loading }
+  if (submit) { submit.disabled = true; submit.classList?.add('is-loading') }
+  if (submitLabel) submitLabel.textContent = t.loading
   feedback.textContent = ''
   result.hidden = true
   try {
@@ -119,7 +121,8 @@ export async function submitPublicShop(input: {
     if (!generated) result.hidden = !previouslyVisible
     form.dataset.submitting = 'false'
     form.setAttribute('aria-busy', 'false')
-    if (submit) { submit.disabled = false; submit.innerHTML = `${icon('arrow')}<span>${escapeHtml(t.action)}</span>` }
+    if (submit) { submit.disabled = false; submit.classList?.remove('is-loading') }
+    if (submitLabel) submitLabel.textContent = t.action
   }
 }
 
