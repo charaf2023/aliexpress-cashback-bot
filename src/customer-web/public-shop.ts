@@ -8,9 +8,11 @@ import { applyApplicationRateLimit, applicationRateLimitResponse, type PhaseARat
 import { getCashbackBusinessConfig } from '../cashback/config'
 import { estimatedPrepurchaseCashbackUsd } from '../cashback/prepurchase-estimate'
 import type { DatabaseEnv } from '../db/client'
+import { verifyPublicTurnstile, type PublicTurnstileEnv } from './turnstile'
+import { isAliExpressHostname } from '../aliexpress/url'
 
-type PublicShopEnv = AffiliateLinkEnv & CustomerAuthEnv & FeatureControlEnv & PhaseARateLimitEnv & DatabaseEnv
-const MAX_BODY_BYTES = 4096
+type PublicShopEnv = AffiliateLinkEnv & PublicTurnstileEnv & FeatureControlEnv & PhaseARateLimitEnv & DatabaseEnv
+const MAX_BODY_BYTES = 4608
 
 function json(body: object, status: number): Response {
   return Response.json(body, { status, headers: {
@@ -34,9 +36,18 @@ export async function postPublicShop(request: Request, env: PublicShopEnv): Prom
   catch { return json({ error: 'invalid_request' }, 400) }
   if (!bounded.ok) return json({ error: 'payload_too_large' }, 413)
   const body = parseJsonObject(bounded.bytes)
-  if (!body || Object.keys(body).length !== 2 || typeof body.productUrl !== 'string'
+  if (!body || !Object.keys(body).every(key => key === 'productUrl' || key === 'countryCode' || key === 'turnstileToken')
+    || typeof body.productUrl !== 'string'
     || body.productUrl.length > 2048 || typeof body.countryCode !== 'string'
     || !isProviderSupportedDestinationCountry(body.countryCode)) return json({ error: 'invalid_request' }, 400)
+  if (typeof body.turnstileToken !== 'string' || body.turnstileToken.length < 1
+    || body.turnstileToken.length > 2048) return json({ error: 'verification_required' }, 403)
+  try {
+    const url = new URL(body.productUrl.trim())
+    if (url.protocol !== 'https:' || !isAliExpressHostname(url.hostname) || url.username || url.password || url.port) {
+      return json({ error: 'invalid_link' }, 422)
+    }
+  } catch { return json({ error: 'invalid_link' }, 422) }
 
   try {
     const sourceIp = request.headers.get('cf-connecting-ip')?.trim()
@@ -46,6 +57,9 @@ export async function postPublicShop(request: Request, env: PublicShopEnv): Prom
     const limited = await applyApplicationRateLimit({ category: 'shop', subject,
       burst: env.SHOP_BURST_LIMITER, minute: env.SHOP_MINUTE_LIMITER })
     if (limited !== 'allowed') return applicationRateLimitResponse(limited)
+    if (!await verifyPublicTurnstile(body.turnstileToken, 'public_shop', request, env)) {
+      return json({ error: 'verification_required' }, 403)
+    }
     const feature = await checkFeatureControl('SHOP_LINK_GENERATION', env, 'shop')
     if (!feature.enabled) return json({ error: 'feature_temporarily_unavailable' }, 503)
     const result = await generateSmartAffiliateOfferResult(body.productUrl, env, body.countryCode)

@@ -143,7 +143,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
               : `<h1 aria-label="${t('heroTitle')}"><span aria-hidden="true">${t('heroTitleLead')}</span><strong aria-hidden="true"><span class="hero-title-accent-text">${t('heroTitleAccent')}</span></strong></h1>`}
             <p class="hero-lead">${t('heroLead')}</p>
             <div class="hero-actions">
-              <a class="button button-primary" href="/app/">${icon('sparkle')}<span>${t('start')}</span>${icon('arrow')}</a>
+              <a class="button button-primary" href="#generate-link" data-hero-start>${icon('sparkle')}<span>${t('start')}</span>${icon('arrow')}</a>
               <a class="button button-secondary" href="#how">${icon('play')}<span>${t('learn')}</span></a>
             </div>
             <div class="hero-flow" aria-label="${t('howTitle')}">

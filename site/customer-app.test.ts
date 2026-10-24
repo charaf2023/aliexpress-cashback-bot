@@ -13,6 +13,7 @@ import {
   renderIdentityDecision,
   renderCustomerLogin,
   renderShopOffers,
+  resumePendingOrderHandoff,
   safeCountryOnboardingReturn,
   submitCustomerShopLink,
   submitCustomerOrderReference,
@@ -719,6 +720,21 @@ describe('Cashly authenticated customer web app', () => {
       request: async () => Response.json({ claimCreated: true, claimStatus: 'awaiting_order' }, { status: 201 }) })
     expect(events).toHaveBeenCalledTimes(2)
     expect(events.mock.calls).toEqual([[], []]) // No Ref Number reaches Meta callback.
+  })
+
+  it('resumes a pending Ref only after server-confirmed authenticated creation, with one Meta event', async () => {
+    const result = { innerHTML: '', textContent: '' } as HTMLElement
+    const events = vi.fn()
+    const request = vi.fn(async () => Response.json({ claimCreated: true }, { status: 201 }))
+    expect(await resumePendingOrderHandoff({ locale: 'en', result, request, onCreated: events })).toBe(true)
+    expect(request).toHaveBeenCalledWith('/api/customer/order-handoff/resume', {})
+    expect(result.innerHTML).toContain('/app/orders')
+    expect(events).toHaveBeenCalledOnce()
+    expect(events.mock.calls).toEqual([[]])
+    expect(await resumePendingOrderHandoff({ locale: 'en', result, request: async () => new Response(null, { status: 204 }), onCreated: events })).toBe(false)
+    expect(await resumePendingOrderHandoff({ locale: 'en', result, request: async () => Response.json({ claimCreated: false }, { status: 200 }), onCreated: events })).toBe(true)
+    expect(await resumePendingOrderHandoff({ locale: 'en', result, request: async () => Response.json({ error: 'expired' }, { status: 410 }), onCreated: events })).toBe(true)
+    expect(events).toHaveBeenCalledOnce()
   })
 
   it('opens a compact popup with stacked links, copy/open controls, and one neon Add Order CTA last', () => {

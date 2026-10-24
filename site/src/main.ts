@@ -8,7 +8,7 @@ import { initializeCountryOnboarding, initializeCustomerApp, initializeIdentityD
 import { canonicalUrl } from './production-origin'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
 import { trackMetaPageView } from './meta-pixel'
-import { submitPublicShop } from './public-shop'
+import { submitPublicOrder, submitPublicShop } from './public-shop'
 
 void captureAcquisitionEntry()
 trackMetaPageView()
@@ -84,7 +84,7 @@ function render(locale: PublicLocale): void {
   document.onkeydown = (event) => { if (event.key === 'Escape') closeMenu() }
 
   root.querySelectorAll<HTMLAnchorElement>('[data-auth-cta]').forEach((link) => {
-    if (publicSiteConfig.telegramLoginEnabled) return
+    if (publicSiteConfig.telegramLoginEnabled || publicSiteConfig.googleLoginEnabled) return
     link.addEventListener('click', (event) => {
       event.preventDefault()
       const toast = root.querySelector<HTMLElement>('[data-auth-toast]')
@@ -94,17 +94,35 @@ function render(locale: PublicLocale): void {
     })
   })
 
+  root.querySelector<HTMLAnchorElement>('[data-hero-start]')?.addEventListener('click', (event) => {
+    event.preventDefault()
+    const target = root.querySelector<HTMLElement>('#generate-link')
+    if (!target) return
+    target.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })
+    target.focus({ preventScroll: true })
+    history.replaceState(null, '', `${location.pathname}${location.search}#generate-link`)
+  })
+
   root.querySelector<HTMLFormElement>('[data-public-shop-form]')?.addEventListener('submit', (event) => {
     event.preventDefault()
     const form = event.currentTarget as HTMLFormElement
     const result = root.querySelector<HTMLElement>('[data-public-shop-result]')
     const feedback = root.querySelector<HTMLElement>('[data-public-shop-feedback]')
-    if (result && feedback) void submitPublicShop({ form, result, feedback, locale })
+    if (result && feedback) void submitPublicShop({ form, result, feedback, demo: root.querySelector('[data-public-shop-demo]'), locale })
   })
   root.querySelector<HTMLElement>('[data-public-shop-result]')?.addEventListener('click', (event) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-public-copy-url]')
     if (button?.dataset.publicCopyUrl) void navigator.clipboard.writeText(button.dataset.publicCopyUrl).catch(() => undefined)
   })
+  const orderDialog = root.querySelector<HTMLDialogElement>('[data-public-order-dialog]')
+  const orderForm = root.querySelector<HTMLFormElement>('[data-public-order-form]')
+  orderForm?.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const feedback = root.querySelector<HTMLElement>('[data-public-order-feedback]')
+    if (feedback && orderDialog) void submitPublicOrder({ form: orderForm, feedback, dialog: orderDialog, locale })
+  })
+  orderDialog?.querySelector('[data-public-order-close]')?.addEventListener('click', () => orderDialog.close())
+  orderDialog?.addEventListener('close', () => orderForm?.querySelector<HTMLElement>('button[type="submit"]')?.focus())
 
   const faqSearch = root.querySelector<HTMLInputElement>('[data-faq-search]')
   const faqItems = [...root.querySelectorAll<HTMLElement>('[data-faq-item]')]

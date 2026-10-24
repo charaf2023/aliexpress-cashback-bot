@@ -34,9 +34,10 @@ describe('Cashly public homepage', () => {
     ['ar', 'كيف أربح؟'],
     ['en', 'Learn how'],
     ['fr', 'Découvrez comment'],
-  ] as const)('routes the %s primary CTA to the app and the secondary CTA to How It Works', (locale, learnLabel) => {
+  ] as const)('routes the %s hero CTA to the public generator and the secondary CTA to How It Works', (locale, learnLabel) => {
     const html = renderHomepage(locale)
-    expect(html.match(/class="button button-primary" href="\/app\/"/g)).toHaveLength(2)
+    expect(html).toContain('class="button button-primary" href="#generate-link" data-hero-start')
+    expect(html.match(/class="button button-primary" href="\/app\/"/g)).toHaveLength(1)
     expect(html).toContain('class="button button-secondary" href="#how"')
     expect(html).toContain(`<span>${learnLabel}</span>`)
     expect(html).toContain('<section class="section" id="how"')
@@ -136,12 +137,12 @@ describe('Cashly public homepage', () => {
     expect(css).toContain('.hero-visual { min-height: 350px; margin-inline: -28px; }')
   })
 
-  it('keeps Telegram web login safely disabled while preserving the Phase 3J.1C route', () => {
+  it('keeps disabled auth safe while retaining the Telegram OAuth route for enabled environments', () => {
     expect(publicSiteConfig.telegramLoginEnabled).toBe(false)
     expect(telegramAuthHref('/?utm_source=future')).toBe('/auth/telegram/start?return_to=%2F%3Futm_source%3Dfuture')
     const html = renderHomepage('en', '/?utm_source=future')
     expect(html).toContain('aria-disabled="true"')
-    expect(html).toContain('/auth/telegram/start?return_to=')
+    expect(html).toContain('data-auth-cta href="/app/" aria-disabled="true"')
     expect(html).not.toContain('oauth.telegram.org')
     expect(html).not.toContain('telegram-login')
   })

@@ -2,7 +2,7 @@ import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
 import { customerRequests } from './customer-requests'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
 import { trackMetaCashlyFunnelEvent, trackMetaCompleteRegistration, trackMetaPageView } from './meta-pixel'
-import { renderShopEstimate, type ShopEstimate } from './public-shop'
+import { pendingOrderResultText, renderShopEstimate, type ShopEstimate } from './public-shop'
 import { renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
@@ -713,6 +713,32 @@ export async function submitCustomerOrderReference(input: {
   }
 }
 
+/** The server holds the pending Order ID in an encrypted HttpOnly cookie. No browser storage is trusted. */
+export async function resumePendingOrderHandoff(input: {
+  locale: PublicLocale; result: HTMLElement | null; request?: ShopRequest; onCreated?: () => void
+}): Promise<boolean> {
+  const { locale, result, request = postCustomerJson,
+    onCreated = () => trackMetaCashlyFunnelEvent('CashbackRefAdded') } = input
+  try {
+    const response = await request('/api/customer/order-handoff/resume', {})
+    if (response.status === 204) return false
+    if (!response.ok) {
+      if (result) result.textContent = response.status === 410 ? pendingOrderResultText(locale, 'expired')
+        : response.status === 409 ? appText(locale, 'orderClaimConflict') : pendingOrderResultText(locale, 'failure')
+      return true
+    }
+    const data = await response.json() as { claimCreated?: boolean }
+    if (result) result.innerHTML = `<p>${escapeHtml(pendingOrderResultText(locale, 'success'))}</p><a href="/app/orders">${escapeHtml(appText(locale, 'myOrders'))} →</a>`
+    if (response.status === 201 && data.claimCreated === true) {
+      try { onCreated() } catch { /* Meta cannot block a valid claim. */ }
+    }
+    return true
+  } catch {
+    if (result) result.textContent = pendingOrderResultText(locale, 'failure')
+    return true
+  }
+}
+
 let stopCustomerSidebarMediaListener: (() => void) | null = null
 
 function installCustomerInteractions(root: HTMLElement, rerender: () => void, locale: PublicLocale = 'ar', preview = false, replacementPreview = false): void {
@@ -1270,6 +1296,13 @@ export async function initializeCustomerApp(root: HTMLElement, pathname = locati
       if (navigation !== customerNavigationGeneration) return
       root.innerHTML = renderCustomerAppPage(route, locale, data, preview,preview?0:meUnreadCount)
       installCustomerInteractions(root, run, locale, preview, replacementPreview)
+      if (!preview && route === '/app') {
+        const banner = document.createElement('div')
+        banner.className = 'customer-order-handoff-result customer-neon-card'
+        banner.setAttribute('role', 'status')
+        root.querySelector('.customer-dashboard')?.prepend(banner)
+        void resumePendingOrderHandoff({ locale, result: banner }).then(resumed => { if (!resumed) banner.remove() })
+      }
     } catch {
       if (navigation !== customerNavigationGeneration) return
       root.innerHTML = renderError(locale, route)

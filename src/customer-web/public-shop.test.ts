@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ generate: vi.fn(), feature: vi.fn(), business: vi.fn() }))
+const mocks = vi.hoisted(() => ({ generate: vi.fn(), feature: vi.fn(), business: vi.fn(), verify: vi.fn() }))
 vi.mock('../aliexpress/affiliate-links', async (original) => ({
   ...(await original<typeof import('../aliexpress/affiliate-links')>()),
   generateSmartAffiliateOfferResult: mocks.generate,
 }))
 vi.mock('../feature-controls/service', () => ({ checkFeatureControl: mocks.feature }))
 vi.mock('../cashback/config', () => ({ getCashbackBusinessConfig: mocks.business }))
+vi.mock('./turnstile', () => ({ verifyPublicTurnstile: mocks.verify }))
 import { postPublicShop } from './public-shop'
 
 const origin = 'https://cashly.example'
@@ -15,13 +16,14 @@ const env = { CASHLY_WEB_ORIGIN: origin, SHOP_BURST_LIMITER: allow, SHOP_MINUTE_
 const request = (body: object, headers: Record<string, string> = {}) => new Request(`${origin}/api/public/shop`, {
   method: 'POST', headers: { origin, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
 })
-const valid = { productUrl: 'https://www.aliexpress.com/item/1005001234567890.html', countryCode: 'DZ' }
+const valid = { productUrl: 'https://www.aliexpress.com/item/1005001234567890.html', countryCode: 'DZ', turnstileToken: 'fresh-test-token' }
 
 describe('public link generation boundary', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.feature.mockResolvedValue({ enabled: true })
     mocks.business.mockResolvedValue({ customerCommissionShareBps: 7000 })
+    mocks.verify.mockResolvedValue(true)
     mocks.generate.mockResolvedValue({
       offers: [{ key: 'standard', label: 'Offer', affiliateUrl: 'https://s.click.aliexpress.com/e/_safe', trackingId: 'private', sourceValue: 'private' }],
       indicativePriceUsd: '20.00', ordinaryCommissionRateBps: 1000,
@@ -40,11 +42,17 @@ describe('public link generation boundary', () => {
     expect(JSON.stringify(await postPublicShop(request(valid), env).then(r => r.json()))).not.toMatch(/commission|share|7000|1000/)
   })
 
+  it('accepts a maximum-length Turnstile token within the bounded public request', async () => {
+    expect((await postPublicShop(request({ ...valid, turnstileToken: 'x'.repeat(2048) }), env)).status).toBe(200)
+    expect(mocks.verify).toHaveBeenCalledOnce()
+  })
+
   it('rejects cross-origin, unsupported markets, excess metadata, and oversized bodies before provider work', async () => {
     expect((await postPublicShop(request(valid, { origin: 'https://evil.example' }), env)).status).toBe(403)
     expect((await postPublicShop(request({ ...valid, countryCode: 'XX' }), env)).status).toBe(400)
+    expect((await postPublicShop(request({ ...valid, productUrl: 'https://evil.example/item/1005001234567890.html' }), env)).status).toBe(422)
     expect((await postPublicShop(request({ ...valid, orderId: '123' }), env)).status).toBe(400)
-    expect((await postPublicShop(request({ ...valid, productUrl: 'a'.repeat(4096) }), env)).status).toBe(413)
+    expect((await postPublicShop(request({ ...valid, productUrl: 'a'.repeat(5000) }), env)).status).toBe(413)
     expect(mocks.generate).not.toHaveBeenCalled()
   })
 
@@ -70,6 +78,16 @@ describe('public link generation boundary', () => {
     allow.limit.mockResolvedValueOnce({ success: false })
     const response = await postPublicShop(request(valid, { 'cf-connecting-ip': '203.0.113.10' }), env)
     expect(response.status).toBe(429)
+    expect(mocks.feature).not.toHaveBeenCalled()
+    expect(mocks.generate).not.toHaveBeenCalled()
+  })
+
+  it('rejects missing or failed verification before provider work', async () => {
+    expect((await postPublicShop(request({ ...valid, turnstileToken: undefined }), env)).status).toBe(403)
+    mocks.verify.mockResolvedValueOnce(false)
+    const failure = await postPublicShop(request(valid), env)
+    expect(failure.status).toBe(403)
+    expect(await failure.json()).toEqual({ error: 'verification_required' })
     expect(mocks.feature).not.toHaveBeenCalled()
     expect(mocks.generate).not.toHaveBeenCalled()
   })

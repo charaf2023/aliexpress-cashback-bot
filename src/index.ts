@@ -79,6 +79,7 @@ import { captureWebAcquisitionHttp, appendAcquisitionCookie, captureWebAcquisiti
 import type { AcquisitionEnv } from './acquisition/service'
 import { getPromoMedia } from './promotions/media'
 import { postPublicShop } from './customer-web/public-shop'
+import { postPublicPendingOrder, postCustomerPendingOrderResume } from './customer-web/order-handoff'
 import { invalidateCustomerPromotionCaches } from './promotions/read-service'
 import { fetchFeaturedPromoProducts, fetchFeaturedPromotions, type FeaturedPromoDiscoveryOutcome, type FeaturedPromoInput, type FeaturedPromoFetchResult } from './aliexpress/featured-promo'
 
@@ -133,6 +134,13 @@ function identityDecisionPreflight(): MiddlewareHandler<{ Bindings: WorkerEnv }>
 for (const path of ['/api/customer/shop', '/api/customer/shop/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.shop))
 for (const path of ['/api/public/shop', '/api/public/shop/']) {
   app.use(path, preSessionRateLimit(['customer_api', 'customer_mutation', 'shop'], 'POST'))
+}
+for (const path of ['/api/public/order-handoff', '/api/public/order-handoff/']) {
+  app.use(path, preSessionRateLimit(['customer_api', 'customer_mutation', 'order_claim'], 'POST'))
+}
+for (const path of ['/api/customer/order-handoff/resume', '/api/customer/order-handoff/resume/']) {
+  app.use(path, preSessionRateLimit(['customer_api', 'customer_mutation', 'order_claim'], 'POST'))
+  app.use(path, customerMutationPreflight(64))
 }
 for (const path of ['/api/customer/orders', '/api/customer/orders/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.orderClaim))
 for (const path of ['/api/customer/country', '/api/customer/country/']) app.use(path, customerMutationPreflight(customerBodyByteCaps.country))
@@ -252,6 +260,8 @@ app.get('/media/promotions/:image', (c) => getPromoMedia(c.req.path, c.env.PROMO
 app.get('/api/customer/orders', (c) => getCustomerOrders(c.req.raw, c.env))
 app.post('/api/customer/orders', (c) => postCustomerOrderClaim(c.req.raw, c.env))
 app.post('/api/customer/orders/', (c) => postCustomerOrderClaim(c.req.raw, c.env))
+app.post('/api/customer/order-handoff/resume', (c) => postCustomerPendingOrderResume(c.req.raw, c.env))
+app.post('/api/customer/order-handoff/resume/', (c) => postCustomerPendingOrderResume(c.req.raw, c.env))
 app.get('/api/customer/cashback', (c) => getCustomerCashback(c.req.raw, c.env))
 app.get('/api/customer/notifications', (c) => getCustomerNotifications(c.req.raw, c.env))
 app.post('/api/customer/notifications/:id/read',(c)=>postCustomerNotificationRead(c.req.raw,c.req.param('id'),c.env))
@@ -262,6 +272,8 @@ app.post('/api/customer/shop', (c) => postCustomerShop(c.req.raw, c.env))
 app.post('/api/customer/shop/', (c) => postCustomerShop(c.req.raw, c.env))
 app.post('/api/public/shop', (c) => postPublicShop(c.req.raw, c.env))
 app.post('/api/public/shop/', (c) => postPublicShop(c.req.raw, c.env))
+app.post('/api/public/order-handoff', (c) => postPublicPendingOrder(c.req.raw, c.env))
+app.post('/api/public/order-handoff/', (c) => postPublicPendingOrder(c.req.raw, c.env))
 app.get('/api/customer/orders/:reference', (c) => getCustomerOrderDetailHttp(c.req.raw, c.req.param('reference'), c.env))
 app.get('/api/customer/withdrawal-options', (c) => getCustomerWithdrawalOptionsHttp(c.req.raw, c.env))
 app.post('/api/customer/withdrawals', (c) => postCustomerWithdrawal(c.req.raw, c.env))

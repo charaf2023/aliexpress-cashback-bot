@@ -1,4 +1,4 @@
-import { publicSiteConfig, telegramAuthHref } from './config'
+import { publicSiteConfig } from './config'
 import { publicText, type PublicLocale } from './i18n'
 import { publicContent, type PageIcon, type PublicRoute } from './public-pages-content'
 
@@ -10,7 +10,7 @@ export function escapeHtml(value: string): string {
   })[character]!)
 }
 
-export function icon(name: PageIcon | 'arrow' | 'menu' | 'play' | 'search'): string {
+export function icon(name: PageIcon | 'arrow' | 'menu' | 'play' | 'search' | 'account' | 'tag' | 'receipt' | 'copy' | 'external'): string {
   const paths = {
     arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
     bag: '<path d="M6 8h12l-1 11H7L6 8Z"/><path d="M9 9V6a3 3 0 0 1 6 0v3"/>',
@@ -24,6 +24,11 @@ export function icon(name: PageIcon | 'arrow' | 'menu' | 'play' | 'search'): str
     menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
     play: '<circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4V8Z"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>',
+    account: '<circle cx="12" cy="8" r="4"/><path d="M4.5 21a7.5 7.5 0 0 1 15 0"/>',
+    tag: '<path d="M3 12V4h8l10 10-7 7L3 12Z"/><circle cx="7.5" cy="8" r="1"/>',
+    receipt: '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2V3Z"/><path d="M8 8h8M8 12h8"/>',
+    copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+    external: '<path d="M13 4h7v7M20 4l-9 9"/><path d="M20 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h6"/>',
   }
   return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths[name]}</svg>`
 }
@@ -35,14 +40,14 @@ function activeAttribute(route: PublicRoute | null, target: PublicRoute): string
 export function renderHeader(locale: PublicLocale, route: PublicRoute | null, currentPath: string): string {
   const t = (key: Parameters<typeof publicText>[1]) => escapeHtml(publicText(locale, key))
   const nav = publicContent(locale).navigation
-  const authDisabled = !publicSiteConfig.telegramLoginEnabled
+  const authDisabled = !publicSiteConfig.telegramLoginEnabled && !publicSiteConfig.googleLoginEnabled
   const desktopLinks: Array<[PublicRoute, string]> = [
     ['/how-it-works', nav.how], ['/cashback', nav.cashback], ['/withdrawals', nav.withdrawals], ['/faq', nav.faq],
   ]
   const mobileLinks: Array<[PublicRoute, string]> = [
     ['/', nav.home], ...desktopLinks, ['/deals', nav.deals], ['/activity', nav.activity], ['/about', nav.about], ['/support', nav.support],
   ]
-  const authHref = telegramAuthHref(currentPath)
+  const authHref = '/app/'
   const link = ([href, label]: [PublicRoute, string]) => `<a href="${href}"${activeAttribute(route, href)}>${escapeHtml(label)}</a>`
 
   return `<header class="site-header" data-header>
@@ -59,13 +64,13 @@ export function renderHeader(locale: PublicLocale, route: PublicRoute | null, cu
             <option value="fr"${locale === 'fr' ? ' selected' : ''}>Fran&ccedil;ais</option>
           </select>
         </label>
-        <a class="button button-small button-auth${authDisabled ? ' is-disabled' : ''}" data-auth-cta href="${authHref}" aria-disabled="${authDisabled}"${authDisabled ? ` title="${t('loginUnavailable')}"` : ''}>${icon('telegram')}<span>${t('login')}</span></a>
+        <a class="button button-small button-auth${authDisabled ? ' is-disabled' : ''}" data-auth-cta href="${authHref}" aria-disabled="${authDisabled}"${authDisabled ? ` title="${t('loginUnavailable')}"` : ''}>${icon('account')}<span>${t('authEntry')}</span></a>
         <button class="menu-button" type="button" data-menu-button aria-expanded="false" aria-controls="mobile-navigation" aria-label="${t('menuOpen')}">${icon('menu')}</button>
       </div>
     </nav>
     <div class="mobile-nav" id="mobile-navigation" data-mobile-nav hidden>
       ${mobileLinks.map(link).join('')}
-      <a class="button button-auth${authDisabled ? ' is-disabled' : ''}" data-auth-cta href="${authHref}" aria-disabled="${authDisabled}">${icon('telegram')}<span>${t('login')}</span></a>
+      <a class="button button-auth${authDisabled ? ' is-disabled' : ''}" data-auth-cta href="${authHref}" aria-disabled="${authDisabled}">${icon('account')}<span>${t('authEntry')}</span></a>
     </div>
   </header>`
 }
