@@ -1,4 +1,4 @@
-import { SmartAffiliateLinkError, type AffiliateLinkEnv } from '../aliexpress/affiliate-links'
+import { generateSmartAffiliateOfferResult, SmartAffiliateLinkError, type AffiliateLinkEnv, type GeneratedAffiliateOffer } from '../aliexpress/affiliate-links'
 import { parseAliExpressOrderId } from '../aliexpress/order-id'
 import { getUserUsdCashbackBalance } from '../cashback/balance'
 import { claimOrderForUser, type ClaimEnv } from '../claims/service'
@@ -19,6 +19,7 @@ import {
   setCustomerDestination,
   CustomerDestinationError,
 } from '../countries/service'
+import { isProviderSupportedDestinationCountry } from '../countries/catalog'
 import { listEnabledPaymentMethods } from '../withdrawals/payment-methods'
 import { customerMethodPresentation } from '../withdrawals/method-presentation'
 import {
@@ -69,20 +70,45 @@ export async function createCustomerShoppingOffers(
   if (typeof productUrl !== 'string' || productUrl.length > 2048) throw new Error('invalid_link')
   try {
     const offers = await dependencies.generate(userId, productUrl, env)
-    const safeOffers = offers.map((offer) => {
-      const url = new URL(offer.affiliateUrl)
-      if (url.protocol !== 'https:'
-        || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) {
-        throw new Error('temporary_failure')
-      }
-      return { key: offer.key, label: offer.label, url: url.href }
-    })
+    const safeOffers = safeShoppingOffers(offers)
     try {
       await dependencies.record(userId, 'web', safeOffers.length, env)
     } catch {
       console.warn('Web shopping activity capture failed.', { error_category: 'acquisition_storage' })
     }
     return safeOffers
+  } catch (error) {
+    if (error instanceof SmartAffiliateLinkError) throw new Error(error.reason)
+    if (error instanceof CustomerDestinationError) throw new Error(error.reason)
+    throw new Error('temporary_failure')
+  }
+}
+
+function safeShoppingOffers(offers: readonly GeneratedAffiliateOffer[]) {
+  return offers.map((offer) => {
+    const url = new URL(offer.affiliateUrl)
+    if (url.protocol !== 'https:'
+      || !(url.hostname === 'aliexpress.com' || url.hostname.endsWith('.aliexpress.com'))) {
+      throw new Error('temporary_failure')
+    }
+    return { key: offer.key, label: offer.label, url: url.href }
+  })
+}
+
+/** Website result variant; shares the exact provider preflight and destination rules. */
+export async function createCustomerShoppingOfferResult(userId: number, productUrl: string, env: CustomerActionEnv) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) throw new Error('invalid_customer')
+  if (typeof productUrl !== 'string' || productUrl.length > 2048) throw new Error('invalid_link')
+  try {
+    const destination = await getCustomerDestination(userId, env)
+    if (!destination.confirmed) throw new CustomerDestinationError('onboarding_required')
+    if (!isProviderSupportedDestinationCountry(destination.code)) throw new CustomerDestinationError('unsupported')
+    const result = await generateSmartAffiliateOfferResult(productUrl, env, destination.code)
+    const offers = safeShoppingOffers(result.offers)
+    try { await recordShoppingOfferGenerated(userId, 'web', offers.length, env) }
+    catch { console.warn('Web shopping activity capture failed.', { error_category: 'acquisition_storage' }) }
+    return { offers, indicativePriceUsd: result.indicativePriceUsd,
+      ordinaryCommissionRateBps: result.ordinaryCommissionRateBps }
   } catch (error) {
     if (error instanceof SmartAffiliateLinkError) throw new Error(error.reason)
     if (error instanceof CustomerDestinationError) throw new Error(error.reason)

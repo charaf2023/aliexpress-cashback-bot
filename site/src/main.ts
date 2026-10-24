@@ -8,6 +8,7 @@ import { initializeCountryOnboarding, initializeCustomerApp, initializeIdentityD
 import { canonicalUrl } from './production-origin'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
 import { trackMetaPageView } from './meta-pixel'
+import { submitPublicShop } from './public-shop'
 
 void captureAcquisitionEntry()
 trackMetaPageView()
@@ -91,6 +92,18 @@ function render(locale: PublicLocale): void {
       toast.hidden = false
       window.setTimeout(() => { toast.hidden = true }, 3200)
     })
+  })
+
+  root.querySelector<HTMLFormElement>('[data-public-shop-form]')?.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const form = event.currentTarget as HTMLFormElement
+    const result = root.querySelector<HTMLElement>('[data-public-shop-result]')
+    const feedback = root.querySelector<HTMLElement>('[data-public-shop-feedback]')
+    if (result && feedback) void submitPublicShop({ form, result, feedback, locale })
+  })
+  root.querySelector<HTMLElement>('[data-public-shop-result]')?.addEventListener('click', (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-public-copy-url]')
+    if (button?.dataset.publicCopyUrl) void navigator.clipboard.writeText(button.dataset.publicCopyUrl).catch(() => undefined)
   })
 
   const faqSearch = root.querySelector<HTMLInputElement>('[data-faq-search]')

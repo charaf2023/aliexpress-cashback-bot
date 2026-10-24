@@ -19,7 +19,7 @@ import { PROCESSOR_FIELDS } from '../withdrawals/method-presentation'
 import { deliverSupportOutbox } from '../support/service'
 import { countCustomerUnreadNotifications,markCustomerNotificationRead } from '../notifications/read-state'
 import {
-  createCustomerShoppingOffers,
+  createCustomerShoppingOfferResult,
   createCustomerWebSupport,
   getCustomerOrderDetail,
   getCustomerCountry,
@@ -35,6 +35,8 @@ import {
   updateCustomerCountry,
   type CustomerActionEnv,
 } from './actions'
+import { getCashbackBusinessConfig } from '../cashback/config'
+import { estimatedPrepurchaseCashbackUsd } from '../cashback/prepurchase-estimate'
 
 export type CustomerActionHttpEnv = CustomerAuthEnv & CustomerActionEnv & PhaseARateLimitEnv & FeatureControlEnv
 
@@ -179,8 +181,20 @@ export async function postCustomerShop(request: Request, env: CustomerActionHttp
     return response({ error: 'invalid_request' }, 400)
   }
   try {
-    const offers = await createCustomerShoppingOffers(context.session.userId, body.productUrl, env)
-    return response({ offers }, 200)
+    const result = await createCustomerShoppingOfferResult(context.session.userId, body.productUrl, env)
+    let estimatedCashbackUsd: string | null = null
+    if (result.indicativePriceUsd && result.ordinaryCommissionRateBps) {
+      try {
+        const business = await getCashbackBusinessConfig(env)
+        estimatedCashbackUsd = estimatedPrepurchaseCashbackUsd({
+          indicativePriceUsd: result.indicativePriceUsd,
+          ordinaryCommissionRateBps: result.ordinaryCommissionRateBps,
+          customerShareBps: business.customerCommissionShareBps,
+        })
+      } catch { /* A missing estimate must not prevent link generation. */ }
+    }
+    return response({ offers: result.offers, indicativePriceUsd: result.indicativePriceUsd,
+      estimatedCashbackUsd }, 200)
   } catch (error) {
     const category = error instanceof Error ? error.message : 'temporary_failure'
     if (category === 'invalid_link' || category === 'non_affiliate') return response({ error: category }, 422)

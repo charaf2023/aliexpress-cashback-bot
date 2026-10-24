@@ -53,7 +53,11 @@ describe('Cashly authenticated customer web app', () => {
     const html = renderCustomerAppPage('/app', 'en', homeData)
     expect(html).toContain('customer-dashboard-promotion')
     expect(html).toContain('customer-dashboard-quad')
+    expect(html.indexOf('customer-dashboard-promotion')).toBeGreaterThan(html.indexOf('data-order-claim-form'))
+    expect(html).toContain('customer-dashboard-shortcuts')
     expect(html).toContain('data-shop-form')
+    expect(html).toContain('customer-shop-inline-result')
+    expect(html).not.toContain('data-shop-popup')
     expect(html).toContain('data-order-claim-form')
     expect(html).toContain('href="/app/orders"')
     expect(html).not.toContain('how-cashly-artwork')
@@ -631,6 +635,21 @@ describe('Cashly authenticated customer web app', () => {
     expect(popup.hidden).toBe(true)
     expect(submit.disabled).toBe(false)
     expect(form.dataset.submitting).toBe('false')
+  })
+
+  it('keeps home shopping results inline without opening a dialog', async () => {
+    const form = { dataset: {}, setAttribute: vi.fn() } as unknown as HTMLFormElement
+    const submit = { disabled: false, classList: { add: vi.fn(), remove: vi.fn() } } as unknown as HTMLButtonElement
+    const result = { innerHTML: '' } as HTMLElement
+    const generated = vi.fn()
+    await submitCustomerShopLink({ form, submit, label: { textContent: '' } as HTMLElement,
+      result, feedback: { textContent: '' } as HTMLElement, locale: 'en', productUrl: 'https://www.aliexpress.com/item/1.html',
+      request: async () => Response.json({ offers: [{ key: 'standard', label: 'Offer', url: 'https://s.click.aliexpress.com/e/_safe' }],
+        indicativePriceUsd: '20.00', estimatedCashbackUsd: '1.40' }),
+      onGenerated: generated })
+    expect(result.innerHTML).toContain('customer-shop-offer')
+    expect(result.innerHTML).toContain('~$1.40')
+    expect(generated).toHaveBeenCalledOnce()
   })
 
   it('tracks one usable shop-link result per successful generation, never invalid or failed results', async () => {

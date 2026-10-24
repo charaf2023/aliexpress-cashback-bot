@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   feature: vi.fn(),
   deliver: vi.fn(),
   markNotificationRead: vi.fn(), countUnreadNotifications: vi.fn(),
+  business: vi.fn(),
 }))
 
 vi.mock('../auth/http', () => ({
@@ -18,7 +19,7 @@ vi.mock('../auth/http', () => ({
   resolveCustomerSession: mocks.resolveSession,
 }))
 vi.mock('./actions', () => ({
-  createCustomerShoppingOffers: mocks.shop,
+  createCustomerShoppingOfferResult: mocks.shop,
   getCustomerOrderDetail: mocks.order,
   getCustomerWithdrawalOptions: mocks.options,
   submitCustomerWithdrawal: mocks.withdrawal,
@@ -41,6 +42,7 @@ vi.mock('../feature-controls/service', () => ({
   ),
 }))
 vi.mock('../support/service', () => ({ deliverSupportOutbox: mocks.deliver }))
+vi.mock('../cashback/config', () => ({ getCashbackBusinessConfig: mocks.business }))
 vi.mock('../notifications/read-state',()=>({
   markCustomerNotificationRead:mocks.markNotificationRead,
   countCustomerUnreadNotifications:mocks.countUnreadNotifications,
@@ -89,6 +91,7 @@ describe('C2 customer action HTTP boundary', () => {
     mocks.resolveMutation.mockResolvedValue(session)
     mocks.resolveSession.mockResolvedValue(session)
     mocks.feature.mockResolvedValue({ enabled: true })
+    mocks.business.mockResolvedValue({ customerCommissionShareBps: 7000 })
     mocks.deliver.mockResolvedValue({ sent: 1, manualReview: 0 })
     mocks.markNotificationRead.mockResolvedValue({notificationId:41,readAt:'2026-10-14T05:00:00.000Z'})
     mocks.countUnreadNotifications.mockResolvedValue(3)
@@ -233,10 +236,21 @@ describe('C2 customer action HTTP boundary', () => {
   })
 
   it('derives tracked-shopping customer authority only from the session', async () => {
-    mocks.shop.mockResolvedValue([{ key: 'standard', label: 'Standard', url: 'https://s.click.aliexpress.com/example' }])
+    mocks.shop.mockResolvedValue({ offers: [{ key: 'standard', label: 'Standard', url: 'https://s.click.aliexpress.com/example' }], indicativePriceUsd: null, ordinaryCommissionRateBps: null })
     const result = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
     expect(result.status).toBe(200)
     expect(mocks.shop).toHaveBeenCalledWith(71, 'https://www.aliexpress.com/item/1.html', env)
+  })
+
+  it('returns the same customer-safe server estimate for authenticated Shop', async () => {
+    mocks.shop.mockResolvedValue({ offers: [{ key: 'standard', label: 'Standard', url: 'https://s.click.aliexpress.com/example' }],
+      indicativePriceUsd: '20.00', ordinaryCommissionRateBps: 1000 })
+    const response = await postCustomerShop(request('/api/customer/shop', { productUrl: 'https://www.aliexpress.com/item/1.html' }), env)
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body).toEqual({ offers: [{ key: 'standard', label: 'Standard', url: 'https://s.click.aliexpress.com/example' }],
+      indicativePriceUsd: '20.00', estimatedCashbackUsd: '1.40' })
+    expect(JSON.stringify(body)).not.toMatch(/commission|share|7000|1000/)
   })
 
   it('marks exactly one owned notification from the authenticated session and is idempotent',async()=>{

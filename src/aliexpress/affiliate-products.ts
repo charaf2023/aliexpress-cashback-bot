@@ -36,7 +36,7 @@ export interface AffiliateProductDetailResponse {
 }
 
 export type AffiliateEligibility =
-  | { kind: 'eligible'; productId: string }
+  | { kind: 'eligible'; productId: string; indicativePriceUsd: string | null; ordinaryCommissionRateBps: number | null }
   | { kind: 'non_affiliate' }
   | { kind: 'temporary_failure' }
 
@@ -54,6 +54,16 @@ export function affiliateProductDetailParameters(
     country: destinationCountryCode,
     fields: 'product_id,product_title,promotion_link,commission_rate,hot_product_commission_rate,target_sale_price,target_sale_price_currency',
   }
+}
+
+/** AliExpress documents product-detail rates as percent strings (for example, "3.5%").
+ * Unmarked decimals are ambiguous and deliberately not interpreted. */
+export function parseOrdinaryCommissionRateBps(value: unknown): number | null {
+  if (typeof value !== 'string') return null
+  const match = /^(0|[1-9]\d{0,2})(?:\.(\d{1,2}))?%$/.exec(value.trim())
+  if (!match) return null
+  const bps = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0') || '0')
+  return bps > 0 && bps <= 10_000 ? bps : null
 }
 
 export async function checkAffiliateEligibility(
@@ -84,8 +94,14 @@ export async function checkAffiliateEligibility(
 
   const raw = response.result?.products?.product
   const products = Array.isArray(raw) ? raw : raw ? [raw] : []
-  if (products.some((product) => String(product.product_id ?? '') === productId)) {
-    return { kind: 'eligible', productId }
+  const product = products.find((item) => String(item.product_id ?? '') === productId)
+  if (product) {
+    const price = product.target_sale_price?.trim()
+    const indicativePriceUsd = product.target_sale_price_currency?.toUpperCase() === 'USD'
+      && price && /^(?:0|[1-9]\d{0,7})(?:\.\d{1,2})?$/.test(price) && Number(price) > 0
+      ? price : null
+    return { kind: 'eligible', productId, indicativePriceUsd,
+      ordinaryCommissionRateBps: parseOrdinaryCommissionRateBps(product.commission_rate) }
   }
 
   return { kind: 'non_affiliate' }

@@ -275,6 +275,14 @@ export async function generateSmartAffiliateOffers(
   env: AffiliateLinkEnv,
   destinationCountryCode?: string,
 ): Promise<GeneratedAffiliateOffer[]> {
+  return (await generateSmartAffiliateOfferResult(sourceUrl, env, destinationCountryCode)).offers
+}
+
+export async function generateSmartAffiliateOfferResult(
+  sourceUrl: string,
+  env: AffiliateLinkEnv,
+  destinationCountryCode?: string,
+): Promise<{ offers: GeneratedAffiliateOffer[]; indicativePriceUsd: string | null; ordinaryCommissionRateBps: number | null }> {
   let resolved
   try {
     resolved = await resolveAliExpressProductLink(sourceUrl)
@@ -313,5 +321,6 @@ export async function generateSmartAffiliateOffers(
   if (offers.length === 0) {
     throw new SmartAffiliateLinkError('temporary_failure')
   }
-  return offers
+  return { offers, indicativePriceUsd: eligibility.indicativePriceUsd,
+    ordinaryCommissionRateBps: eligibility.ordinaryCommissionRateBps }
 }

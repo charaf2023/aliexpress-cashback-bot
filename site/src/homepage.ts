@@ -1,6 +1,7 @@
 import { publicSiteConfig } from './config'
 import { localeDirection, publicText, type PublicLocale, type TranslationKey } from './i18n'
 import { escapeHtml, external, icon, renderAuthToast, renderFooter, renderHeader } from './shared'
+import { renderPublicShop } from './public-shop'
 
 const homepageExperience: Record<PublicLocale, {
   steps: Array<{ title: string; body: string }>
@@ -170,6 +171,8 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
           </div>
         </div>
       </section>
+
+      ${renderPublicShop(locale)}
 
       <section class="section" id="how">
         <div class="container">${sectionHeading(locale, 'howKicker', 'howTitle', 'howLead')}

@@ -2,6 +2,7 @@ import { googleAuthHref, publicSiteConfig, telegramAuthHref } from './config'
 import { customerRequests } from './customer-requests'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
 import { trackMetaCashlyFunnelEvent, trackMetaCompleteRegistration, trackMetaPageView } from './meta-pixel'
+import { renderShopEstimate, type ShopEstimate } from './public-shop'
 import { renderDealsPage, promoWords, type HomePromotionHeroResponse, type HomePromotionsResponse } from './customer-promotions'
 import { appText, featureUnavailableText, type CustomerAppTextKey } from './customer-app-i18n'
 import type {
@@ -189,13 +190,13 @@ function renderCustomerHome(locale: PublicLocale, data: CustomerHomeData): strin
   const promotionDestination = hero?.ctaPath || '/app/deals'
   const promotionAction = hero?.ctaText[locale] || appText(locale, 'view')
   return `<div class="customer-dashboard">
-    <section class="customer-dashboard-promotion customer-neon-card" aria-label="${escapeHtml(promotionTitle)}"><strong>${escapeHtml(promotionTitle)}</strong><a href="${escapeHtml(promotionDestination)}">${escapeHtml(promotionAction)} →</a></section>
     ${renderBalanceQuad(locale, data.dashboard, true)}
-    <a class="customer-dashboard-balance-link" href="/app/balance">${escapeHtml(appText(locale, 'balance'))} →</a>
+    <nav class="customer-dashboard-shortcuts" aria-label="${escapeHtml(appText(locale, 'dashboard'))}"><a href="/app/balance">${escapeHtml(appText(locale, 'balance'))} →</a><a href="/app/orders">${escapeHtml(appText(locale, 'myOrders'))} (${data.dashboard.counts.trackedOrderCount}) →</a></nav>
     <div class="customer-dashboard-actions">
-      <section class="customer-form-card customer-neon-card customer-dashboard-action customer-shop-flow"><h2>${escapeHtml(appText(locale, 'shopPage'))}</h2><form data-shop-form aria-busy="false"><label>${escapeHtml(appText(locale, 'productLink'))}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span><span data-shop-submit-label>${escapeHtml(appText(locale, 'createOffers'))}</span></button></form><div class="customer-result customer-shop-feedback" data-shop-feedback aria-live="polite"></div>${shopPopup(locale)}</section>
-      <section class="customer-form-card customer-neon-card customer-dashboard-action"><h2>${escapeHtml(appText(locale, 'addOrderTitle'))}</h2><form data-order-claim-form><label>${escapeHtml(appText(locale, 'orderIdLabel'))}<input name="orderId" type="text" inputmode="numeric" pattern="[0-9]{10,30}" minlength="10" maxlength="30" required autocomplete="off"></label><button class="customer-button customer-button--orange" type="submit">${escapeHtml(appText(locale, 'addOrderAction'))}</button></form><div class="customer-result" data-order-claim-result aria-live="polite"></div><a class="customer-dashboard-orders" href="/app/orders">${escapeHtml(appText(locale, 'myOrders'))} (${data.dashboard.counts.trackedOrderCount}) →</a></section>
+      <section class="customer-form-card customer-neon-card customer-dashboard-action customer-shop-flow"><h2>${escapeHtml(appText(locale, 'shopPage'))}</h2><form data-shop-form aria-busy="false"><label>${escapeHtml(appText(locale, 'productLink'))}<input name="productUrl" type="url" inputmode="url" required maxlength="2048" autocomplete="off" placeholder="https://www.aliexpress.com/item/…"></label><button class="customer-button customer-button--orange customer-shop-submit" type="submit" data-shop-submit><span class="customer-button-spinner" aria-hidden="true"></span><span data-shop-submit-label>${escapeHtml(appText(locale, 'createOffers'))}</span></button></form><div class="customer-result customer-shop-feedback" data-shop-feedback aria-live="polite"></div><div class="customer-shop-inline-result customer-shop-offers" data-shop-result aria-live="polite"></div></section>
+      <section class="customer-form-card customer-neon-card customer-dashboard-action"><h2>${escapeHtml(appText(locale, 'addOrderTitle'))}</h2><form data-order-claim-form><label>${escapeHtml(appText(locale, 'orderIdLabel'))}<input name="orderId" type="text" inputmode="numeric" pattern="[0-9]{10,30}" minlength="10" maxlength="30" required autocomplete="off"></label><button class="customer-button customer-button--orange" type="submit">${escapeHtml(appText(locale, 'addOrderAction'))}</button></form><div class="customer-result" data-order-claim-result aria-live="polite"></div></section>
     </div>
+    <section class="customer-dashboard-promotion customer-neon-card" aria-label="${escapeHtml(promotionTitle)}"><strong>${escapeHtml(promotionTitle)}</strong><a href="${escapeHtml(promotionDestination)}">${escapeHtml(promotionAction)} →</a></section>
   </div>`
 }
 
@@ -610,8 +611,8 @@ export async function submitCustomerShopLink(input: {
   label: HTMLElement
   result: HTMLElement
   feedback: HTMLElement
-  popup: HTMLElement
-  dialog: HTMLElement
+  popup?: HTMLElement
+  dialog?: HTMLElement
   productUrl: FormDataEntryValue | null
   locale: PublicLocale
   request?: ShopRequest
@@ -626,7 +627,7 @@ export async function submitCustomerShopLink(input: {
   submit.classList.add('is-loading')
   label.textContent = appText(locale, 'generatingOffers')
   feedback.textContent = ''
-  closeShopResultPopup(popup)
+  if (popup) closeShopResultPopup(popup)
   try {
     const response = await request('/api/customer/shop', { productUrl })
     if (!response.ok) {
@@ -642,13 +643,14 @@ export async function submitCustomerShopLink(input: {
             : appText(locale, 'actionError')
       return true
     }
-    const data = await response.json() as { offers: CustomerShopOffer[] }
+    const data = await response.json() as { offers: CustomerShopOffer[] } & ShopEstimate
     const renderedOffers = renderShopOffers(locale, data.offers)
-    result.innerHTML = renderedOffers
-    popup.hidden = renderedOffers.length === 0
+    result.innerHTML = renderedOffers.length > 0 && !popup
+      ? `${renderShopEstimate(locale, data)}${renderedOffers}` : renderedOffers
+    if (popup) popup.hidden = renderedOffers.length === 0
     if (renderedOffers.length > 0) {
-      if (typeof document !== 'undefined') document.body.classList.add('customer-dialog-open')
-      dialog.focus()
+      if (popup && typeof document !== 'undefined') document.body.classList.add('customer-dialog-open')
+      dialog?.focus()
       try { onGenerated() } catch { /* Analytics cannot block a usable shopping link. */ }
     }
     return true
@@ -934,9 +936,9 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       const dialog = root.querySelector<HTMLElement>('[data-shop-dialog]')
       const submit = form.querySelector<HTMLButtonElement>('[data-shop-submit]')
       const label = submit?.querySelector<HTMLElement>('[data-shop-submit-label]')
-      if (!result || !feedback || !popup || !dialog || !submit || !label) return
+      if (!result || !feedback || !submit || !label) return
       await submitCustomerShopLink({
-        form, submit, label, result, feedback, popup, dialog, locale,
+        form, submit, label, result, feedback, popup: popup ?? undefined, dialog: dialog ?? undefined, locale,
         productUrl: new FormData(form).get('productUrl'),
       })
     })
@@ -950,7 +952,7 @@ function installCustomerInteractions(root: HTMLElement, rerender: () => void, lo
       const submit = root.querySelector<HTMLButtonElement>('[data-shop-submit]')
       closeShopResultPopup(event.currentTarget as HTMLElement, submit ?? undefined)
     })
-    root.querySelector<HTMLElement>('[data-shop-popup]')?.addEventListener('click', async (event) => {
+    root.querySelector<HTMLElement>('[data-shop-popup], .customer-shop-inline-result')?.addEventListener('click', async (event) => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-copy-shop-url]')
       const url = button?.dataset.copyShopUrl
       if (!button || !url) return
