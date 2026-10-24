@@ -8,7 +8,7 @@ import { initializeCountryOnboarding, initializeCustomerApp, initializeIdentityD
 import { canonicalUrl } from './production-origin'
 import { captureAcquisitionEntry } from './acquisition-bootstrap'
 import { trackMetaPageView } from './meta-pixel'
-import { submitPublicOrder, submitPublicShop } from './public-shop'
+import { scrollToPublicOrderCard, submitPublicOrder, submitPublicShop } from './public-shop'
 
 void captureAcquisitionEntry()
 trackMetaPageView()
@@ -111,6 +111,14 @@ function render(locale: PublicLocale): void {
     if (result && feedback) void submitPublicShop({ form, result, feedback, demo: root.querySelector('[data-public-shop-demo]'), locale })
   })
   root.querySelector<HTMLElement>('[data-public-shop-result]')?.addEventListener('click', (event) => {
+    const orderShortcut = (event.target as HTMLElement).closest<HTMLAnchorElement>('[data-public-order-scroll]')
+    if (orderShortcut) {
+      if (scrollToPublicOrderCard(root, matchMedia('(prefers-reduced-motion: reduce)').matches)) {
+        event.preventDefault()
+        history.replaceState(null, '', `${location.pathname}${location.search}#public-order-card`)
+      }
+      return
+    }
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-public-copy-url]')
     if (button?.dataset.publicCopyUrl) void navigator.clipboard.writeText(button.dataset.publicCopyUrl).catch(() => undefined)
   })

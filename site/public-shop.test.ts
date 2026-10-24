@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { renderPublicShop, renderPublicShopResult, renderShopEstimate, submitPublicOrder, submitPublicShop } from './src/public-shop'
+import { renderPublicShop, renderPublicShopResult, renderShopEstimate, scrollToPublicOrderCard, submitPublicOrder, submitPublicShop } from './src/public-shop'
 import { renderHomepage } from './src/homepage'
 
 vi.mock('./src/turnstile', () => ({ challengeAnonymousAction: vi.fn(async () => ({ token: 'fresh-test-token', finish: vi.fn() })) }))
@@ -37,10 +37,28 @@ describe('public homepage shopping card', () => {
     expect(html).toContain('$12.50')
     expect(html).toContain('Estimated cashback')
     expect(html).toContain('Available after your order is confirmed')
-    expect(html).toContain('href="#public-order-title"')
+    expect(html).toContain('href="#public-order-card" data-public-order-scroll')
     expect(html).toContain('data-public-copy-url')
     expect(renderPublicShopResult('en', { offers: [{ url: 'https://evil.example/' }], indicativePriceUsd: '12.50' })).toBe('')
     expect(renderPublicShopResult('en', { offers: [{ url: 'https://s.click.aliexpress.com/e/_safe' }], indicativePriceUsd: '<script>' })).not.toContain('<script>')
+  })
+
+  it('centers the orange Order ID card from the generated-link shortcut, not the How-To section', () => {
+    const page = renderPublicShop('en')
+    const result = renderPublicShopResult('en', { offers: [{ url: 'https://s.click.aliexpress.com/e/_safe' }] })
+    expect(page).toContain('class="public-order-card" id="public-order-card"')
+    expect(result).toContain('href="#public-order-card" data-public-order-scroll')
+    expect(result).not.toContain('href="#how"')
+    const entrypoint = readFileSync('site/src/main.ts', 'utf8')
+    expect(entrypoint).toContain("closest<HTMLAnchorElement>('[data-public-order-scroll]')")
+    expect(entrypoint).toContain('scrollToPublicOrderCard(root,')
+    const card = { scrollIntoView: vi.fn() } as unknown as HTMLElement
+    const root = { querySelector: vi.fn((selector: string) => selector === '#public-order-card' ? card : null) } as unknown as ParentNode
+    expect(scrollToPublicOrderCard(root, false)).toBe(true)
+    expect(card.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+    expect(scrollToPublicOrderCard(root, true)).toBe(true)
+    expect(card.scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'auto', block: 'center' })
+    expect(root.querySelector).toHaveBeenCalledWith('#public-order-card')
   })
 
   it.each(['ar', 'en', 'fr'] as const)('renders a derived amount but no internal percentages in %s', (locale) => {
@@ -63,7 +81,7 @@ describe('public homepage shopping card', () => {
     await submitPublicShop({ ...input, request: async () => Response.json({ offers: [{ url: 'https://s.click.aliexpress.com/e/_safe' }], indicativePriceUsd: null }) })
     expect(onGenerated).toHaveBeenCalledOnce()
     expect(result.hidden).toBe(false)
-    expect(result.innerHTML).toContain('href="#public-order-title"')
+    expect(result.innerHTML).toContain('href="#public-order-card" data-public-order-scroll')
   })
 
   it('does not request a provider link or emit Meta when the challenge fails', async () => {

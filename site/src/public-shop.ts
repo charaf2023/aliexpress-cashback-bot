@@ -44,7 +44,7 @@ export function renderPublicShop(locale: PublicLocale): string {
     <div class="public-shop-result" data-public-shop-result aria-live="polite" hidden></div>
   </div>
   <div class="public-after-purchase" aria-label="${escapeHtml(flow.after)}"><span class="public-after-purchase-line" aria-hidden="true"></span><strong>${escapeHtml(flow.after)}</strong><small>AFTER PURCHASE</small><svg viewBox="0 0 24 43" aria-hidden="true" focusable="false"><path d="M12 2v34m-9-9 9 9 9-9"/></svg></div>
-  <section class="public-order-card" aria-labelledby="public-order-title"><div class="public-order-heading">${icon('receipt')}<div><h2 id="public-order-title">${escapeHtml(flow.orderTitle)}</h2><p>${escapeHtml(flow.orderBody)}</p></div></div><form data-public-order-form aria-busy="false"><label>${escapeHtml(flow.orderLabel)}<input name="orderId" type="text" inputmode="numeric" pattern="[0-9]{10,30}" minlength="10" maxlength="30" autocomplete="off" required></label><button class="button button-primary" type="submit">${icon('receipt')}<span data-public-order-button-label>${escapeHtml(flow.orderAction)}</span></button><div class="public-turnstile" data-public-turnstile aria-label="${escapeHtml(verificationCopy[locale].label)}"></div></form><p data-public-order-feedback role="status" aria-live="polite"></p></section>
+  <section class="public-order-card" id="public-order-card" aria-labelledby="public-order-title"><div class="public-order-heading">${icon('receipt')}<div><h2 id="public-order-title">${escapeHtml(flow.orderTitle)}</h2><p>${escapeHtml(flow.orderBody)}</p></div></div><form data-public-order-form aria-busy="false"><label>${escapeHtml(flow.orderLabel)}<input name="orderId" type="text" inputmode="numeric" pattern="[0-9]{10,30}" minlength="10" maxlength="30" autocomplete="off" required></label><button class="button button-primary" type="submit">${icon('receipt')}<span data-public-order-button-label>${escapeHtml(flow.orderAction)}</span></button><div class="public-turnstile" data-public-turnstile aria-label="${escapeHtml(verificationCopy[locale].label)}"></div></form><p data-public-order-feedback role="status" aria-live="polite"></p></section>
   <dialog class="public-order-dialog" data-public-order-dialog aria-labelledby="public-order-auth-title"><button class="public-order-close" type="button" data-public-order-close aria-label="${escapeHtml(flow.close)}">×</button><div class="public-order-auth-icon">${icon('account')}</div><h2 id="public-order-auth-title">${escapeHtml(flow.authTitle)}</h2><p>${escapeHtml(flow.authBody)}</p><div class="public-order-auth-actions">${publicSiteConfig.googleLoginEnabled ? `<a class="button button-primary" href="${googleAuthHref('/app/', locale)}">${escapeHtml(flow.google)}</a>` : ''}${publicSiteConfig.telegramLoginEnabled ? `<a class="button button-secondary" href="${telegramAuthHref('/app/')}">${escapeHtml(flow.telegram)}</a>` : ''}</div></dialog>
   </div></section>`
 }
@@ -57,7 +57,14 @@ export function renderPublicShopResult(locale: PublicLocale, data: PublicShopRes
   })
   if (offers.length === 0) return ''
   const more = offers.length > 1 ? `<details class="public-shop-more"><summary>${escapeHtml(funnelCopy[locale].more)} (${offers.length - 1})</summary>${offers.slice(1).join('')}</details>` : ''
-  return `<div class="public-shop-result-heading"><h3>${icon('cashback')}${escapeHtml(t.ready)}</h3></div>${renderShopEstimate(locale, data)}${offers[0]}${more}<div class="public-shop-followup"><p>${escapeHtml(t.after)}</p><a class="button button-secondary" href="#public-order-title">${icon('receipt')}${escapeHtml(funnelCopy[locale].orderAction)}</a></div>`
+  return `<div class="public-shop-result-heading"><h3>${icon('cashback')}${escapeHtml(t.ready)}</h3></div>${renderShopEstimate(locale, data)}${offers[0]}${more}<div class="public-shop-followup"><p>${escapeHtml(t.after)}</p><a class="button button-secondary" href="#public-order-card" data-public-order-scroll>${icon('receipt')}${escapeHtml(funnelCopy[locale].orderAction)}</a></div>`
+}
+
+export function scrollToPublicOrderCard(root: ParentNode, reducedMotion: boolean): boolean {
+  const card = root.querySelector<HTMLElement>('#public-order-card')
+  if (!card) return false
+  card.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'center' })
+  return true
 }
 
 export function renderShopEstimate(locale: PublicLocale, data: ShopEstimate): string {
