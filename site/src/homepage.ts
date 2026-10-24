@@ -11,17 +11,18 @@ const homepageExperience: Record<PublicLocale, {
     notEligible: string; reversed: string
   }
   withdrawals: Array<{ title: string; body: string; icon: 'wallet' | 'cashback' | 'sparkle' }>
+  minimum: { title: string; value: string; body: string }
   platform: { kicker: string; title: string; body: string; web: string; telegram: string }
 }> = {
   ar: {
     steps: [
-      { title: 'ابدأ مع Cashly', body: 'اختر منتجك وأنشئ رابط الكاش باك من Cashly.' },
-      { title: 'افتح AliExpress عبر Cashly', body: 'استخدم رابط الكاش باك للانتقال إلى المنتج.' },
-      { title: 'أكمل الشراء كالمعتاد', body: 'أتمم طلبك على AliExpress بصورة طبيعية.' },
-      { title: 'أضف رقم المرجع إلى Cashly', body: 'افتح AliExpress ← طلباتي. ابحث عن طلبك وانسخ رقم المرجع، ثم ارجع إلى حسابك في Cashly والصقه في إضافة رقم المرجع.' },
-      { title: 'انتظر تحديث المنصة', body: 'بعد الشراء، ننتظر تحديث المنصة من دون خطوات إضافية منك.' },
-      { title: 'تابع تقدّم الكاش باك', body: 'إذا كان الطلب مؤهلاً، فسيستمر الكاش باك في التقدّم عبر مراحله.' },
-      { title: 'تااادا! الكاش باك جاهز', body: 'عندما يصبح الكاش باك متاحاً ويبلغ الحد الأدنى، يمكنك طلب سحب رصيدك المتاح.' },
+      { title: 'اختار المنتج', body: 'لقى المنتج لي يعجبك في AliExpress وانسخ رابط المنتج.' },
+      { title: 'حط الرابط في Cashly', body: 'ارجع لـ Cashly والصق رابط المنتج باش نجهزلك رابط الكاش باك.' },
+      { title: 'اشري من رابط الكاش باك', body: 'افتح الرابط لي عطاهولك Cashly واشري نفس المنتج عادي من AliExpress.' },
+      { title: 'انسخ رقم الطلب', body: 'بعد ما تشري، روح لحسابك في AliExpress ثم الطلبات، وانسخ رقم الطلب.' },
+      { title: 'ضيف رقم الطلب في Cashly', body: 'ارجع لحسابك في Cashly والصق رقم الطلب باش نربط الكاش باك بطلبك.' },
+      { title: 'استنى التأكيد', body: 'نستناو AliExpress يأكد الطلب والكاش باك. تقدر تتابع الحالة من طلباتك.' },
+      { title: 'TADAAA!', body: 'كي يصبح الكاش باك متاح، تلقاه في رصيدك وتقدر تسحبو لما توصل للحد الأدنى.' },
     ],
     lifecycle: {
       title: 'رحلة الطلب والكاش باك', lead: 'شرح مبسّط لما تراه في حسابك، من إضافة الطلب إلى السحب.',
@@ -37,21 +38,22 @@ const homepageExperience: Record<PublicLocale, {
       reversed: 'تم عكس الكاش باك قبل إتاحته — راجع تفاصيل الطلب',
     },
     withdrawals: [
-      { title: 'USDT', body: 'اسحب إلى محفظة USDT عبر الطريقة المتاحة داخل Cashly.', icon: 'wallet' },
-      { title: 'تعبئة الهاتف', body: 'اختر تعبئة الهاتف عندما تكون متاحة لحسابك.', icon: 'cashback' },
-      { title: 'الحد الأدنى $5.00', body: 'ابدأ السحب عند وصول رصيدك المتاح إلى الحد الأدنى الحالي.', icon: 'sparkle' },
+      { title: 'USDT', body: 'اسحب رصيدك إلى محفظة USDT بالطريقة المتاحة داخل Cashly.', icon: 'wallet' },
+      { title: 'تعبئة الهاتف', body: 'حوّل رصيدك إلى تعبئة للهاتف عندما تكون هذه الطريقة متاحة لحسابك.', icon: 'cashback' },
+      { title: 'CCP / BaridiMob', body: 'اسحب رصيدك بالدينار إلى حساب CCP / BaridiMob عندما تكون هذه الطريقة متاحة لحسابك.', icon: 'wallet' },
     ],
+    minimum: { title: 'الحد الأدنى للسحب', value: '5$', body: 'تقدر تبدأ السحب كي يوصل رصيدك المتاح إلى 5$ أو أكثر.' },
     platform: { kicker: 'منصة واحدة، واجهتان', title: 'Telegram + Web', body: 'Cashly متاح عبر الموقع وTelegram — واجهتان لنفس منصة Cashly.', web: 'فتح حسابي على الموقع', telegram: 'فتح Cashly على Telegram' },
   },
   en: {
     steps: [
-      { title: 'Start with Cashly', body: 'Choose your product and create a cashback link in Cashly.' },
-      { title: 'Open AliExpress through Cashly', body: 'Use your cashback link to open the product.' },
-      { title: 'Complete your purchase normally', body: 'Finish your order normally on AliExpress.' },
-      { title: 'Add your Ref. Number to Cashly', body: 'Open AliExpress → My Orders. Find your order and copy its Ref. Number. Then return to your Cashly account and paste it into Add Ref. Number.' },
-      { title: 'Wait for the platform update', body: 'After your purchase, wait for the platform update—nothing else is needed from you.' },
-      { title: 'Follow cashback progress', body: 'If eligible, your cashback continues through its stages.' },
-      { title: 'TADAAA — cashback is ready', body: 'Once cashback is available and reaches the minimum, you can request withdrawal of your available balance.' },
+      { title: 'Choose a product', body: 'Find a product you like on AliExpress and copy its link.' },
+      { title: 'Paste the link in Cashly', body: 'Paste the product link in Cashly to create your cashback shopping link.' },
+      { title: 'Buy through your cashback link', body: 'Open the Cashly link and buy the same product on AliExpress.' },
+      { title: 'Copy your Order ID', body: 'After buying, open My Orders on AliExpress and copy the Order ID.' },
+      { title: 'Add the Order ID in Cashly', body: 'Paste the Order ID in Cashly so we can link it to your account.' },
+      { title: 'Wait for confirmation', body: 'Wait for AliExpress to confirm the order and cashback. Follow it in My Orders.' },
+      { title: 'TADAAA!', body: 'When cashback becomes available, it appears in your balance. Withdraw once you reach the minimum.' },
     ],
     lifecycle: {
       title: 'Your order and cashback journey', lead: 'A customer-safe view of what happens from adding an order to withdrawing cashback.',
@@ -69,19 +71,20 @@ const homepageExperience: Record<PublicLocale, {
     withdrawals: [
       { title: 'USDT', body: 'Withdraw to a USDT wallet using the method shown in Cashly.', icon: 'wallet' },
       { title: 'Mobile top-up', body: 'Choose mobile top-up when it is available for your account.', icon: 'cashback' },
-      { title: '$5.00 minimum', body: 'Start a withdrawal when your available balance reaches the current minimum.', icon: 'sparkle' },
+      { title: 'CCP / BaridiMob', body: 'Withdraw your balance in dinars to CCP / BaridiMob when this method is available for your account.', icon: 'wallet' },
     ],
+    minimum: { title: 'Minimum withdrawal', value: '$5', body: 'You can withdraw once your available balance reaches $5 or more.' },
     platform: { kicker: 'One platform, two interfaces', title: 'Telegram + Web', body: 'Cashly is available on Web and Telegram — two ways to access the same Cashly platform.', web: 'Open my Web account', telegram: 'Open Cashly on Telegram' },
   },
   fr: {
     steps: [
-      { title: 'Commencez avec Cashly', body: 'Choisissez votre produit et créez un lien cashback dans Cashly.' },
-      { title: 'Ouvrez AliExpress via Cashly', body: 'Utilisez votre lien cashback pour ouvrir le produit.' },
-      { title: 'Finalisez votre achat normalement', body: 'Terminez votre commande normalement sur AliExpress.' },
-      { title: 'Ajoutez votre numéro de référence à Cashly', body: 'Ouvrez AliExpress → Mes commandes. Trouvez votre commande et copiez son numéro de référence, puis revenez sur votre compte Cashly et collez-le dans Ajouter un numéro de référence.' },
-      { title: 'Attendez la mise à jour de la plateforme', body: 'Après l’achat, aucune autre action n’est nécessaire de votre part.' },
-      { title: 'Suivez la progression du cashback', body: 'Si la commande est éligible, le cashback poursuit ses étapes.' },
-      { title: 'TADAAA — le cashback est prêt', body: 'Une fois disponible et le minimum atteint, vous pouvez demander le retrait de votre solde disponible.' },
+      { title: 'Choisissez un produit', body: 'Trouvez un produit sur AliExpress et copiez son lien.' },
+      { title: 'Collez le lien dans Cashly', body: 'Collez le lien du produit dans Cashly pour créer votre lien cashback.' },
+      { title: 'Achetez via le lien cashback', body: 'Ouvrez le lien Cashly et achetez le même produit sur AliExpress.' },
+      { title: 'Copiez le numéro de commande', body: 'Après l’achat, ouvrez Mes commandes sur AliExpress et copiez le numéro.' },
+      { title: 'Ajoutez le numéro dans Cashly', body: 'Collez le numéro dans Cashly pour relier la commande à votre compte.' },
+      { title: 'Attendez la confirmation', body: 'AliExpress doit confirmer la commande et le cashback. Suivez-la dans Mes commandes.' },
+      { title: 'TADAAA !', body: 'Quand le cashback est disponible, il apparaît dans votre solde. Retirez-le une fois le minimum atteint.' },
     ],
     lifecycle: {
       title: 'Le parcours de votre commande et du cashback', lead: 'Une vue simple, de l’ajout de la commande jusqu’au retrait.',
@@ -99,8 +102,9 @@ const homepageExperience: Record<PublicLocale, {
     withdrawals: [
       { title: 'USDT', body: 'Retirez vers un portefeuille USDT avec la méthode proposée dans Cashly.', icon: 'wallet' },
       { title: 'Recharge mobile', body: 'Choisissez la recharge mobile lorsqu’elle est disponible pour votre compte.', icon: 'cashback' },
-      { title: 'Minimum de 5,00 $', body: 'Demandez un retrait lorsque le solde disponible atteint le minimum actuel.', icon: 'sparkle' },
+      { title: 'CCP / BaridiMob', body: 'Retirez votre solde en dinars vers CCP / BaridiMob lorsque cette méthode est disponible pour votre compte.', icon: 'wallet' },
     ],
+    minimum: { title: 'Retrait minimum', value: '5 $', body: 'Vous pouvez retirer dès que votre solde disponible atteint 5 $ ou plus.' },
     platform: { kicker: 'Une plateforme, deux interfaces', title: 'Telegram + Web', body: 'Cashly est disponible sur le Web et Telegram — deux façons d’accéder à la même plateforme Cashly.', web: 'Ouvrir mon compte Web', telegram: 'Ouvrir Cashly sur Telegram' },
   },
 }
@@ -126,7 +130,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
   const experience = homepageExperience[locale]
   const faqKeys: Array<[TranslationKey, TranslationKey]> = [
     ['faqOneQ', 'faqOneA'], ['faqTwoQ', 'faqTwoA'], ['faqThreeQ', 'faqThreeA'],
-    ['faqFourQ', 'faqFourA'], ['faqFiveQ', 'faqFiveA'], ['faqSixQ', 'faqSixA'],
+    ['faqFourQ', 'faqFourA'], ['faqFiveQ', 'faqFiveA'], ['faqSixQ', 'faqSixA'], ['faqSevenQ', 'faqSevenA'],
   ]
   return `<div class="site-shell" lang="${locale}" dir="${direction}" data-locale="${locale}">
     <a class="skip-link" href="#main">${t('skip')}</a>
@@ -177,7 +181,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
       <section class="section" id="how">
         <div class="container">${sectionHeading(locale, 'howKicker', 'howTitle', 'howLead')}
           <div class="cashly-flow" aria-label="${t('howTitle')}">
-            ${experience.steps.map((step, index) => `<div class="cashly-flow-node${index === experience.steps.length - 1 ? ' cashly-flow-node--celebration' : ''}"><article class="glass-card step-card reveal"><div class="card-top"><span class="icon-box">${icon((['sparkle','bag','cashback','history','history','cashback','wallet'] as const)[index])}</span><span class="step-number">${String(index + 1).padStart(2, '0')}</span></div><h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.body)}</p></article>${index < experience.steps.length - 1 ? '<span class="cashly-flow-arrow" aria-hidden="true">↓</span>' : ''}</div>`).join('')}
+            ${experience.steps.map((step, index) => `<div class="cashly-flow-node${index === experience.steps.length - 1 ? ' cashly-flow-node--celebration' : ''}"><article class="glass-card step-card reveal"><div class="card-top"><span class="step-number">${String(index + 1).padStart(2, '0')}</span><span class="icon-box">${icon((['bag','sparkle','bag','history','history','history','wallet'] as const)[index])}</span></div><h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.body)}</p></article></div>`).join('')}
           </div>
         </div>
       </section>
@@ -218,6 +222,7 @@ export function renderHomepage(locale: PublicLocale, currentPath = '/'): string 
           <div class="withdrawal-features">
             ${experience.withdrawals.map((feature, index) => `<article class="glass-card withdrawal-feature withdrawal-feature--${index + 1} reveal"><span class="icon-box">${icon(feature.icon)}</span><h3>${escapeHtml(feature.title)}</h3><p>${escapeHtml(feature.body)}</p></article>`).join('')}
           </div>
+          <div class="withdrawal-minimum"><strong>${escapeHtml(experience.minimum.title)} <span dir="ltr">${escapeHtml(experience.minimum.value)}</span></strong><p>${escapeHtml(experience.minimum.body)}</p></div>
         </div>
       </section>
 

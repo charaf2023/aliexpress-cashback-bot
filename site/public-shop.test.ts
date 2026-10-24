@@ -93,8 +93,10 @@ describe('public homepage shopping card', () => {
   it.each(['ar', 'en', 'fr'] as const)('shows a clearly illustrative demo and the after-purchase Order ID journey in %s', locale => {
     const html = renderPublicShop(locale)
     expect(html).toContain('data-public-shop-demo')
-    expect(html).toContain('$999.00')
-    expect(html).toContain('~$49.95')
+    expect(html).toContain('$249.00')
+    expect(html).toContain('~$12.45')
+    expect(html).toContain('<span class="public-after-purchase-line"')
+    expect(html).not.toContain('C70 65')
     expect(html).toContain('public-after-purchase')
     expect(html).toContain('data-public-order-form')
     expect(html).toContain('data-public-order-dialog')
@@ -147,6 +149,34 @@ describe('public homepage shopping card', () => {
     await submitPublicOrder({ form, feedback, dialog, locale: 'en', request: async url => url === '/api/me'
       ? Response.json({ error: 'unauthenticated' }, { status: 401 }) : Response.json({ error: 'unavailable' }, { status: 503 }) })
     expect(dialog.showModal).not.toHaveBeenCalled()
+  })
+
+  it('shows immediate loading, blocks a second submit, and restores the stable button after an error', async () => {
+    vi.stubGlobal('FormData', class { get() { return '90071992547409931234' } })
+    const label = { textContent: 'Submit Order ID' } as HTMLElement
+    const button = { disabled: false, classList: { add: vi.fn(), remove: vi.fn() }, querySelector: () => label } as unknown as HTMLButtonElement
+    const form = { dataset: {}, setAttribute: vi.fn(), querySelector: () => button } as unknown as HTMLFormElement
+    const feedback = { textContent: '' } as HTMLElement
+    const dialog = { showModal: vi.fn() } as unknown as HTMLDialogElement
+    let resolveRequest!: (response: Response) => void
+    const request = vi.fn((url: string) => url === '/api/me'
+      ? new Promise<Response>(resolve => { resolveRequest = resolve })
+      : Promise.resolve(Response.json({ error: 'unavailable' }, { status: 503 })))
+    const pending = submitPublicOrder({ form, feedback, dialog, locale: 'en', request })
+    expect(button.disabled).toBe(true)
+    expect(label.textContent).toBe('Continuing...')
+    expect(form.setAttribute).toHaveBeenCalledWith('aria-busy', 'true')
+    expect(await submitPublicOrder({ form, feedback, dialog, locale: 'en', request })).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+    resolveRequest(Response.json({ error: 'unavailable' }, { status: 503 }))
+    await pending
+    expect(button.disabled).toBe(false)
+    expect(label.textContent).toBe('Submit Order ID')
+    expect(feedback.textContent).toContain('Please try again')
+    expect(dialog.showModal).not.toHaveBeenCalled()
+    const css = readFileSync('site/src/styles.css', 'utf8')
+    expect(css).toContain('.public-order-card form .public-turnstile { grid-column: 1 / -1; grid-row: 2; }')
+    expect(css).toContain('.public-order-card .button.is-loading::before')
   })
 
   it('rejects a malformed anonymous Order ID before auth or server requests', async () => {
