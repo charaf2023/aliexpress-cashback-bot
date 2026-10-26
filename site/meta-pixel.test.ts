@@ -186,6 +186,46 @@ describe('Meta Pixel PageView and registration', () => {
     expect(page.appended).toHaveLength(1)
   })
 
+  it('tracks successful anonymous link generation on the homepage but not a failed generation', () => {
+    const page = harness('https://cash-ly.com/')
+    page.track()
+    const funnel = createMetaCashlyFunnelTracker(page.pixelWindow, page.pixelDocument, true)
+    // The public submit handler invokes this callback only after a usable 200 response.
+    expect(page.calls().filter(call => call[0] === 'trackCustom')).toEqual([])
+    funnel('CashbackLinkGenerated')
+    expect(page.calls().filter(call => call[0] === 'trackCustom')).toEqual([['trackCustom', 'CashbackLinkGenerated']])
+    expect(page.appended).toHaveLength(1)
+  })
+
+  it('tracks a new pending-order signup once and the resumed claim only after creation', async () => {
+    const origin = 'https://cash-ly.com'
+    const decision = harness(`${origin}/auth/identity/decision`)
+    const registration = createMetaRegistrationTracker(decision.pixelWindow, decision.pixelDocument, true)
+    const navigate = vi.fn()
+    expect(await navigateAfterIdentityDecision({ ok: true },
+      { location: '/auth/onboarding/country', accountCreated: true }, origin, navigate, registration)).toBe(true)
+    expect(decision.calls().filter(call => call[0] === 'track')).toEqual([['track', 'CompleteRegistration']])
+    await registration()
+    expect(decision.calls().filter(call => call[0] === 'track')).toHaveLength(1)
+
+    const resumed = harness(`${origin}/app/`)
+    ;(resumed.pixelDocument as unknown as { referrer: string }).referrer = `${origin}/auth/onboarding/country`
+    const funnel = createMetaCashlyFunnelTracker(resumed.pixelWindow, resumed.pixelDocument, true)
+    // An anonymous submission or an existing/failed claim never invokes the success callback.
+    expect(resumed.calls()).toEqual([])
+    funnel('CashbackRefAdded')
+    expect(resumed.calls().filter(call => call[0] === 'trackCustom')).toEqual([['trackCustom', 'CashbackRefAdded']])
+
+    const existing = harness(`${origin}/auth/identity/telegram-decision`)
+    const existingRegistration = createMetaRegistrationTracker(existing.pixelWindow, existing.pixelDocument, true)
+    expect(await navigateAfterIdentityDecision({ ok: true }, { location: '/app/' }, origin, vi.fn(), existingRegistration)).toBe(true)
+    expect(existing.calls()).toEqual([])
+    const returning = harness(`${origin}/app/`)
+    ;(returning.pixelDocument as unknown as { referrer: string }).referrer = `${origin}/auth/identity/telegram-decision`
+    createMetaCashlyFunnelTracker(returning.pixelWindow, returning.pixelDocument, true)('CashbackRefAdded')
+    expect(returning.calls().filter(call => call[0] === 'trackCustom')).toEqual([['trackCustom', 'CashbackRefAdded']])
+  })
+
   it('does not emit funnel events from unsafe URLs, private referrers, or development', () => {
     for (const url of [
       'https://cash-ly.com/app/shop/?productUrl=private',

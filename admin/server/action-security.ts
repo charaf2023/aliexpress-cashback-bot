@@ -5,6 +5,7 @@ export type AdminRole = typeof ADMIN_ROLES[number]
 
 export const ADMIN_CAPABILITIES = [
   'order_resync',
+  'order_delete',
   'provider_sync',
   'system_controls_manage',
   'support_manage',
@@ -37,6 +38,7 @@ export type AdminCapability = typeof ADMIN_CAPABILITIES[number]
 
 const capabilityRoles: Record<AdminCapability, readonly AdminRole[]> = {
   order_resync: ['finance'],
+  order_delete: ['owner'],
   provider_sync: ['operations', 'finance'],
   system_controls_manage: ['operations', 'finance'],
   support_manage: ['support', 'operations'],

@@ -6,6 +6,7 @@ import { RejectWithdrawal } from './RejectWithdrawal'
 import { WithdrawalMethodsPage } from './WithdrawalMethodsPage'
 import { BusinessSettingsPanel } from './BusinessSettingsPanel'
 import { OrderResyncAction } from './OrderResyncAction'
+import { OrderDeleteAction } from './OrderDeleteAction'
 import { FinancialReconciliationActions } from './FinancialReconciliationActions'
 import { OperationsPage } from './OperationsPage'
 import { SupportConversationPage, SupportInboxPage } from './SupportPage'
@@ -209,7 +210,7 @@ function OrdersPage() {
 }
 
 interface OrderDetail {
-  orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; canResync:boolean; manualResyncAvailableAt:string|null
+  orderId:string; customer:string; status:string; submittedAt:string; updatedAt:string; canResync:boolean; canDelete:boolean; manualResyncAvailableAt:string|null
   items:Array<{number:number;subOrderId:string;state:string;amount:string|null;sourceCurrency:string|null;aliExpressStatus:string|null;providerCurrency:string|null;providerAmount:string|null;providerEstimatedCommission:string|null;estimatedCustomerCashback:string|null;customerShareBps:number;commissionRate:string|null;providerSettledCommission:string|null;completedSettlementAt:string|null;parentOrderId:string|null;firstSeenAt:string|null;lastSyncedAt:string|null;fundingState:string|null;withdrawalState:string|null;financialLockLevel:string;consistencyWarnings:string[]}>
   resyncHistory:Array<{startedAt:string;completedAt:string|null;actor:string;actorRole:string;requestId:string;reason:string;resultCode:string;claimBefore:string|null;claimAfter:string|null;changedOrderCount:number;itemsCreated:number;itemsSettled:number;itemsCancelled:number;itemsReversed:number;settlementIssues:number;warnings:string[];changedFields:string[]}>
   financialReconciliationConflicts:Array<{id:number;conflictType:string;reviewStatus:string;firstDetectedAt:string|null;lastObservedAt:string|null}>
@@ -235,6 +236,8 @@ function OrderDetailPage(){
       <OrderResyncAction orderId={data.orderId} canResync={data.canResync}
         availableAt={data.manualResyncAvailableAt}
         onRefresh={(text)=>{setMessage(text);setRefreshKey((value)=>value+1)}}/>
+      <OrderDeleteAction orderId={data.orderId} customer={data.customer} status={data.status}
+        itemCount={data.items.length} canDelete={data.canDelete}/>
       {data.financialReconciliationConflicts.length>0&&<section className="notice error"><strong>Active financial reconciliation warning</strong><span>{data.financialReconciliationConflicts.length} committed-cashback discrepancy {data.financialReconciliationConflicts.length===1?'requires':'require'} finance review. Customer entitlement remains unchanged.</span>{data.financialReconciliationConflicts.map((conflict)=><Link key={conflict.id} to={`/financial-reconciliation/${conflict.id}`}>Review conflict #{conflict.id}</Link>)}</section>}
       {data.items.length === 0 ? <Empty title="No cashback items" description="AliExpress has not reported an eligible cashback item for this claim."/> :
         <DataTable heads={['Item','Sub-order','Provider status','AliExpress amount','Provider est. commission','Customer share','Est. customer cashback','Cashback state','Confirmed customer amount','Settlement','Last synchronized','Consistency']}>

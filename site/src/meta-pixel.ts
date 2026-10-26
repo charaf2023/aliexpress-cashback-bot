@@ -34,12 +34,17 @@ function safeRegistrationUrl(url: URL): boolean {
   return /^\/auth\/identity\/(?:telegram-)?decision\/?$/.test(url.pathname) && !url.search && !url.hash
 }
 
-function safeReferrer(pixelWindow: PixelWindow, pixelDocument: Document, allowDecisionPage = false): boolean {
+function safeOnboardingUrl(url: URL): boolean {
+  return /^\/auth\/onboarding\/country\/?$/.test(url.pathname) && !url.search && !url.hash
+}
+
+function safeReferrer(pixelWindow: PixelWindow, pixelDocument: Document, allowDecisionPage = false, allowOnboardingPage = false): boolean {
   if (!pixelDocument.referrer) return true
   try {
     const referrer = new URL(pixelDocument.referrer)
     return referrer.origin !== pixelWindow.location.origin || !!safePageUrl(referrer.href)
       || (allowDecisionPage && safeRegistrationUrl(referrer))
+      || (allowOnboardingPage && safeOnboardingUrl(referrer))
   } catch { return false }
 }
 
@@ -116,9 +121,14 @@ export function createMetaCashlyFunnelTracker(pixelWindow: PixelWindow, pixelDoc
   return (event) => {
     if (!enabled) return
     const pageUrl = safePageUrl(pixelWindow.location.href)
-    if (!pageUrl || !safeReferrer(pixelWindow, pixelDocument)) return
-    const path = new URL(pageUrl).pathname.replace(/\/$/, '')
-    if (event === 'CashbackLinkGenerated' ? path !== '/app/shop' : path !== '/app/orders/add') return
+    if (!pageUrl) return
+    const pathname = new URL(pageUrl).pathname
+    const path = pathname === '/' ? '/' : pathname.replace(/\/$/, '')
+    // Public generation happens on the homepage; a pending Order ID resumes on /app.
+    if (event === 'CashbackLinkGenerated'
+      ? path !== '/' && path !== '/app/shop'
+      : path !== '/' && path !== '/app' && path !== '/app/orders/add') return
+    if (!safeReferrer(pixelWindow, pixelDocument, path === '/app', path === '/app')) return
     initializeMetaPixel(pixelWindow, pixelDocument)
     pixelWindow.fbq!('trackCustom', event)
   }

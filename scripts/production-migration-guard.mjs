@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { neon } from '@neondatabase/serverless'
 
-export const EXPECTED_REPOSITORY_MIGRATION_COUNT = 73
+export const EXPECTED_REPOSITORY_MIGRATION_COUNT = 74
 export const RELEASE_STAGES = Object.freeze({
   repair: { before: 71, after: 72, tag: '0072_withdrawal_finalization_guard_repair' },
   customerClosure: { before: 72, after: 73, tag: '0073_admin_customer_closure' },
+  orderDelete: { before: 73, after: 74, tag: '0074_owner_unprocessed_order_delete' },
 })
 const APPROVED_DRIFT_TAGS = new Map([
   ['0026_bot_replacement_security_boundary', { index: 26, classification: 'AUDITED_HISTORICAL_DRIFT_WITH_SCHEMA_EFFECTS_VERIFIED' }],

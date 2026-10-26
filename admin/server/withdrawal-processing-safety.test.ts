@@ -36,6 +36,7 @@ describe('Phase 3C.7 static financial/security boundary', () => {
       '/api/admin/actions/orders/:orderId/resync',
       '/api/admin/actions/provider/sync',
       '/api/admin/actions/withdrawal-methods/:methodId/presentation',
+      '/api/admin/actions/orders/:orderId/delete',
       '/api/admin/actions/funding/drafts',
       '/api/admin/actions/funding/:id/confirm',
       '/api/admin/actions/funding/:id/cancel',

@@ -11,10 +11,13 @@ import {
 
 async function main() {
   console.log('PRODUCTION migration requested. Verifying the operator-supplied target; no changes have run yet.')
+  const customerClosure = process.argv.includes('--customer-closure')
+  const orderDelete = process.argv.includes('--order-delete')
+  if (customerClosure && orderDelete) throw new Error('Production migration refused: select one release stage.')
+  const stage = orderDelete ? 'orderDelete' : customerClosure ? 'customerClosure' : 'repair'
   const target = resolveProductionMigrationEnvironment(process.env, process.argv.slice(2))
   assertProductionMigrationIdentity(await readDatabaseIdentity(target.databaseUrl), target.expectedDatabaseName)
   const repositoryMigrations = loadRepositoryMigrationPlan()
-  const stage = process.argv.includes('--customer-closure') ? 'customerClosure' : 'repair'
   await executeCountGuardedMigration({
     repositoryMigrations,
     stage,

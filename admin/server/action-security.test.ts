@@ -38,6 +38,7 @@ describe('admin action security foundation', () => {
       const actor = actorFromAccessIdentity({ subject: `${role}-subject`, email: null, groups: [role], issuedAt: null })
       expect(hasCapability(actor, 'team_roles_manage')).toBe(false)
       expect(hasCapability(actor, 'customer_delete')).toBe(false)
+      expect(hasCapability(actor, 'order_delete')).toBe(false)
     }
   })
   it('preserves the reviewed non-Owner separation-of-duties matrix', () => {

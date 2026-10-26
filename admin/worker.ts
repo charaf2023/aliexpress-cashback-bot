@@ -33,6 +33,7 @@ import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminS
 import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketViewed}from'./server/read-state'
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
 import { closeCustomerAccount, parseCustomerClosure } from './server/customer-closure'
+import { deleteUnprocessedOrder, parseOrderDelete } from './server/order-delete'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
 import { deleteDraftHomePromotion, importAliExpressPromotionProducts, listHomePromotions, parsePromotionCampaignInput, readHomePromotionPreview, saveHomePromotion, setHomePromotionPublished } from './server/home-promotions'
 import { parseFeaturedPromoInput, parseFeaturedPromoItems, type FeaturedPromoDiscoveryOutcome, type FeaturedPromoFetchResult, type FeaturedPromoInput } from '../src/aliexpress/featured-promo'
@@ -1430,9 +1431,29 @@ export function createAdminApp(
       const canReviewFinancialReconciliation=hasCapability(actor,'financial_reconciliation_review')
       const financialReconciliationConflicts=canReviewFinancialReconciliation
         ? await listActiveFinancialReconciliationConflictsForOrder(orderId,c.env) : []
-      return c.json({ ...detail, canResync: hasCapability(actor, 'order_resync'), financialReconciliationConflicts })
+      return c.json({ ...detail, canResync: hasCapability(actor, 'order_resync'), canDelete: hasCapability(actor, 'order_delete') && actor.roles.includes('owner'), financialReconciliationConflicts })
     }
     catch { console.error('Admin order detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
+  })
+  app.post('/api/admin/actions/orders/:orderId/delete', async (c) => {
+    const actor = c.get('actionActor')
+    if (!hasCapability(actor, 'order_delete') || !actor.roles.includes('owner')) return c.json({ error: 'forbidden' }, 403)
+    const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
+    if (!http.ok) return c.json({ error: http.error }, 403)
+    const orderId = parseAliExpressOrderId(c.req.param('orderId'))
+    if (!orderId) return c.json({ error: 'invalid_request' }, 400)
+    const bounded = await readBoundedBody(c.req.raw, 2048).catch(() => null)
+    if (!bounded) return c.json({ error: 'invalid_request' }, 400)
+    if (!bounded.ok) return c.json({ error: 'payload_too_large' }, 413)
+    const input = parseOrderDelete(parseJsonObject(bounded.bytes))
+    if (!input) return c.json({ error: 'invalid_order_deletion' }, 422)
+    try {
+      const result = await deleteUnprocessedOrder(orderId, input,
+        { subject: actor.subject, email: actor.email, role: 'owner', requestId: crypto.randomUUID() }, c.env)
+      if (result === 'not_found') return c.json({ error: result }, 404)
+      if (result !== 'deleted') return c.json({ error: result }, 409)
+      return c.json({ status: 'deleted', financialHistoryPreserved: true })
+    } catch { console.error('Order deletion failed.', { error_category: 'order_deletion_unavailable' }); return c.json({ error: 'unavailable' }, 503) }
   })
   app.get('/api/admin/withdrawals', async (c) => {
     const input = parsePageInput(new URL(c.req.url), {

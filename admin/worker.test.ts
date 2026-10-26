@@ -18,6 +18,11 @@ vi.mock('./server/customer-closure', async (importOriginal) => ({
   closeCustomerAccount: vi.fn(async () => 'closed'),
 }))
 
+vi.mock('./server/order-delete', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./server/order-delete')>(),
+  deleteUnprocessedOrder: vi.fn(async () => 'deleted'),
+}))
+
 vi.mock('./server/notification-actions', () => ({ retryFailedNotification: vi.fn(async () => ({ result_code: 'retry_scheduled', resulting_status: 'pending', resulting_attempt_count: 3 })) }))
 vi.mock('./server/analytics-read-service', async (importOriginal) => ({
   ...await importOriginal<typeof import('./server/analytics-read-service')>(),
@@ -261,6 +266,24 @@ describe('admin Worker hardening', () => {
     const response=await request(createAdminApp(owner),protectedHeaders,body)
     expect(response.status).toBe(200)
     await expect(response.json()).resolves.toEqual({status:'closed',financialHistoryPreserved:true})
+  })
+
+  it('requires Owner, origin, CSRF, reason, typed DELETE, and acknowledgement for an order', async () => {
+    const owner = async () => ({ email: 'owner@example.test', subject: 'owner', groups: ['owner'], issuedAt: null })
+    const endpoint = 'https://admin.test/api/admin/actions/orders/123456789012/delete'
+    const base = { 'Cf-Access-Jwt-Assertion': 'test-token', 'content-type': 'application/json' }
+    const guarded = { ...base, origin: 'https://admin.test', cookie: 'admin_csrf=csrf', 'x-csrf-token': 'csrf' }
+    const submit = (app: ReturnType<typeof createAdminApp>, headers: Record<string,string>, body: unknown) =>
+      app.request(endpoint, { method: 'POST', headers, body: JSON.stringify(body) }, { ...env, ADMIN_ACTIONS_DATABASE_URL: 'unused' })
+    const valid = { reason: 'Mistaken test order', confirmation: 'DELETE', acknowledged: true }
+    expect((await submit(createAdminApp(finance), guarded, valid)).status).toBe(403)
+    expect((await submit(createAdminApp(owner), base, valid)).status).toBe(403)
+    expect((await submit(createAdminApp(owner), guarded, { ...valid, reason: '  ' })).status).toBe(422)
+    expect((await submit(createAdminApp(owner), guarded, { ...valid, confirmation: 'delete' })).status).toBe(422)
+    expect((await submit(createAdminApp(owner), guarded, { ...valid, acknowledged: false })).status).toBe(422)
+    const response = await submit(createAdminApp(owner), guarded, valid)
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ status: 'deleted', financialHistoryPreserved: true })
   })
 
   it('denies customer-console reads to identities with no recognized staff role',async()=>{
