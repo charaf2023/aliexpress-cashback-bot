@@ -310,6 +310,13 @@ describe('customer web authentication HTTP foundation', () => {
     expect(conflict.headers.get('location')).toBe(`${origin}/auth/identity/conflict`)
     expect(store.sessions.size).toBe(0)
   })
+  it('shows the blocked-account path without issuing a Telegram session',async()=>{
+    await start()
+    store.resolveTelegramIdentity=async()=>{throw new Error('customer_account_blocked')}
+    const blocked=await callback()
+    expect(blocked.headers.get('location')).toBe(`${origin}/auth/identity/blocked`)
+    expect(store.sessions.size).toBe(0)
+  })
 
   it('keeps an unknown Telegram OIDC identity pending until the customer chooses', async () => {
     let pendingCreated = false

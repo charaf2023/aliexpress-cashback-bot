@@ -231,6 +231,7 @@ export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEn
       }
       await recordVerifiedEmail()
     }
+    if (await d.identityStore.accountState?.(userId) === 'blocked') throw new Error('customer_account_blocked')
     const response = await issueCustomerSessionRedirect({ request, userId, returnPath: flow.returnPath,
       webOrigin: config.webOrigin, store: d.authStore, now, randomToken: d.randomToken, acquisitionEnv: env })
     response.headers.append('set-cookie', clearHostCookie(GOOGLE_FLOW_COOKIE, true, 'Lax'))
@@ -243,6 +244,9 @@ export async function completeGoogleWebLogin(request: Request, env: GoogleAuthEn
       return authJson({ error: error.category === 'provider_unavailable'
         ? 'authentication_unavailable' : 'invalid_identity' }, error.category === 'provider_unavailable' ? 503 : 401)
     }
+    if (error instanceof Error && error.message === 'customer_account_blocked') return new Response(null, {
+      status: 303, headers: { location: `${config.webOrigin}/auth/identity/blocked`, 'cache-control': 'no-store' },
+    })
     console.error('Google identity resolution failed.', { error_category: 'identity_conflict_or_storage' })
     return new Response(null, { status: 303, headers: { location: `${config.webOrigin}/auth/identity/conflict`,
       'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } })

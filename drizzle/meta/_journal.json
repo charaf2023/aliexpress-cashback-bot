@@ -519,6 +519,13 @@
       "when": 1794495600000,
       "tag": "0074_owner_unprocessed_order_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1794582000000,
+      "tag": "0075_customer_account_access_states",
+      "breakpoints": true
     }
   ]
 }

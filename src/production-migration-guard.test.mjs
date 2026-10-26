@@ -36,12 +36,13 @@ describe('strict production migration guard', () => {
     expect(JSON.stringify(invocation)).not.toContain(secret)
   })
   it('recognizes immutable history and 0072/0073/0074 order', () => {
-    expect(plan).toHaveLength(74)
+    expect(plan).toHaveLength(75)
     expect(plan[26].tag).toBe('0026_bot_replacement_security_boundary')
     expect(plan[30].tag).toBe('0030_finalize_withdrawal_paid')
     expect(plan[71].tag).toBe('0072_withdrawal_finalization_guard_repair')
     expect(plan[72].tag).toBe('0073_admin_customer_closure')
     expect(plan[73].tag).toBe('0074_owner_unprocessed_order_delete')
+    expect(plan[74].tag).toBe('0075_customer_account_access_states')
   })
   it('accepts a fully matching ledger without drift acknowledgement', () => {
     expect(verifyPreMigrationState(plan, rows(71), pinnedManifest).pendingMigration)
@@ -91,12 +92,12 @@ describe('strict production migration guard', () => {
     })
     expect(runMigration).toHaveBeenCalledOnce()
     expect(emit).toHaveBeenCalledWith('pending_migration=0072_withdrawal_finalization_guard_repair.sql')
-    expect(emit).toHaveBeenCalledWith('pending_migrations_after=2')
+    expect(emit).toHaveBeenCalledWith('pending_migrations_after=3')
   })
   it('blocks 0073 before 0072 is applied', () => {
     expect(() => verifyPreMigrationState(plan, rows(71), pinnedManifest, 'customerClosure'))
       .toThrow('production_migration_blocked=unexpected_current_count')
-    expect(verifyPostMigrationState(plan, rows(72), pinnedManifest, 'repair').pendingCount).toBe(2)
+    expect(verifyPostMigrationState(plan, rows(72), pinnedManifest, 'repair').pendingCount).toBe(3)
     expect(verifyPreMigrationState(plan, rows(72), pinnedManifest, 'customerClosure').pendingMigration)
       .toBe('0073_admin_customer_closure.sql')
   })
@@ -112,7 +113,10 @@ describe('strict production migration guard', () => {
   it('selects only 0074 after the already-released first 73 migrations', () => {
     expect(verifyPreMigrationState(plan, rows(73), pinnedManifest, 'orderDelete').pendingMigration)
       .toBe('0074_owner_unprocessed_order_delete.sql')
-    expect(verifyPostMigrationState(plan, rows(74), pinnedManifest, 'orderDelete').pendingCount).toBe(0)
+    expect(verifyPostMigrationState(plan, rows(74), pinnedManifest, 'orderDelete').pendingCount).toBe(1)
+    expect(verifyPreMigrationState(plan, rows(74), pinnedManifest, 'accountAccess').pendingMigration)
+      .toBe('0075_customer_account_access_states.sql')
+    expect(verifyPostMigrationState(plan, rows(75), pinnedManifest, 'accountAccess').pendingCount).toBe(0)
   })
   it('stages only the approved migration in the Drizzle journal', async () => {
     let observed = false

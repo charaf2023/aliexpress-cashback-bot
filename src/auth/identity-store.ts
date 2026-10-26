@@ -22,6 +22,7 @@ type UserResult = { user_id: number; locale: CustomerLocale; return_path: string
 
 export interface CustomerIdentityStore {
   resolveIdentity(identity: VerifiedProviderIdentity): Promise<number | null>
+  accountState?(userId: number): Promise<'active' | 'blocked' | 'deleted'>
   connectedProviders(userId: number): Promise<IdentityProvider[]>
   attachIdentity(userId: number, identity: VerifiedProviderIdentity): Promise<'existing' | 'linked'>
   createPending(input: {
@@ -58,6 +59,12 @@ export function createCustomerIdentityStore(env: DatabaseEnv): CustomerIdentityS
         select cashly_identity_api.resolve_identity(${provider},${subject},${providerUserId}) as user_id
       `)
       return result.rows[0]?.user_id ?? null
+    },
+    async accountState(userId) {
+      const result = await db.execute<{ account_state: 'active' | 'blocked' | 'deleted' }>(sql`
+        select account_state from public.users where id=${userId}
+      `)
+      return result.rows[0]?.account_state ?? 'deleted'
     },
     async connectedProviders(userId) {
       const result = await db.execute<{ provider: string }>(sql`

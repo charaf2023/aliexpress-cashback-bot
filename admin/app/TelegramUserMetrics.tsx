@@ -16,7 +16,7 @@ export function TelegramUserMetrics() {
   if (!metrics) return null
   return <section className="status-panel block" aria-label="Telegram users">
     <h2>Telegram users</h2>
-    <p>{metrics.linkedCustomers} linked customers · {metrics.activeLinkedCustomers} active · {metrics.closedLinkedCustomers} closed</p>
+    <p>{metrics.linkedCustomers} linked customers · {metrics.activeLinkedCustomers} active · {metrics.closedLinkedCustomers} blocked</p>
     <Link to="/users">View customers</Link>
   </section>
 }

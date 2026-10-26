@@ -303,6 +303,7 @@ export async function completeTelegramWebLogin(
         return new Response(null, { status: 303, headers })
       }
     }
+    if (await deps.identityStore.accountState?.(userId) === 'blocked') throw new Error('customer_account_blocked')
     const response = await issueCustomerSessionRedirect({ request, userId,
       returnPath: flow.returnPath, webOrigin: config.webOrigin, store: deps.store,
       now, randomToken: deps.randomToken, acquisitionEnv: env })
@@ -318,6 +319,9 @@ export async function completeTelegramWebLogin(
         error.category === 'provider_unavailable' ? 503 : 401,
       )
     }
+    if (error instanceof Error && error.message === 'customer_account_blocked') return new Response(null, {
+      status: 303, headers: { location: `${config.webOrigin}/auth/identity/blocked`, 'cache-control': 'no-store' },
+    })
     console.error('Customer identity resolution failed.', { error_category: 'identity_conflict_or_storage' })
     return new Response(null, { status: 303, headers: { location: `${config.webOrigin}/auth/identity/conflict`,
       'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } })

@@ -500,7 +500,11 @@ function pendingCsrfCookie(): string | null {
   return null
 }
 
-export function renderIdentityDecision(locale: PublicLocale, conflict = false): string {
+export function renderIdentityDecision(locale: PublicLocale, conflict = false, blocked = false): string {
+  if (blocked) {
+    const message = { ar: 'هذا الحساب محظور حالياً. تواصل مع الدعم.', en: 'This account is currently blocked. Please contact support.', fr: 'Ce compte est actuellement bloqué. Contactez l’assistance.' }[locale]
+    return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="customer-login-card customer-neon-card identity-conflict" role="alert"><img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly"><h1>${message}</h1><a class="customer-button customer-button--primary" href="/support">${appText(locale, 'support')}</a></section></main>`
+  }
   if (conflict) return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><section class="customer-login-card customer-neon-card identity-conflict" role="alert"><img class="customer-login-logo" src="/assets/cashly-neon-logo.webp" alt="Cashly"><h1>${appText(locale, 'identityConflict')}</h1><a class="customer-button customer-button--primary" href="/support">${appText(locale, 'support')}</a></section></main>`
   return `<main class="customer-login identity-decision" lang="${locale}" dir="${locale === 'ar' ? 'rtl' : 'ltr'}"><span class="customer-loader" role="status" aria-label="${appText(locale, 'loading')}"></span></main>`
 }
@@ -524,6 +528,10 @@ export async function navigateAfterIdentityDecision(
 }
 
 export async function initializeIdentityDecision(root: HTMLElement): Promise<void> {
+  if (location.pathname.startsWith('/auth/identity/blocked')) {
+    root.innerHTML = renderIdentityDecision(normalizePublicLocale(new URLSearchParams(location.search).get('locale')), false, true)
+    return
+  }
   customerRequests.clear()
   const query = new URLSearchParams(location.search)
   const preview = import.meta.env.DEV ? query.get('cashly_preview') : null

@@ -24,8 +24,10 @@ describe('Phase 3C.11 static security boundary', () => {
     )
     expect(worker.match(/allocations\/:allocationId\/mark-failed/g)).toHaveLength(1)
     // Includes Owner-only promotion discovery, RPC health, and publication actions alongside established Admin routes.
-    expect(literalRoutes).toHaveLength(41)
-    expect(literalRoutes).toContain('/api/admin/actions/users/:id/close')
+    expect(literalRoutes).toHaveLength(43)
+    expect(literalRoutes).toContain('/api/admin/actions/users/:id/block')
+    expect(literalRoutes).toContain('/api/admin/actions/users/:id/unblock')
+    expect(literalRoutes).toContain('/api/admin/actions/users/:id/delete')
     expect(literalRoutes).toContain('/api/admin/actions/orders/:orderId/delete')
     expect(worker).toContain("for (const operation of ['create', 'update'] as const)")
     expect(worker).toContain("for (const enabled of [true, false] as const)")

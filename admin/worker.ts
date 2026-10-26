@@ -1,4 +1,4 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { parseAliExpressOrderId } from '../src/aliexpress/order-id'
 import type { AliExpressEnv } from '../src/aliexpress/client'
 import { AccessIdentityUnavailableError, resolveAccessIdentity, verifyAccessJwt, type AccessConfig, type AccessIdentity, type AccessIdentityDiagnostic } from './server/auth'
@@ -32,7 +32,7 @@ import { changeFeatureControl, listFeatureControls, parseFeatureControlChange } 
 import { adminSupportReply, adminSupportState, getAdminSupportTicket, listAdminSupportTickets, parseSupportInbox, parseSupportReply, parseSupportStateAction } from './server/support'
 import{getAdminUnreadCounts,markAdminNotificationRead,markAdminSupportTicketViewed}from'./server/read-state'
 import { changeAdminTeamMember, createAdminTeamMember, listAdminTeamHistory, listAdminTeamMembers, parseTeamMemberChange, parseTeamMemberCreate, resolveAdminPrincipal, type TeamRoleEnv } from './server/team-roles'
-import { closeCustomerAccount, parseCustomerClosure } from './server/customer-closure'
+import { changeCustomerAccess, parseCustomerAccess, type CustomerAccessAction } from './server/customer-access'
 import { deleteUnprocessedOrder, parseOrderDelete } from './server/order-delete'
 import { parseJsonObject, readBoundedBody } from '../src/http/bounded-body'
 import { deleteDraftHomePromotion, importAliExpressPromotionProducts, listHomePromotions, parsePromotionCampaignInput, readHomePromotionPreview, saveHomePromotion, setHomePromotionPublished } from './server/home-promotions'
@@ -1611,26 +1611,30 @@ export function createAdminApp(
     try { const detail = await getUserDetail(id, c.env, hasCapability(actor, 'customer_pii_view')); return detail ? c.json(detail) : c.json({ error: 'not_found' }, 404) }
     catch { console.error('Admin user detail read failed.'); return c.json({ error: 'unavailable' }, 503) }
   })
-  app.post('/api/admin/actions/users/:id/close', async (c) => {
+  const changeUserAccess = async (c: Context<{ Bindings: AdminBindings; Variables: AdminVariables }>, action: CustomerAccessAction) => {
     const actor = c.get('actionActor')
     if (!hasCapability(actor, 'customer_delete') || !actor.roles.includes('owner')) return c.json({error:'forbidden'},403)
     const http = validateActionHttpRequest(c.req.raw, new URL(c.req.url).origin)
     if (!http.ok) return c.json({error:http.error},403)
-    const id = positiveId(c.req.param('id'))
+    const id = positiveId(c.req.param('id') ?? '')
     if (!id) return c.json({error:'invalid_request'},400)
     const bounded = await readBoundedBody(c.req.raw, 2048).catch(() => null)
     if (!bounded) return c.json({error:'invalid_request'},400)
     if (!bounded.ok) return c.json({error:'payload_too_large'},413)
-    const parsed = parseCustomerClosure(parseJsonObject(bounded.bytes))
-    if (!parsed) return c.json({error:'invalid_customer_closure'},422)
+    const parsed = parseCustomerAccess(action,parseJsonObject(bounded.bytes))
+    if (!parsed) return c.json({error:'invalid_customer_access_action'},422)
     try {
-      const result = await closeCustomerAccount(id, parsed,
+      const result = await changeCustomerAccess(action,id, parsed,
         {subject:actor.subject,email:actor.email,role:'owner',requestId:crypto.randomUUID()},c.env)
       if (result==='not_found') return c.json({error:result},404)
-      if (result!=='closed') return c.json({error:result},409)
-      return c.json({status:'closed',financialHistoryPreserved:true})
-    } catch { console.error('Customer closure failed.', {error_category:'customer_closure_unavailable'}); return c.json({error:'unavailable'},503) }
-  })
+      const expected = action==='unblock'?'active':action==='block'?'blocked':'deleted'
+      if (result!==expected) return c.json({error:result},409)
+      return c.json({status:result,financialHistoryPreserved:true})
+    } catch { console.error('Customer access action failed.', {error_category:'customer_access_unavailable'}); return c.json({error:'unavailable'},503) }
+  }
+  app.post('/api/admin/actions/users/:id/block', c => changeUserAccess(c,'block'))
+  app.post('/api/admin/actions/users/:id/unblock', c => changeUserAccess(c,'unblock'))
+  app.post('/api/admin/actions/users/:id/delete', c => changeUserAccess(c,'delete'))
   app.get('/api/admin/users/:id/:section', async (c) => {
     const actor=c.get('actionActor')
     if(!isKnownAdminReader(actor)) return c.json({error:'forbidden'},403)

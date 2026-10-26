@@ -189,6 +189,18 @@ export function createCustomerAuthStore(env: DatabaseEnv): CustomerAuthStore {
         || reason === 'flow_cookie_overwritten' ? reason : 'flow_claim_failed'
     },
     async resolveTelegramIdentity(input) {
+      const blocked = await db.execute<{ blocked: boolean }>(sql`
+        select exists(
+          select 1 from public.users u
+          where u.account_state='blocked' and (
+            u.telegram_user_id=${input.telegramUserId}
+            or exists(select 1 from public.customer_identities i where i.user_id=u.id
+              and i.provider='telegram' and
+              (i.provider_user_id=${input.telegramUserId} or i.provider_subject=${input.subject}))
+          )
+        ) as blocked
+      `)
+      if (blocked.rows[0]?.blocked) throw new Error('customer_account_blocked')
       const result = await db.execute<{ user_id: number; resolution: string }>(sql`
         select user_id, resolution
         from public.resolve_verified_telegram_identity(

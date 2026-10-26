@@ -257,6 +257,7 @@ describe('Cashly authenticated customer web app', () => {
       expect(html).not.toContain('data-identity-decision')
     }
     expect(renderIdentityDecision('en', true)).toContain('different Cashly accounts')
+    expect(renderIdentityDecision('en', false, true)).toContain('currently blocked')
     const source = readFileSync('site/src/customer-app.ts', 'utf8')
     expect(source).toContain("body: JSON.stringify({ action: 'create_new' })")
     expect(source).toContain('countryOnboardingLocation(')

@@ -50,10 +50,11 @@ class AuthStore implements CustomerAuthStore {
 }
 
 class IdentityStore implements CustomerIdentityStore {
-  known:number|null=null; created=0; createdProvider:IdentityProvider|null=null; conflict=false; attached:Array<[number,VerifiedProviderIdentity]>=[]
+  known:number|null=null; created=0; createdProvider:IdentityProvider|null=null; conflict=false; state:'active'|'blocked'='active'; attached:Array<[number,VerifiedProviderIdentity]>=[]
   recordedEmails:Array<[string,string]>=[]
   pendingRecord:PendingIdentityRecord|null=null; pendingHash=''; providers:IdentityProvider[]=['telegram']
   async resolveIdentity(){return this.known}
+  async accountState(){return this.state}
   async connectedProviders(){return this.providers}
   async attachIdentity(userId:number,identity:VerifiedProviderIdentity){if(this.conflict)throw new Error('identity conflict');this.attached.push([userId,identity]);return 'linked' as const}
   async createPending(i:Parameters<CustomerIdentityStore['createPending']>[0]){this.pendingHash=i.tokenHash;this.pendingRecord={id:'11',provider:i.identity.provider,locale:i.locale,returnPath:i.returnPath,csrfHash:i.csrfHash};return '11'}
@@ -98,6 +99,14 @@ describe('Google auth and identity decision HTTP',()=>{
     const events=information.mock.calls.map((call:unknown[])=>JSON.parse(String(call[0])).event)
     expect(events).toEqual(['google_auth_flow_created','google_callback_received','google_callback_flow_claimed'])
     for(const sensitive of [state,verifier,nonce,'once','google-subject','same@example.test'])expect(raw).not.toContain(sensitive)
+  })
+  it('denies a blocked Google identity without creating a session',async()=>{
+    identity.known=7; identity.state='blocked'
+    await start()
+    const response=await callback()
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe(`${origin}/auth/identity/blocked`)
+    expect(auth.sessions.size).toBe(0)
   })
 
   it('records only provider-verified email and never exposes it in the callback response',async()=>{

@@ -13,9 +13,9 @@ vi.mock('./server/read-service', async (importOriginal) => ({
   listCustomerSupportSection: vi.fn(async () => ({items:[{id:2,event_type:'cashback_available'}],page:1,limit:25,total:1})),
 }))
 
-vi.mock('./server/customer-closure', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./server/customer-closure')>(),
-  closeCustomerAccount: vi.fn(async () => 'closed'),
+vi.mock('./server/customer-access', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./server/customer-access')>(),
+  changeCustomerAccess: vi.fn(async (action: string) => action === 'unblock' ? 'active' : action === 'block' ? 'blocked' : 'deleted'),
 }))
 
 vi.mock('./server/order-delete', async (importOriginal) => ({
@@ -252,9 +252,9 @@ describe('admin Worker hardening', () => {
     await expect(metrics.json()).resolves.toEqual({linkedCustomers:4,activeLinkedCustomers:3,closedLinkedCustomers:1})
   })
 
-  it('requires Owner, origin, CSRF, reason, DELETE, and acknowledgement to close a customer',async()=>{
+  it('requires Owner, origin, CSRF, reason, DELETE, and acknowledgement to delete a customer',async()=>{
     const owner=async()=>({email:'owner@example.test',subject:'owner',groups:['owner'],issuedAt:null})
-    const endpoint='https://admin.test/api/admin/actions/users/7/close'
+    const endpoint='https://admin.test/api/admin/actions/users/7/delete'
     const base={'Cf-Access-Jwt-Assertion':'test-token','content-type':'application/json'}
     const protectedHeaders={...base,origin:'https://admin.test',cookie:'admin_csrf=csrf','x-csrf-token':'csrf'}
     const body={reason:'Customer requested account deletion',confirmation:'DELETE',acknowledged:true}
@@ -265,7 +265,19 @@ describe('admin Worker hardening', () => {
       expect((await request(createAdminApp(owner),protectedHeaders,invalid)).status).toBe(422)
     const response=await request(createAdminApp(owner),protectedHeaders,body)
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({status:'closed',financialHistoryPreserved:true})
+    await expect(response.json()).resolves.toEqual({status:'deleted',financialHistoryPreserved:true})
+  })
+
+  it('requires Owner and distinct confirmations to block or unblock a customer',async()=>{
+    const owner=async()=>({email:'owner@example.test',subject:'owner',groups:['owner'],issuedAt:null})
+    const headers={'Cf-Access-Jwt-Assertion':'test-token','content-type':'application/json',origin:'https://admin.test',cookie:'admin_csrf=csrf','x-csrf-token':'csrf'}
+    const call=(app:ReturnType<typeof createAdminApp>,action:string,body:unknown)=>app.request(`https://admin.test/api/admin/actions/users/7/${action}`,
+      {method:'POST',headers,body:JSON.stringify(body)},{...env,ADMIN_ACTIONS_DATABASE_URL:'unused'})
+    expect((await call(createAdminApp(finance),'block',{reason:'Owner reason',confirmation:'BLOCK',acknowledged:true})).status).toBe(403)
+    expect((await call(createAdminApp(owner),'block',{reason:'Owner reason',confirmation:'DELETE',acknowledged:true})).status).toBe(422)
+    expect((await call(createAdminApp(owner),'block',{reason:'Owner reason',confirmation:'BLOCK',acknowledged:false})).status).toBe(422)
+    expect((await call(createAdminApp(owner),'block',{reason:'Owner reason',confirmation:'BLOCK',acknowledged:true})).status).toBe(200)
+    expect((await call(createAdminApp(owner),'unblock',{reason:'Appeal accepted',confirmation:'UNBLOCK'})).status).toBe(200)
   })
 
   it('requires Owner, origin, CSRF, reason, typed DELETE, and acknowledgement for an order', async () => {

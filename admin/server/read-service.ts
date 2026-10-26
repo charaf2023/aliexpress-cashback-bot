@@ -989,7 +989,7 @@ export async function listUsers(input: PageInput, env: AdminReadEnv, includeEmai
   const search = input.search?.trim() ?? ''
   const totalResult = await db.execute<Record<string, unknown>>(sql`select count(*)::int as total from users u left join admin_actions_api.customer_email_safe e on e.user_id=u.id where ${search === ''} or u.id::text=${search} or position(lower(${search}) in lower(u.telegram_user_id)) > 0 or position(lower(${search}) in lower(u.telegram_username)) > 0 or (${includeEmail} and position(lower(${search}) in lower(e.verified_email)) > 0) or exists(select 1 from cashback_claims c left join affiliate_orders ao on ao.order_id=c.order_id where c.user_id=u.id and (c.order_id=${search} or ao.sub_order_id=${search}))`)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select u.id, u.telegram_user_id, u.telegram_username, u.created_at, u.account_closed_at,
+    select u.id, u.telegram_user_id, u.telegram_username, u.created_at, u.account_closed_at, u.account_state,
       case when ${includeEmail} then e.verified_email else null end as verified_email,
       orders.order_count, withdrawals.withdrawal_count,
       balances.pending_usd, balances.waiting_usd, balances.available_usd
@@ -1010,7 +1010,7 @@ export async function listUsers(input: PageInput, env: AdminReadEnv, includeEmai
     id: count(row.id), customer: row.telegram_user_id ? maskIdentifier(String(row.telegram_user_id)) : `#${row.id}`,
     username: row.telegram_username ? maskIdentifier(String(row.telegram_username)) : null,
     email: row.verified_email === null ? null : String(row.verified_email),
-    status: row.account_closed_at === null ? 'active' : 'closed', telegramLinked: row.telegram_user_id !== null,
+    status: String(row.account_state), telegramLinked: row.telegram_user_id !== null,
     joinedAt: iso(row.created_at),
     orderCount: count(row.order_count), withdrawalCount: count(row.withdrawal_count),
     pendingUsd: decimal(row.pending_usd), waitingFundingUsd: decimal(row.waiting_usd), availableUsd: decimal(row.available_usd),
@@ -1021,8 +1021,8 @@ export async function getTelegramCustomerMetrics(env: AdminReadEnv): Promise<{ l
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
     select count(*) filter(where telegram_user_id is not null)::int as linked,
-      count(*) filter(where telegram_user_id is not null and account_closed_at is null)::int as active,
-      count(*) filter(where telegram_user_id is not null and account_closed_at is not null)::int as closed
+      count(*) filter(where telegram_user_id is not null and account_state='active')::int as active,
+      count(*) filter(where telegram_user_id is not null and account_state='blocked')::int as closed
     from public.users
   `)
   const row = result.rows[0]
@@ -1032,7 +1032,7 @@ export async function getTelegramCustomerMetrics(env: AdminReadEnv): Promise<{ l
 export async function getUserDetail(id: number, env: AdminReadEnv, includeEmail = false) {
   const db = createDatabase(env)
   const result = await db.execute<Record<string, unknown>>(sql`
-    select u.id,u.telegram_user_id,u.telegram_username,u.created_at,u.account_closed_at,
+    select u.id,u.telegram_user_id,u.telegram_username,u.created_at,u.account_closed_at,u.account_state,
       case when ${includeEmail} then e.verified_email else null end as verified_email,
       (select count(*)::int from cashback_claims c where c.user_id=u.id) as claim_count,
       (select count(*)::int from affiliate_orders ao join cashback_claims c on c.order_id=ao.order_id where c.user_id=u.id) as provider_order_count,
@@ -1083,7 +1083,7 @@ export async function getUserDetail(id: number, env: AdminReadEnv, includeEmail 
     id: count(row.id), customer: row.telegram_user_id ? maskIdentifier(String(row.telegram_user_id)) : `#${row.id}`,
     username: row.telegram_username ? maskIdentifier(String(row.telegram_username)) : null,
     email: row.verified_email === null ? null : String(row.verified_email),
-    status: row.account_closed_at === null ? 'active' : 'closed', telegramLinked: row.telegram_user_id !== null,
+    status: String(row.account_state), telegramLinked: row.telegram_user_id !== null,
     joinedAt: iso(row.created_at),
     orderCount:count(row.claim_count),providerOrderCount:count(row.provider_order_count),cashbackCount:count(row.cashback_count),withdrawalCount:count(row.withdrawal_count),
     notificationCount:count(row.notification_count),notificationPendingCount:count(row.notification_pending_count),notificationSendingCount:count(row.notification_sending_count),notificationSentCount:count(row.notification_sent_count),failedNotificationCount:count(row.notification_failed_count),activeConflictCount:count(row.active_conflict_count),
