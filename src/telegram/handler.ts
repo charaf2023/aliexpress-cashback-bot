@@ -49,11 +49,11 @@ import {
   setCustomerDestination,
 } from '../countries/service'
 import { createCustomerWebHandoff } from '../auth/http'
-import { createTelegramToGoogleLink } from '../auth/google-http'
 import type { CustomerAuthEnv } from '../auth/config'
 import type { WithdrawalDraft } from '../db/schema'
 import {
   findOrCreateTelegramUser,
+  findBlockedTelegramUser,
   findTelegramUser,
   setTelegramUserLocale,
 } from '../users/service'
@@ -318,9 +318,8 @@ export interface TelegramUpdateResult {
     | 'country_onboarding'
     | 'country_changed'
     | 'country_error'
-    | 'identity_onboarding'
-    | 'identity_link'
-    | 'identity_link_error'
+    | 'account_blocked'
+    | 'start_required'
     | 'membership_required'
     | 'membership_unavailable'
     | 'offers'
@@ -1358,47 +1357,10 @@ export async function handleTelegramUpdate(
     let telegramUser = await findTelegramUser(callback.from.id, env)
     const messageTransport = transport ?? createTelegramClient(env)
     if (!telegramUser) {
-      if (callback.data === 'identity:new:telegram') {
-        await safelyAnswerCallbackQuery(messageTransport, callback.id)
-        const featureBlocked = await rejectDisabledTelegramFeature(
-          'NEW_ACCOUNT_CREATION', 'ar', chatId, env, messageTransport,
-        )
-        if (featureBlocked) return featureBlocked
-        telegramUser = await findOrCreateTelegramUser(callback.from, env)
-        try {
-          await bindPendingTelegramAcquisition(telegramUser.id, String(callback.from.id), env)
-        } catch {
-          console.warn('Pending Telegram acquisition binding failed.', { error_category: 'acquisition_storage' })
-        }
-        const locale = normalizeCustomerLocale(telegramUser.locale)
-        await messageTransport.sendMessage(chatId, t(locale, 'start.welcome'), { replyMarkup: createMainReplyKeyboard(locale) })
-        await sendCountryPrompt(chatId, locale, messageTransport)
-        return result('country_onboarding')
-      }
-      if (callback.data === 'identity:link:google') {
-        await safelyAnswerCallbackQuery(messageTransport, callback.id)
-        const featureBlocked = await rejectDisabledTelegramFeature(
-          'IDENTITY_LINKING', 'ar', chatId, env, messageTransport,
-        )
-        if (featureBlocked) return featureBlocked
-        try {
-          const url = await createTelegramToGoogleLink({ telegramUserId: String(callback.from.id),
-            username: callback.from.username?.trim() || null, locale: 'ar' }, env)
-          await messageTransport.sendMessage(chatId, t('ar', 'identity.telegram_link_sent'), {
-            replyMarkup: { inline_keyboard: [[{ text: t('ar', 'identity.telegram_link_google'), url }]] },
-          })
-          return result('identity_link')
-        } catch {
-          await messageTransport.sendMessage(chatId, t('ar', 'common.error'))
-          return result('identity_link_error')
-        }
-      }
       await safelyAnswerCallbackQuery(messageTransport, callback.id)
-      await messageTransport.sendMessage(chatId, t('ar', 'identity.telegram_question'), {
-        replyMarkup: { inline_keyboard: [[{ text: t('ar', 'identity.telegram_link_google'), callback_data: 'identity:link:google' }],
-          [{ text: t('ar', 'identity.telegram_create_new'), callback_data: 'identity:new:telegram' }]] },
-      })
-      return result('identity_onboarding')
+      const blockedUser = await findBlockedTelegramUser(callback.from.id, env)
+      await messageTransport.sendMessage(chatId, t('ar', blockedUser ? 'identity.blocked' : 'start.use_command'))
+      return result(blockedUser ? 'account_blocked' : 'start_required')
     }
     let locale = normalizeCustomerLocale(telegramUser.locale)
 
@@ -1757,25 +1719,52 @@ export async function handleTelegramUpdate(
     return result('help')
   }
 
-  if (!ADMIN_COMMANDS.has(command)) {
+  if (command !== '/start' && !ADMIN_COMMANDS.has(command)) {
     const existingCustomer = await findTelegramUser(message.from.id, env)
     if (!existingCustomer) {
-      await messageTransport.sendMessage(chatId, t('ar', 'identity.telegram_question'), {
-        replyMarkup: { inline_keyboard: [
-          [{ text: t('ar', 'identity.telegram_link_google'), callback_data: 'identity:link:google' }],
-          [{ text: t('ar', 'identity.telegram_create_new'), callback_data: 'identity:new:telegram' }],
-        ] },
-      })
-      return result('identity_onboarding')
+      const blockedUser = await findBlockedTelegramUser(message.from.id, env)
+      await messageTransport.sendMessage(chatId, t('ar', blockedUser ? 'identity.blocked' : 'start.use_command'))
+      return result(blockedUser ? 'account_blocked' : 'start_required')
     }
   }
 
   if (command === '/start') {
-    const user = await findOrCreateTelegramUser(message.from, env)
+    const existingCustomer = await findTelegramUser(message.from.id, env)
+    if (!existingCustomer) {
+      const blockedUser = await findBlockedTelegramUser(message.from.id, env)
+      if (blockedUser) {
+        await messageTransport.sendMessage(chatId, t('ar', 'identity.blocked'))
+        return result('account_blocked')
+      }
+      const featureBlocked = await rejectDisabledTelegramFeature(
+        'NEW_ACCOUNT_CREATION', 'ar', chatId, env, messageTransport,
+      )
+      if (featureBlocked) return featureBlocked
+    }
+    let user
+    try {
+      user = await findOrCreateTelegramUser(message.from, env)
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Customer account is closed.') {
+        await messageTransport.sendMessage(chatId, t('ar', 'identity.blocked'))
+        return result('account_blocked')
+      }
+      throw error
+    }
     const locale = normalizeCustomerLocale(user.locale)
     await messageTransport.sendMessage(chatId, t(locale, 'start.welcome'), {
       replyMarkup: createMainReplyKeyboard(locale),
     })
+    if (!existingCustomer) {
+      try {
+        await bindPendingTelegramAcquisition(user.id, String(message.from.id), env)
+      } catch {
+        console.warn('Pending Telegram acquisition binding failed.', { error_category: 'acquisition_storage' })
+      }
+      await messageTransport.sendMessage(chatId, t(locale, 'help.text'), {
+        replyMarkup: createMainReplyKeyboard(locale),
+      })
+    }
     if (user.destinationCountryConfirmedAt === null) {
       await sendCountryPrompt(chatId, locale, messageTransport)
       return result('country_onboarding')

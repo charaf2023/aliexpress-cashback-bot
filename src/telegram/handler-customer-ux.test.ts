@@ -4,6 +4,7 @@ import { defaultMethodPresentation, parseManualMethodPresentation } from '../wit
 
 const {
   findExisting,
+  findBlocked,
   findUser,
   setLocale,
   setCountry,
@@ -15,6 +16,7 @@ const {
   checkFeatureControl,
 } = vi.hoisted(() => ({
   findExisting: vi.fn(),
+  findBlocked: vi.fn(),
   findUser: vi.fn(),
   setLocale: vi.fn(),
   setCountry: vi.fn(),
@@ -58,6 +60,7 @@ describe('manual payout Telegram prompts', () => {
 
 vi.mock('../users/service', () => ({
   findTelegramUser: findExisting,
+  findBlockedTelegramUser: findBlocked,
   findOrCreateTelegramUser: findUser,
   setTelegramUserLocale: setLocale,
 }))
@@ -129,6 +132,7 @@ function transport(member: unknown = { status: 'member' }) {
 
 beforeEach(() => {
   findExisting.mockReset().mockResolvedValue({ id: 7, telegramUserId: '42', telegramUsername: 'customer', locale: 'ar', createdAt: new Date() })
+  findBlocked.mockReset().mockResolvedValue(null)
   findUser.mockReset().mockResolvedValue({ id: 7, telegramUserId: '42', telegramUsername: 'customer', locale: 'ar', createdAt: new Date() })
   setLocale.mockReset().mockImplementation(async (_id, locale) => ({ id: 7, locale }))
   setCountry.mockReset().mockImplementation(async (_id, code) => ({ code, confirmed: true, confirmedAt: new Date(), providerSupported: true }))
@@ -150,11 +154,13 @@ describe('Cashly core Telegram handler UX', () => {
   it('starts in Arabic with the persistent keyboard and verifies only Official membership', async () => {
     const bot = transport()
     await expect(handleTelegramUpdate(message('/start'), env, bot)).resolves.toMatchObject({ responseType: 'welcome' })
-    expect(bot.sendMessage).toHaveBeenCalledWith('42', expect.stringContaining('أهلاً بك في Cashly'), expect.objectContaining({
+    expect(bot.sendMessage).toHaveBeenCalledWith('42', expect.stringContaining('مرحباً بك في Cashly'), expect.objectContaining({
       replyMarkup: expect.objectContaining({ is_persistent: true, resize_keyboard: true }),
     }))
     expect(bot.getChatMember).toHaveBeenCalledWith('-1001', 42)
     expect(bot.getChatMember).toHaveBeenCalledTimes(1)
+    expect(findUser).toHaveBeenCalledWith(expect.objectContaining({ id: 42 }), env)
+    expect(bot.sendMessage.mock.calls.some(call => String(call[1]).includes('7️⃣'))).toBe(false)
   })
 
   it('shows the Official-only gate to a non-member', async () => {
@@ -454,19 +460,58 @@ describe('Cashly core Telegram handler UX', () => {
     expect(source).not.toContain("affiliateLinkGenerator(text, env, 'DZ')")
   })
 
-  it('does not create a canonical customer before a new Telegram identity chooses', async () => {
+  it('creates a new Telegram account on /start and sends the welcome, seven steps, and menu without Google', async () => {
     findExisting.mockResolvedValue(null)
     const bot = transport()
-    await expect(handleTelegramUpdate(message('/start'), env, bot)).resolves.toMatchObject({ responseType: 'identity_onboarding' })
-    expect(findUser).not.toHaveBeenCalled()
-    expect(JSON.stringify(bot.sendMessage.mock.calls.at(-1)?.[2])).toContain('identity:link:google')
-    expect(JSON.stringify(bot.sendMessage.mock.calls.at(-1)?.[2])).toContain('identity:new:telegram')
+    await expect(handleTelegramUpdate(message('/start'), env, bot)).resolves.toMatchObject({ responseType: 'welcome' })
+    expect(findUser).toHaveBeenCalledOnce()
+    expect(bot.sendMessage.mock.calls[0]?.[1]).toContain('مرحباً بك في Cashly')
+    expect(bot.sendMessage.mock.calls[1]?.[1]).toContain('7️⃣')
+    expect(bot.sendMessage.mock.calls[1]?.[2]?.replyMarkup).toMatchObject({ is_persistent: true })
+    expect(JSON.stringify(bot.sendMessage.mock.calls)).not.toContain('identity:link:google')
+    expect(JSON.stringify(bot.sendMessage.mock.calls)).not.toContain('identity:new:telegram')
   })
 
-  it('creates one normal Telegram customer only after the explicit new-account choice', async () => {
+  it('prompts a new Telegram account for market selection after the guide', async () => {
+    findExisting.mockResolvedValue(null)
+    findUser.mockResolvedValue({ id: 8, telegramUserId: '42', locale: 'ar', destinationCountryConfirmedAt: null })
+    const bot = transport()
+    await expect(handleTelegramUpdate(message('/start'), env, bot)).resolves.toMatchObject({ responseType: 'country_onboarding' })
+    expect(findUser).toHaveBeenCalledOnce()
+    expect(bot.sendMessage.mock.calls[1]?.[1]).toContain('7️⃣')
+    expect(JSON.stringify(bot.sendMessage.mock.calls.at(-1)?.[2])).toContain('country:set:DZ')
+  })
+
+  it('denies a blocked Telegram identity without creating a replacement', async () => {
+    findExisting.mockResolvedValue(null)
+    findBlocked.mockResolvedValue({ id: 7, accountState: 'blocked' })
+    const bot = transport()
+    await expect(handleTelegramUpdate(message('/start'), env, bot)).resolves.toMatchObject({ responseType: 'account_blocked' })
+    expect(findUser).not.toHaveBeenCalled()
+    expect(bot.sendMessage.mock.calls[0]?.[1]).toContain('محظور')
+  })
+
+  it('keeps new account creation disabled when the feature control is off', async () => {
+    findExisting.mockResolvedValue(null)
+    checkFeatureControl.mockResolvedValue({ featureId: 'NEW_ACCOUNT_CREATION', enabled: false,
+      effectiveSource: 'authoritative', disabledUntil: null, masterOverride: false })
+    await expect(handleTelegramUpdate(message('/start'), env, transport()))
+      .resolves.toMatchObject({ responseType: 'feature_disabled' })
+    expect(findUser).not.toHaveBeenCalled()
+  })
+
+  it('uses one guide for first signup and the How-to menu action', async () => {
+    const bot = transport()
+    await handleTelegramUpdate(message(t('ar', 'keyboard.how')), env, bot)
+    expect(bot.sendMessage.mock.calls[0]?.[1]).toBe(t('ar', 'help.text'))
+    expect((t('ar', 'help.text').match(/[1-7]️⃣/g) ?? [])).toHaveLength(7)
+  })
+
+  it('retires old onboarding callbacks without creating or linking an identity', async () => {
     findExisting.mockResolvedValue(null)
     const bot = transport()
-    await expect(handleTelegramUpdate(callback('identity:new:telegram'), env, bot)).resolves.toMatchObject({ responseType: 'country_onboarding' })
-    expect(findUser).toHaveBeenCalledOnce()
+    await expect(handleTelegramUpdate(callback('identity:new:telegram'), env, bot)).resolves.toMatchObject({ responseType: 'start_required' })
+    expect(findUser).not.toHaveBeenCalled()
+    expect(bot.sendMessage.mock.calls[0]?.[1]).toContain('/start')
   })
 })

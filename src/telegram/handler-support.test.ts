@@ -19,6 +19,7 @@ vi.mock('../feature-controls/service', async () => {
 
 vi.mock('../users/service', () => ({
   findTelegramUser: mocks.findUser,
+  findBlockedTelegramUser: vi.fn().mockResolvedValue(null),
   findOrCreateTelegramUser: mocks.findUser,
   setTelegramUserLocale: vi.fn(),
 }))

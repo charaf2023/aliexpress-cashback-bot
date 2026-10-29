@@ -131,6 +131,24 @@ export async function findTelegramUser(
   return legacy && !legacy.accountClosedAt ? legacy : null
 }
 
+/** A blocked identity stays claimed; a truly deleted identity has been released. */
+export async function findBlockedTelegramUser(
+  telegramUserIdValue: TelegramUser['id'],
+  env: DatabaseEnv,
+): Promise<User | null> {
+  const telegramUserId = normalizeTelegramUserId(telegramUserIdValue)
+  const db = createDatabase(env)
+  const [linked] = await db.select({ user: users })
+    .from(customerIdentities)
+    .innerJoin(users, eq(users.id, customerIdentities.userId))
+    .where(and(eq(customerIdentities.provider, 'telegram'),
+      eq(customerIdentities.providerUserId, telegramUserId)))
+    .limit(1)
+  if (linked?.user.accountState === 'blocked') return linked.user
+  const [legacy] = await db.select().from(users).where(eq(users.telegramUserId, telegramUserId)).limit(1)
+  return legacy?.accountState === 'blocked' ? legacy : null
+}
+
 export async function setTelegramUserLocale(
   userId: number,
   locale: CustomerLocale,

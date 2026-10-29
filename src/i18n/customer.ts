@@ -5,9 +5,11 @@ export type CustomerLocale = (typeof CUSTOMER_LOCALES)[number]
 export const DEFAULT_CUSTOMER_LOCALE: CustomerLocale = 'ar'
 
 const en = {
-  'start.welcome': '👋 Welcome to Cashly 💚\n\nGet part of your AliExpress spending back, simply ✨\n\n🛍️ Shop\n📦 Follow your orders\n💰 Collect cashback\n💸 Withdraw when it becomes available\n\nChoose from the menu below 👇',
+  'start.welcome': '👋 Welcome to Cashly ✨\n\nShopping on AliExpress? Eligible orders can earn cashback 💚\n\nFind a product, send its link to Cashly, shop using the cashback link, then add your Order ID. We’ll track your order until cashback becomes available ✅\n\nHere’s how it works 👇',
   'menu.title': '🏠 Cashly menu\n\nChoose an option below 👇',
-  'help.text': 'How to earn cashback with Cashly\n\n1️⃣ Find a product on AliExpress\nChoose the product you want and copy its link.\n\n2️⃣ Paste the link into Cashly\nCashly creates a new cashback link.\n\n3️⃣ Buy through the Cashly link\nOpen the new link and complete your purchase on AliExpress through it.\n\n⚠️ Important:\nDisable ad blockers and extensions that block the tracking or cookies required during the purchase. If tracking is blocked, your cashback may not be recorded.\n\n4️⃣ Add your Order ID\nAfter purchasing, return to Cashly and submit your AliExpress Order ID.\n\n5️⃣ Track your cashback\nWe check your order and keep you updated. Eligible cashback becomes available in your account after confirmation.',
+  'start.use_command': 'Send /start to begin using Cashly.',
+  'identity.blocked': 'This account is currently blocked. Please contact Cashly Support.',
+  'help.text': 'How to earn cashback with Cashly\n\n1️⃣ Choose a product 🛍️\nFind a product you want on AliExpress and copy its link.\n\n2️⃣ Send the link to Cashly 🔗\nSend us the product link. If eligible, we’ll create a cashback shopping link ✨\n\n3️⃣ Shop through your Cashly link 🛒\nOpen the link to the same product on AliExpress and buy as usual.\n\n4️⃣ Copy your Order ID 🧾\nAfter buying, open AliExpress → My Orders → your order, then copy the Order ID.\n\n5️⃣ Add your Order ID in Cashly ➕\nChoose “Add Order ID” and send the number you copied.\n\n6️⃣ Track your cashback ⏳\nCheck My Orders for updates. Cashback is not withdrawable immediately; the order must be confirmed and remain eligible.\n\n7️⃣ TADAAA! 💰\nWhen cashback becomes available, find it in your balance. Once you reach the minimum, you can request a withdrawal.\n\nReady? Choose an action from the menu 👇',
   'language.title': '🌐 Choose your language',
   'language.changed': '✅ Language changed to English.',
   'keyboard.orders': '📦 My Orders',
@@ -136,10 +138,6 @@ const en = {
   'account.withdrawals': '💸 Withdrawals: ${count}',
   'account.open_web': '🌐 Open my Cashly account',
   'account.destination': '🛍️ AliExpress shopping destination: ${country}',
-  'identity.telegram_question': '🔐 Do you already have a Cashly account on the website using Google?\n\nConnect it to keep one Cashly account, or create a new account if you have never used Cashly before.',
-  'identity.telegram_link_google': '🔗 Yes — connect my Google Cashly account',
-  'identity.telegram_create_new': '✨ No — create a new Cashly account',
-  'identity.telegram_link_sent': '🔐 Open the secure link and sign in with Google. After verification, return here to continue with the same Cashly account.',
   'identity.telegram_conflict': '⚠️ These sign-in methods belong to different Cashly accounts and cannot be connected automatically. Contact Cashly Support.',
   'country.choose': '🌍 Choose your AliExpress shopping and delivery destination.\n\nAlgeria is preselected by default. Confirm one available destination before tracked shopping.',
   'country.change': '🌍 Change shopping destination',
@@ -186,9 +184,11 @@ const en = {
 export type CustomerTranslationKey = keyof typeof en
 
 const ar: Record<CustomerTranslationKey, string> = {
-  'start.welcome': '👋 أهلاً بك في Cashly 💚\n\nاسترجع جزءاً من مشترياتك من AliExpress بسهولة ✨\n\n🛍️ تسوّق\n📦 تابع طلباتك\n💰 اجمع الكاش باك\n💸 واسحب رصيدك عند توفره\n\nاختر من القائمة أدناه 👇',
+  'start.welcome': '👋 مرحباً بك في Cashly ✨\n\nراك شاري من AliExpress شاري... علاش تفوّت الكاش باك؟ 💚\n\nمع Cashly تقدر تسترجع جزء من أموالك على الطلبات المؤهلة من AliExpress 🛍️\n\nلقى منتج يعجبك، أرسل رابطو لـ Cashly، اشري من رابط الكاش باك، وبعد الشراء ضيف رقم الطلب. نتابعولك الطلب حتى يصبح الكاش باك متاحاً في رصيدك ✅\n\nشوف كيفاش تستعمل Cashly خطوة بخطوة 👇',
   'menu.title': '🏠 قائمة Cashly\n\nاختر من القائمة أدناه 👇',
-  'help.text': 'كيف أربح كاش باك مع Cashly؟\n\n1️⃣ اختر منتجاً في AliExpress\nاختر المنتج الذي تريد شراءه وانسخ رابطه.\n\n2️⃣ ألصق الرابط في Cashly\nيُنشئ Cashly لك رابط كاش باك جديداً.\n\n3️⃣ اشترِ من خلال رابط Cashly\nافتح الرابط الجديد وأكمل الشراء على AliExpress من خلاله.\n\n⚠️ مهم:\nعطّل AdBlock وأي إضافة تمنع التتبع أو ملفات تعريف الارتباط المطلوبة أثناء الشراء. إذا مُنع التتبع، فقد لا يُسجّل الكاش باك.\n\n4️⃣ أضف رقم الطلب\nبعد الشراء، عُد إلى Cashly وأرسل رقم الطلب من AliExpress.\n\n5️⃣ تابع الكاش باك\nسنتحقق من طلبك ونخبرك بالتحديثات. يصبح الكاش باك للطلبات المؤهلة متاحاً في حسابك بعد التأكيد.',
+  'start.use_command': 'أرسل /start للبدء في Cashly.',
+  'identity.blocked': 'هذا الحساب محظور حالياً. تواصل مع دعم Cashly للمساعدة.',
+  'help.text': 'كيفاش تربح كاش باك مع Cashly؟\n\n1️⃣ اختر المنتج 🛍️\nادخل إلى AliExpress ولقى المنتج لي تحب تشريه. انسخ رابط المنتج.\n\n2️⃣ أرسل الرابط إلى Cashly 🔗\nارجع إلى Cashly وأرسل رابط المنتج. إذا كان مؤهلاً، نجهزولك رابط كاش باك خاص ✨\n\n3️⃣ اشترِ عبر رابط Cashly 🛒\nافتح رابط الكاش باك. يوصلك لنفس المنتج في AliExpress، واشري عادي ✅\n\n4️⃣ انسخ رقم الطلب 🧾\nبعد الشراء، افتح AliExpress ← طلباتي ← الطلب، وانسخ رقم الطلب.\n\n5️⃣ أضف رقم الطلب في Cashly ➕\nاضغط «إضافة رقم الطلب» وأرسل الرقم لي نسختو.\n\n6️⃣ تابع حالة الكاش باك ⏳\nشوف الحالة من «طلباتي». الكاش باك ما يصبحش قابل للسحب مباشرة؛ لازم الطلب يتأكد ويبقى مؤهلاً.\n\n7️⃣ TADAAA! 💰\nكي يصبح الكاش باك متاحاً، تلقاه في رصيدك ✅ وعند بلوغ الحد الأدنى تقدر تطلب السحب من «سحب الأرباح».\n\nجاهز تبدأ؟ اختر من القائمة بالأسفل 👇',
   'language.title': '🌐 اختر اللغة',
   'language.changed': '✅ تم تغيير اللغة إلى العربية.',
   'keyboard.orders': '📦 طلباتي',
@@ -317,10 +317,6 @@ const ar: Record<CustomerTranslationKey, string> = {
   'account.withdrawals': '💸 عمليات السحب: ${count}',
   'account.open_web': '🌐 افتح حسابي في Cashly',
   'account.destination': '🛍️ بلد التسوق والتوصيل في AliExpress: ${country}',
-  'identity.telegram_question': '🔐 هل لديك حساب Cashly على الموقع باستخدام Google؟\n\nاربطه لتحافظ على حساب Cashly واحد، أو أنشئ حساباً جديداً إذا لم تستخدم Cashly من قبل.',
-  'identity.telegram_link_google': '🔗 نعم — اربط حساب Cashly عبر Google',
-  'identity.telegram_create_new': '✨ لا — أنشئ حساب Cashly جديداً',
-  'identity.telegram_link_sent': '🔐 افتح الرابط الآمن وسجّل الدخول عبر Google. بعد التحقق، عُد إلى هنا لمتابعة استخدام حساب Cashly نفسه.',
   'identity.telegram_conflict': '⚠️ طريقتا الدخول مرتبطتان بحسابي Cashly مختلفين ولا يمكن ربطهما تلقائياً. تواصل مع دعم Cashly.',
   'country.choose': '🌍 اختر بلد التسوق والتوصيل في AliExpress.\n\nالجزائر مختارة افتراضياً. أكّد بلداً متاحاً قبل إنشاء روابط التسوق المتتبّعة.',
   'country.change': '🌍 تغيير بلد التسوق',
@@ -365,9 +361,11 @@ const ar: Record<CustomerTranslationKey, string> = {
 }
 
 const fr: Record<CustomerTranslationKey, string> = {
-  'start.welcome': '👋 Bienvenue sur Cashly 💚\n\nRécupérez facilement une partie de vos achats AliExpress ✨\n\n🛍️ Achetez\n📦 Suivez vos commandes\n💰 Cumulez du cashback\n💸 Retirez votre solde dès qu’il est disponible\n\nChoisissez dans le menu ci-dessous 👇',
+  'start.welcome': '👋 Bienvenue sur Cashly ✨\n\nVous achetez sur AliExpress ? Vos commandes éligibles peuvent vous rapporter du cashback 💚\n\nTrouvez un produit, envoyez son lien à Cashly, achetez via le lien cashback, puis ajoutez votre numéro de commande. Nous suivrons votre achat jusqu’à ce que le cashback soit disponible ✅\n\nVoici les étapes 👇',
   'menu.title': '🏠 Menu Cashly\n\nChoisissez une option ci-dessous 👇',
-  'help.text': 'Comment gagner du cashback avec Cashly ?\n\n1️⃣ Choisissez un produit sur AliExpress\nChoisissez le produit souhaité et copiez son lien.\n\n2️⃣ Collez le lien dans Cashly\nCashly crée votre nouveau lien cashback.\n\n3️⃣ Achetez via le lien Cashly\nOuvrez le nouveau lien et finalisez l’achat sur AliExpress via celui-ci.\n\n⚠️ Important :\nDésactivez les bloqueurs de publicité et les extensions qui bloquent le suivi ou les cookies nécessaires pendant l’achat. Si le suivi est bloqué, votre cashback peut ne pas être enregistré.\n\n4️⃣ Ajoutez votre numéro de commande\nAprès l’achat, revenez sur Cashly et ajoutez votre numéro de commande AliExpress.\n\n5️⃣ Suivez votre cashback\nNous vérifions votre commande et vous tenons informé. Le cashback éligible devient disponible dans votre compte après confirmation.',
+  'start.use_command': 'Envoyez /start pour commencer sur Cashly.',
+  'identity.blocked': 'Ce compte est actuellement bloqué. Contactez le support Cashly.',
+  'help.text': 'Comment gagner du cashback avec Cashly ?\n\n1️⃣ Choisissez un produit 🛍️\nTrouvez un produit sur AliExpress et copiez son lien.\n\n2️⃣ Envoyez le lien à Cashly 🔗\nEnvoyez-nous ce lien. Si le produit est éligible, nous créons un lien cashback ✨\n\n3️⃣ Achetez via le lien Cashly 🛒\nOuvrez le lien vers le même produit sur AliExpress et achetez normalement.\n\n4️⃣ Copiez le numéro de commande 🧾\nAprès l’achat, ouvrez AliExpress → Mes commandes → votre commande, puis copiez son numéro.\n\n5️⃣ Ajoutez le numéro dans Cashly ➕\nChoisissez « Ajouter un numéro de commande » et envoyez le numéro copié.\n\n6️⃣ Suivez votre cashback ⏳\nConsultez Mes commandes. Le cashback ne peut pas être retiré tout de suite : la commande doit être confirmée et rester éligible.\n\n7️⃣ TADAAA ! 💰\nQuand le cashback est disponible, il apparaît dans votre solde. Dès que vous atteignez le minimum, vous pouvez demander un retrait.\n\nPrêt ? Choisissez une action dans le menu 👇',
   'language.title': '🌐 Choisissez votre langue',
   'language.changed': '✅ Langue changée en français.',
   'keyboard.orders': '📦 Mes commandes',
@@ -496,10 +494,6 @@ const fr: Record<CustomerTranslationKey, string> = {
   'account.withdrawals': '💸 Retraits : ${count}',
   'account.open_web': '🌐 Ouvrir mon compte Cashly',
   'account.destination': '🛍️ Destination d’achat et de livraison AliExpress : ${country}',
-  'identity.telegram_question': '🔐 Avez-vous déjà un compte Cashly sur le site avec Google ?\n\nConnectez-le pour conserver un seul compte Cashly, ou créez un nouveau compte si vous n’avez jamais utilisé Cashly.',
-  'identity.telegram_link_google': '🔗 Oui — connecter mon compte Cashly Google',
-  'identity.telegram_create_new': '✨ Non — créer un nouveau compte Cashly',
-  'identity.telegram_link_sent': '🔐 Ouvrez le lien sécurisé et connectez-vous avec Google. Après vérification, revenez ici pour continuer avec le même compte Cashly.',
   'identity.telegram_conflict': '⚠️ Ces méthodes de connexion appartiennent à des comptes Cashly différents et ne peuvent pas être connectées automatiquement. Contactez le support Cashly.',
   'country.choose': '🌍 Choisissez votre destination d’achat et de livraison AliExpress.\n\nL’Algérie est présélectionnée. Confirmez une destination disponible avant les achats suivis.',
   'country.change': '🌍 Changer la destination d’achat',

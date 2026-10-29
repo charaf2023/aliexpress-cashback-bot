@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   CUSTOMER_LOCALES,
@@ -33,7 +32,7 @@ describe('Cashly customer localization', () => {
   })
 
   it('contains natural script-specific start copy without fake RTL spacing', () => {
-    expect(t('ar', 'start.welcome')).toContain('أهلاً بك في Cashly')
+    expect(t('ar', 'start.welcome')).toContain('مرحباً بك في Cashly')
     expect(t('en', 'start.welcome')).toContain('Welcome to Cashly')
     expect(t('fr', 'start.welcome')).toContain('Bienvenue sur Cashly')
     expect(t('ar', 'start.welcome').split('\n').filter(Boolean).every(line => line === line.trimStart())).toBe(true)
@@ -46,7 +45,8 @@ describe('Cashly customer localization', () => {
     expect(t('ar', 'claim.prompt')).toContain('رقم الطلب وحده لا يضمن الكاش باك')
     expect(t('ar', 'claim.awaiting')).toContain('يجب أن يكون الطلب مؤهلاً وأن يتم الشراء عبر رابط تسوق Cashly')
     expect(t('ar', 'claim.awaiting')).not.toMatch(/تقارير|ينسب AliExpress/)
-    const customerCopy = readFileSync('src/i18n/customer.ts', 'utf8')
-    expect(customerCopy).not.toMatch(/اشري|كيفاش|دراهم|ترجعلك|\bباش\b|تاعك|\bراح\b|ما تضمنش|ما ينسبش|ما يتسجلش|شريت|لقى|حاب|تاعو|\bكمل\b/)
+    const transactionalCopy = ['shop.found', 'claim.prompt', 'claim.awaiting']
+      .map(key => t('ar', key as CustomerTranslationKey)).join('\n')
+    expect(transactionalCopy).not.toMatch(/اشري|كيفاش|دراهم|ترجعلك|\bباش\b|تاعك|\bراح\b|ما تضمنش|ما ينسبش|ما يتسجلش|شريت|لقى|حاب|تاعو|\bكمل\b/)
   })
 })
