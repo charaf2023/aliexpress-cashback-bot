@@ -5,8 +5,10 @@ import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve, sep } from 'node:path'
 import { PgDialect } from 'drizzle-orm/pg-core'
+import { drizzle as proxyDrizzle } from 'drizzle-orm/pg-proxy'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
+const databaseOverride = vi.hoisted(() => ({ current: null as unknown }))
+vi.mock('../../src/db/client', () => ({ createDatabase: () => databaseOverride.current ?? ({
   select: () => ({ from: () => ({ where: () => ({ limit: async () => {
     const output = query("select id from public.withdrawal_requests where user_id=1 and status in ('requested','processing');").output
     return output ? [{ id: Number(output) }] : []
@@ -32,6 +34,9 @@ vi.mock('../../src/db/client', () => ({ createDatabase: () => ({
     }) }
   },
 }) }))
+import * as customerSchema from '../../src/db/schema'
+import { findOrCreateTelegramUser, findTelegramUser, findBlockedTelegramUser } from '../../src/users/service'
+import * as featureControls from '../../src/feature-controls/service'
 import { createWithdrawalRequest } from '../../src/withdrawals/service'
 import { inspectScheduledOrderWork } from '../../src/jobs/order-sync'
 import { deliverCustomerNotifications } from '../../src/notifications/service'
@@ -88,6 +93,34 @@ function query(sql: string, failureAllowed = false) {
   const result = spawnSync(join(bin!, 'psql' + executable), psqlArgs(), { input: sql, encoding: 'utf8', windowsHide: true, timeout: 15000 })
   if (!failureAllowed && result.status !== 0) throw new Error('Local fixture query failed: ' + result.stderr)
   return { status: result.status, output: result.stdout.trim(), error: result.stderr }
+}
+function runtimeProxyDatabase() {
+  const database = proxyDrizzle(async (statement, params) => {
+    const rendered = statement.replace(/\$(\d+)/g, (_, index: string) => {
+      const value = params[Number(index) - 1]
+      if (value === null || value === undefined) return 'null'
+      if (typeof value === 'boolean') return String(value)
+      return "'" + String(value).replace(/'/g, "''") + "'"
+    })
+    const result = spawnSync(join(bin!, 'psql' + executable),
+      [...psqlArgs().filter(value => value !== '-t'), '--csv'],
+      { input: `set role cashly_runtime; ${rendered}`, encoding: 'utf8', windowsHide: true, timeout: 15000 })
+    if (result.status !== 0) throw new Error('Disposable runtime query failed: ' + result.stderr)
+    const lines = result.stdout.trim().split(/\r?\n/).filter(Boolean)
+    const columns = lines.shift()?.split(',') ?? []
+    return { rows: lines.map(line => {
+      const values = line.match(/(?:"(?:[^"]|"")*"|[^,]*)(?:,|$)/g)?.filter(Boolean)
+        .map(value => value.replace(/,$/, '').replace(/^"|"$/g, '').replace(/""/g, '"')) ?? []
+      return values.map((value, index) => value === '' ? null
+        : /^(?:id|user_id|users_id|customer_identities_id)$/.test(columns[index] ?? '') ? Number(value)
+          : value === 't' ? true : value === 'f' ? false : value)
+    }) }
+  }, { schema: customerSchema })
+  // The production Neon adapter returns { rows }; pg-proxy returns rows.
+  const execute = database.execute.bind(database)
+  Object.defineProperty(database, 'execute', { value: async (statement: Parameters<typeof execute>[0]) =>
+    ({ rows: await execute(statement) }) })
+  return database
 }
 async function availableLoopbackPort(): Promise<number> {
   const server = createServer()
@@ -2599,6 +2632,66 @@ suite('isolated PostgreSQL withdrawal processing', () => {
     expect(query(`select account_state||'|'||telegram_user_id from public.users where id=${telegramFresh};`).output).toBe('active|390180')
     expect(query(`select count(*) from public.cashback_claims where user_id in (${googleFresh},${telegramFresh});`).output).toBe('0')
     expect(query(`select count(*) from public.withdrawal_requests where user_id in (${googleFresh},${telegramFresh});`).output).toBe('0')
+  })
+  it('recreates a true-deleted Telegram account through the bot insert and identity attachment path',async()=>{
+    query("insert into public.users(id,telegram_user_id,telegram_username,locale) values(390181,'390181','prior','ar'); insert into public.customer_identities(user_id,provider,provider_subject,provider_user_id,verified_at) values(390181,'telegram','oidc-390181','390181',now()); insert into public.cashback_claims(id,order_id,user_id,status) values(390181,'OLD-390181',390181,'cancelled'); insert into public.withdrawal_requests(id,user_id,status,requested_amount_usd,payout_method) values(390181,390181,'paid',5,'usdt');")
+    expect(query("set role admin_actions; select admin_actions_api.delete_customer_account_releasing_identity(390181,'Owner test deletion','owner-390181','owner@example.test','owner','delete-390181','DELETE',true); reset role;").output).toBe('deleted')
+    expect(query("select account_state||'|'||(telegram_user_id is null)::text from public.users where id=390181;").output).toBe('deleted|true')
+    expect(query("select (provider_user_id is null)::text||'|'||(historical_provider_user_id='390181')::text from public.customer_identities where user_id=390181 and provider='telegram';").output).toBe('true|true')
+    query("select setval('public.users_id_seq',(select max(id) from public.users));")
+    databaseOverride.current = runtimeProxyDatabase()
+    const controls=vi.spyOn(featureControls,'checkFeatureControl').mockImplementation(async featureId => ({
+      featureId, enabled:true, effectiveSource:'authoritative', disabledUntil:null,
+      masterOverride:false, emergencyOverride:null,
+    }))
+    try {
+      const env={ DATABASE_URL:'disposable' }
+      expect(await findTelegramUser(390181, env)).toBeNull()
+      expect(await findBlockedTelegramUser(390181, env)).toBeNull()
+      const bot={ sendMessage:vi.fn().mockResolvedValue({}), getChatMember:vi.fn().mockResolvedValue({status:'member'}),
+        answerCallbackQuery:vi.fn().mockResolvedValue(true) }
+      const update={ update_id:1, message:{ message_id:1, chat:{id:390181,type:'private'},
+        from:{id:390181,username:'new'},text:'/start' } }
+      const { handleTelegramUpdate } = await import('../../src/telegram/' + 'handler')
+      const started=await handleTelegramUpdate(update as never,env,bot as never)
+      expect(started.responseType).toBe('country_onboarding')
+      expect(bot.sendMessage.mock.calls[0]?.[1]).toContain('مرحباً بك في Cashly')
+      expect(bot.sendMessage.mock.calls[1]?.[1]).toContain('7️⃣')
+      expect(JSON.stringify(bot.sendMessage.mock.calls.at(-1)?.[2])).toContain('country:set:DZ')
+      expect(JSON.stringify(bot.sendMessage.mock.calls)).not.toContain('identity:link:google')
+      const fresh = await findTelegramUser(390181,env)
+      expect(fresh).not.toBeNull()
+      if (!fresh) throw new Error('Expected recreated Telegram customer.')
+      expect(fresh.id).not.toBe(390181)
+      expect(fresh.telegramUserId).toBe('390181')
+      const again=await handleTelegramUpdate(update as never,env,bot as never)
+      expect(again.responseType).toBe('country_onboarding')
+      expect((await findTelegramUser(390181,env))?.id).toBe(fresh.id)
+      expect(query("select user_id from public.customer_identities where provider='telegram' and provider_user_id='390181';").output).toBe(String(fresh.id))
+      expect(query("select count(*) from public.customer_identities where user_id=390181 and released_at is not null;").output).toBe('1')
+      expect(query("select count(*) from public.cashback_claims where user_id=390181;").output).toBe('1')
+      expect(query("select count(*) from public.withdrawal_requests where user_id=390181;").output).toBe('1')
+      expect(query(`select count(*) from public.cashback_claims where user_id=${fresh.id};`).output).toBe('0')
+      expect(query(`select count(*) from public.withdrawal_requests where user_id=${fresh.id};`).output).toBe('0')
+      expect(query("set role cashly_runtime; select cashly_identity_api.resolve_identity('telegram','oidc-390181','390181'); reset role;").output).toBe(String(fresh.id))
+    } finally { controls.mockRestore(); databaseOverride.current = null }
+  })
+  it('distinguishes unknown, active, blocked, and unblocked Telegram identities in the real service',async()=>{
+    query("select setval('public.users_id_seq',(select max(id) from public.users));")
+    databaseOverride.current = runtimeProxyDatabase()
+    try {
+      const env={ DATABASE_URL: 'disposable' }
+      expect(await findTelegramUser(390182,env)).toBeNull()
+      const created=await findOrCreateTelegramUser({ id:390182 },env)
+      expect(created.telegramUserId).toBe('390182')
+      expect((await findOrCreateTelegramUser({ id:390182,username:'later' },env)).id).toBe(created.id)
+      expect(query(`set role admin_actions; select admin_actions_api.block_customer_account(${created.id},'Owner test block','owner-390182','owner@example.test','owner','block-390182','BLOCK',true); reset role;`).output).toBe('blocked')
+      expect(await findTelegramUser(390182,env)).toBeNull()
+      expect((await findBlockedTelegramUser(390182,env))?.id).toBe(created.id)
+      await expect(findOrCreateTelegramUser({ id:390182,username:'later' },env)).rejects.toThrow('Customer account is closed.')
+      expect(query(`set role admin_actions; select admin_actions_api.unblock_customer_account(${created.id},'Owner test unblock','owner-390182','owner@example.test','owner','unblock-390182','UNBLOCK'); reset role;`).output).toBe('active')
+      expect((await findOrCreateTelegramUser({ id:390182,username:'later' },env)).id).toBe(created.id)
+    } finally { databaseOverride.current = null }
   })
   it('blocks account deletion for available and reserved cashback even when the claim is not pending',()=>{
     query("insert into public.users(id,locale) values(390176,'en'),(390177,'en'); insert into public.cashback_claims(id,order_id,user_id,status) values(390176,'FINANCIAL-390176',390176,'cancelled'),(390177,'FINANCIAL-390177',390177,'cancelled'); insert into public.affiliate_orders(sub_order_id,order_id,order_status) values('ITEM-390176','FINANCIAL-390176','Completed'),('ITEM-390177','FINANCIAL-390177','Completed'); insert into public.cashback_items(id,claim_id,sub_order_id,state,customer_share_bps,source_currency,cashback_amount) values(390176,390176,'ITEM-390176','available',3000,'USD',5.00),(390177,390177,'ITEM-390177','reserved_for_withdrawal',3000,'USD',5.00);")

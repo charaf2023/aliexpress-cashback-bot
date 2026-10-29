@@ -491,6 +491,19 @@ describe('Cashly core Telegram handler UX', () => {
     expect(bot.sendMessage.mock.calls[0]?.[1]).toContain('محظور')
   })
 
+  it('answers a failed first-time account creation without exposing database details', async () => {
+    findExisting.mockResolvedValue(null)
+    findUser.mockRejectedValue(new Error('private database failure'))
+    const warning = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const bot = transport()
+    try {
+      await expect(handleTelegramUpdate(message('/start'), env, bot)).resolves.toMatchObject({ responseType: 'start_error' })
+      expect(bot.sendMessage.mock.calls[0]?.[1]).toContain('خطأ مؤقت')
+      expect(JSON.stringify(bot.sendMessage.mock.calls)).not.toContain('private database failure')
+      expect(JSON.stringify(warning.mock.calls)).not.toContain('private database failure')
+    } finally { warning.mockRestore() }
+  })
+
   it('keeps new account creation disabled when the feature control is off', async () => {
     findExisting.mockResolvedValue(null)
     checkFeatureControl.mockResolvedValue({ featureId: 'NEW_ACCOUNT_CREATION', enabled: false,

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), claim: vi.fn(), limit: vi.fn(), verify: vi.fn() }))
@@ -88,8 +89,17 @@ describe('anonymous Order ID handoff', () => {
     const now = 1_800_000_000_000
     const accepted = await postPublicPendingOrder(publicRequest(), env, now)
     const cookie = (accepted.headers.get('set-cookie') ?? '').split(';')[0]
-    const altered = cookie.slice(0, -1) + (cookie.endsWith('A') ? 'B' : 'A')
-    expect((await postCustomerPendingOrderResume(resumeRequest(altered), env, now + 1000)).status).toBe(410)
+    const [cookieName, token] = cookie.split('=')
+    const originalBytes = Buffer.from(token, 'base64url')
+    // The token is IV || AES-GCM ciphertext || tag. Mutate decoded bytes so
+    // unused bits in the final Base64URL character cannot preserve the token.
+    for (const index of [12, originalBytes.length - 1]) {
+      const alteredBytes = Buffer.from(originalBytes)
+      alteredBytes[index] ^= 1
+      expect(alteredBytes.equals(originalBytes)).toBe(false)
+      const altered = `${cookieName}=${alteredBytes.toString('base64url')}`
+      expect((await postCustomerPendingOrderResume(resumeRequest(altered), env, now + 1000)).status).toBe(410)
+    }
     expect((await postCustomerPendingOrderResume(resumeRequest(cookie), env, now + 901_000)).status).toBe(410)
     expect(mocks.claim).not.toHaveBeenCalled()
   })

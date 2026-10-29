@@ -76,27 +76,32 @@ export async function findOrCreateTelegramUser(
   }
 
   if (telegramUsername !== null) {
-    const [user] = await db
-      .insert(users)
-      .values({ telegramUserId, telegramUsername })
-      .onConflictDoUpdate({
-        target: users.telegramUserId,
-        set: { telegramUsername },
-      })
-      .returning()
-
-    if (user) {
-      return ensureTelegramIdentity(user, telegramUserId, env)
+    // Drizzle emits DEFAULT for every omitted users column. The runtime role
+    // deliberately cannot INSERT account_state (added in 0075), so specify
+    // only its permitted Telegram columns.
+    const inserted = await db.execute<{ id: number }>(sql`
+      insert into public.users(telegram_user_id, telegram_username)
+      values(${telegramUserId}, ${telegramUsername})
+      on conflict(telegram_user_id) do update
+        set telegram_username=excluded.telegram_username
+      returning id
+    `)
+    const userId = inserted.rows[0]?.id
+    if (Number.isSafeInteger(userId) && userId > 0) {
+      const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1)
+      if (user) return ensureTelegramIdentity(user, telegramUserId, env)
     }
   } else {
-    const [user] = await db
-      .insert(users)
-      .values({ telegramUserId })
-      .onConflictDoNothing({ target: users.telegramUserId })
-      .returning()
-
-    if (user) {
-      return ensureTelegramIdentity(user, telegramUserId, env)
+    const inserted = await db.execute<{ id: number }>(sql`
+      insert into public.users(telegram_user_id)
+      values(${telegramUserId})
+      on conflict(telegram_user_id) do nothing
+      returning id
+    `)
+    const userId = inserted.rows[0]?.id
+    if (Number.isSafeInteger(userId) && userId > 0) {
+      const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1)
+      if (user) return ensureTelegramIdentity(user, telegramUserId, env)
     }
   }
 

@@ -320,6 +320,7 @@ export interface TelegramUpdateResult {
     | 'country_error'
     | 'account_blocked'
     | 'start_required'
+    | 'start_error'
     | 'membership_required'
     | 'membership_unavailable'
     | 'offers'
@@ -1729,27 +1730,30 @@ export async function handleTelegramUpdate(
   }
 
   if (command === '/start') {
-    const existingCustomer = await findTelegramUser(message.from.id, env)
-    if (!existingCustomer) {
-      const blockedUser = await findBlockedTelegramUser(message.from.id, env)
-      if (blockedUser) {
-        await messageTransport.sendMessage(chatId, t('ar', 'identity.blocked'))
-        return result('account_blocked')
-      }
-      const featureBlocked = await rejectDisabledTelegramFeature(
-        'NEW_ACCOUNT_CREATION', 'ar', chatId, env, messageTransport,
-      )
-      if (featureBlocked) return featureBlocked
-    }
-    let user
+    let existingCustomer: Awaited<ReturnType<typeof findTelegramUser>>
+    let user: Awaited<ReturnType<typeof findOrCreateTelegramUser>>
     try {
+      existingCustomer = await findTelegramUser(message.from.id, env)
+      if (!existingCustomer) {
+        const blockedUser = await findBlockedTelegramUser(message.from.id, env)
+        if (blockedUser) {
+          await messageTransport.sendMessage(chatId, t('ar', 'identity.blocked'))
+          return result('account_blocked')
+        }
+        const featureBlocked = await rejectDisabledTelegramFeature(
+          'NEW_ACCOUNT_CREATION', 'ar', chatId, env, messageTransport,
+        )
+        if (featureBlocked) return featureBlocked
+      }
       user = await findOrCreateTelegramUser(message.from, env)
     } catch (error) {
       if (error instanceof Error && error.message === 'Customer account is closed.') {
         await messageTransport.sendMessage(chatId, t('ar', 'identity.blocked'))
         return result('account_blocked')
       }
-      throw error
+      console.error(JSON.stringify({ event: 'telegram_start_account_resolution_failed', error_category: 'account_resolution' }))
+      await messageTransport.sendMessage(chatId, t('ar', 'identity.creation_error'))
+      return result('start_error')
     }
     const locale = normalizeCustomerLocale(user.locale)
     await messageTransport.sendMessage(chatId, t(locale, 'start.welcome'), {
